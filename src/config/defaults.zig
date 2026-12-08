@@ -1435,8 +1435,15 @@ fn parseBool(s: []const u8) ?bool {
     return n != 0;
 }
 
+/// The name of an X cursor font glyph (XC_*), which is also its legacy
+/// xcursor theme name.
+pub fn glyphName(glyph: u8) ?[:0]const u8 {
+    for (cursor_names) |cn| if (cn[1] == glyph) return cn[0];
+    return null;
+}
+
 /// The X cursor font glyphs Window Maker knows by name.
-const cursor_names = [_]struct { []const u8, u8 }{
+const cursor_names = [_]struct { [:0]const u8, u8 }{
     .{ "X_cursor", 0 },            .{ "arrow", 2 },                .{ "based_arrow_down", 4 },
     .{ "based_arrow_up", 6 },      .{ "boat", 8 },                 .{ "bogosity", 10 },
     .{ "bottom_left_corner", 12 }, .{ "bottom_right_corner", 14 }, .{ "bottom_side", 16 },
