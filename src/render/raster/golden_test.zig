@@ -349,13 +349,7 @@ const files = [_][]const u8{
     "unknown.bin",
 };
 
-fn loaders(ck: *Checker) !void {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    inline for (files) |f| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = f, .data = @embedFile("testdata/" ++ f) });
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
-    const dir = dir_buf[0..dir_len];
+fn loaders(ck: *Checker, dir: []const u8) !void {
     for (0..2) |g| {
         for (files) |f| {
             if (g == 1 and !std.mem.startsWith(u8, f, "p_")) continue;
@@ -374,6 +368,59 @@ fn loaders(ck: *Checker) !void {
             }
         }
     }
+}
+
+const texture = @import("../../wm/texture.zig");
+const theme = @import("../../wm/theme.zig");
+const defaults = @import("../../config/defaults.zig");
+
+fn loadFrom(ctx: ?*anyopaque, a: std.mem.Allocator, file: []const u8) ?*Image {
+    const dir: *const []const u8 = @ptrCast(@alignCast(ctx.?));
+    const path = std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dir.*, file }, 0) catch return null;
+    defer a.free(path);
+    return raster.loadImage(a, path, .{}) catch null;
+}
+
+fn c16(r: u8, g: u8, b: u8) defaults.Color {
+    return .{ .red = @as(u16, r) * 0x101, .green = @as(u16, g) * 0x101, .blue = @as(u16, b) * 0x101 };
+}
+
+fn textures(ck: *Checker, dir: []const u8) !void {
+    var dir_copy = dir;
+    const loader = texture.ImageLoader{ .ctx = @ptrCast(&dir_copy), .load = loadFrom };
+    const a6 = defaults.RColor{ .red = 0xa6, .green = 0xa6, .blue = 0xb6 };
+    const c51 = defaults.RColor{ .red = 0x51, .green = 0x55, .blue = 0x61 };
+    var mcolors = [_]defaults.RColor{ .{ .red = 1, .green = 2, .blue = 3 }, .{ .red = 200, .green = 30, .blue = 30 }, .{ .red = 30, .green = 200, .blue = 30 }, .{ .red = 30, .green = 30, .blue = 200 } };
+    const ig1 = [2]defaults.RColor{ .{ .red = 10, .green = 20, .blue = 30 }, .{ .red = 200, .green = 100, .blue = 0 } };
+    const ig2 = [2]defaults.RColor{ .{ .red = 255, .green = 255, .blue = 255 }, .{ .red = 0, .green = 0, .blue = 0 } };
+    const file = try gpa.dupe(u8, "tile.xpm");
+    defer gpa.free(file);
+    const specs = [_]struct { []const u8, defaults.Texture, u32, u32 }{
+        .{ "solid black", .{ .solid = c16(0, 0, 0) }, 300, 22 },
+        .{ "solid aa", .{ .solid = c16(0xaa, 0xaa, 0xaa) }, 37, 6 },
+        .{ "dgradient", .{ .gradient = .{ .direction = .diagonal, .from = a6, .to = c51 } }, 64, 64 },
+        .{ "mvgradient", .{ .mgradient = .{ .direction = .vertical, .colors = &mcolors } }, 40, 30 },
+        .{ "mhgradient2", .{ .mgradient = .{ .direction = .horizontal, .colors = mcolors[1..] } }, 40, 30 },
+        .{ "igradient", .{ .igradient = .{ .colors1 = ig1, .thickness1 = 2, .colors2 = ig2, .thickness2 = 3 } }, 30, 20 },
+        .{ "tvgradient", .{ .tgradient = .{ .direction = .vertical, .file = file, .opacity = 100, .from = a6, .to = c51 } }, 150, 70 },
+        .{ "tpixmap", .{ .pixmap = .{ .style = .tile, .file = file, .color = c16(0, 0, 0) } }, 100, 30 },
+        .{ "cpixmap", .{ .pixmap = .{ .style = .center, .file = file, .color = c16(0x12, 0x34, 0x56) } }, 100, 30 },
+        .{ "spixmap", .{ .pixmap = .{ .style = .scale, .file = file, .color = c16(0, 0, 0) } }, 20, 10 },
+    };
+    const reliefs = [_]struct { texture.Relief, u32 }{ .{ .raised, 0 }, .{ .sunken, 1 }, .{ .flat, 2 }, .{ .icon, 4 }, .{ .menu_entry, 6 } };
+    for (reliefs) |r| for (specs) |sp| {
+        var t = (try texture.Texture.fromDefaults(gpa, sp[1], loader)).?;
+        defer t.deinit(gpa);
+        try ck.release("tex {s} r{}", .{ sp[0], r[1] }, t.render(gpa, sp[2], sp[3], r[0]));
+    };
+
+    var th = try theme.Theme.initDefaults(gpa);
+    defer th.deinit();
+    const dock = try th.renderIconTile();
+    const glow = loadFrom(@ptrCast(&dir_copy), gpa, "GNUstepGlow.xpm").?;
+    defer glow.release();
+    raster.combineArea(dock, glow, 0, 0, 64, 64, 0, 0);
+    try ck.release("dock tile", .{}, dock);
 }
 
 fn colors(ck: *Checker) !void {
@@ -410,7 +457,13 @@ test "raster output matches libwraster" {
     try combining(&ck);
     try scaling(&ck);
     try hsv(&ck);
-    try loaders(&ck);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    inline for (files) |f| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = f, .data = @embedFile("testdata/" ++ f) });
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
+    try loaders(&ck, dir_buf[0..dir_len]);
+    try textures(&ck, dir_buf[0..dir_len]);
     try std.testing.expectEqual(golden.cases.len, ck.i);
     try colors(&ck);
     if (ck.failures != 0) {

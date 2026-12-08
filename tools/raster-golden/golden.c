@@ -532,6 +532,87 @@ static void loaders(const char *dir)
 	unsetenv("DISPLAY_GAMMA");
 }
 
+/* ---- textures: wmaker's wTextureRenderImage on libwraster ---- */
+
+/* texture.c's static bevelImage(image, WREL_MENUENTRY) */
+static void menu_entry_bevel(RImage *image)
+{
+	int width = image->width, height = image->height;
+	RColor color = { 80, 80, 80, 0 };
+	ROperateLine(image, RAddOperation, 1, 0, width - 2, 0, &color);
+	ROperateLine(image, RAddOperation, 0, 0, 0, height - 1, &color);
+	color.red = color.green = color.blue = 40;
+	ROperateLine(image, RSubtractOperation, width - 1, 0, width - 1, height - 1, &color);
+	ROperateLine(image, RSubtractOperation, 1, height - 2, width - 2, height - 2, &color);
+	color.red = color.green = color.blue = 0;
+	color.alpha = 255;
+	RDrawLine(image, 0, height - 1, width - 1, height - 1, &color);
+}
+
+/* relief: 0 raised, 1 sunken, 2 flat, 4 icon, 6 menu entry (WREL_*) */
+static RImage *relief(RImage *image, int r)
+{
+	if (r == 4)
+		RBevelImage(image, RBEV_RAISED3);
+	else if (r == 0)
+		RBevelImage(image, RBEV_RAISED2);
+	else if (r == 6)
+		menu_entry_bevel(image);
+	/* WREL_SUNKEN maps to RBEV_SUNKEN, which reaches bevelImage(1): nothing */
+	return image;
+}
+
+static RImage *solid_image(int w, int h, int r, int g, int b)
+{
+	RImage *img = RCreateImage(w, h, False);
+	RColor c = { r, g, b, 255 };
+	RClearImage(img, &c);
+	return img;
+}
+
+static RImage *load(const char *dir, const char *file)
+{
+	char path[1024];
+	snprintf(path, sizeof path, "%s/%s", dir, file);
+	return RLoadImage(ctx, path, 0);
+}
+
+static void textures(const char *dir)
+{
+	static const int reliefs[] = { 0, 1, 2, 4, 6 };
+	RColor a6 = { 0xa6, 0xa6, 0xb6, 255 }, c51 = { 0x51, 0x55, 0x61, 255 };
+	RColor m0 = { 1, 2, 3, 0 }, m1 = { 200, 30, 30, 0 }, m2 = { 30, 200, 30, 0 }, m3 = { 30, 30, 200, 0 };
+	RColor *mcolors[] = { &m0, &m1, &m2, &m3, NULL };
+	RColor i1[2] = { { 10, 20, 30, 255 }, { 200, 100, 0, 255 } }, i2[2] = { { 255, 255, 255, 255 }, { 0, 0, 0, 255 } };
+	RImage *tile = load(dir, "tile.xpm");
+	for (int r = 0; r < 5; r++) {
+		int rel = reliefs[r];
+		emit_release(NAME("tex solid black r%d", rel), relief(solid_image(300, 22, 0, 0, 0), rel));
+		emit_release(NAME("tex solid aa r%d", rel), relief(solid_image(37, 6, 0xaa, 0xaa, 0xaa), rel));
+		emit_release(NAME("tex dgradient r%d", rel), relief(RRenderGradient(64, 64, &a6, &c51, RDiagonalGradient), rel));
+		emit_release(NAME("tex mvgradient r%d", rel), relief(RRenderMultiGradient(40, 30, &mcolors[1], RVerticalGradient), rel));
+		emit_release(NAME("tex mhgradient2 r%d", rel), relief(RRenderMultiGradient(40, 30, &mcolors[2], RHorizontalGradient), rel));
+		emit_release(NAME("tex igradient r%d", rel), relief(RRenderInterwovenGradient(30, 20, i1, 2, i2, 3), rel));
+		RImage *img = RMakeTiledImage(tile, 150, 70), *grad = RRenderGradient(150, 70, &a6, &c51, RVerticalGradient);
+		RCombineImagesWithOpaqueness(img, grad, 100);
+		RReleaseImage(grad);
+		emit_release(NAME("tex tvgradient r%d", rel), relief(img, rel));
+		emit_release(NAME("tex tpixmap r%d", rel), relief(RMakeTiledImage(tile, 100, 30), rel));
+		RColor bg = { 0x12, 0x34, 0x56, 255 };
+		emit_release(NAME("tex cpixmap r%d", rel), relief(RMakeCenteredImage(tile, 100, 30, &bg), rel));
+		emit_release(NAME("tex spixmap r%d", rel), relief(RScaleImage(tile, 20, 10), rel));
+	}
+	RReleaseImage(tile);
+
+	/* The Dock's tile: IconBack as icon_tile, GNUstepGlow combined into a
+	 * copy (icon.c icon_update_pixmap). */
+	RImage *dock = relief(RRenderGradient(64, 64, &a6, &c51, RDiagonalGradient), 4);
+	RImage *glow = load(dir, "GNUstepGlow.xpm");
+	RCombineArea(dock, glow, 0, 0, 64, 64, 0, 0);
+	RReleaseImage(glow);
+	emit_release("dock tile", dock);
+}
+
 /* ---- mkdata ---- */
 
 static void write_png(const char *dir, const char *file, int ctype, int depth, int interlace, int trns,
@@ -714,6 +795,7 @@ int main(int argc, char **argv)
 	scaling();
 	hsv();
 	loaders(argv[2]);
+	textures(argv[2]);
 	colors(argv[3]);
 	return 0;
 }
