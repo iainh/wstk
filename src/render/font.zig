@@ -1,0 +1,1264 @@
+//! Xft-compatible text rendering.
+//!
+//! A port of what Window Maker's text goes through: libXft 2.3.9 (font
+//! matching, glyph loading, extents) and the X server's XRender glyph
+//! compositing in pixman, plus WINGs' WMFont name handling. Text drawn here
+//! is byte-identical to XftDrawStringUtf8 on a software X server.
+//!
+//! Not thread-safe: a Library and its fonts belong to one thread.
+
+const std = @import("std");
+const c = @import("c");
+const Allocator = std.mem.Allocator;
+
+/// A plain RGBA image that text is drawn onto: 4 bytes per pixel (R, G, B,
+/// A), rows packed. Colour values are premultiplied, as in an a8r8g8b8 X
+/// picture; an opaque canvas behaves exactly like an X window.
+pub const Canvas = struct {
+    width: u32,
+    height: u32,
+    pixels: []u8,
+};
+
+/// XRenderColor: 16 bits per channel, premultiplied by alpha.
+pub const Color = struct {
+    red: u16,
+    green: u16,
+    blue: u16,
+    alpha: u16 = 0xffff,
+
+    pub fn rgb8(r: u8, g: u8, b: u8) Color {
+        return .{ .red = @as(u16, r) * 0x101, .green = @as(u16, g) * 0x101, .blue = @as(u16, b) * 0x101 };
+    }
+};
+
+/// XGlyphInfo: a glyph or string's ink box relative to its origin (x, y
+/// are the offset from the box's top-left corner to the origin) and the pen
+/// advance.
+pub const GlyphInfo = struct {
+    width: u16 = 0,
+    height: u16 = 0,
+    x: i16 = 0,
+    y: i16 = 0,
+    x_off: i16 = 0,
+    y_off: i16 = 0,
+};
+
+pub const Error = error{
+    OutOfMemory,
+    FontconfigInit,
+    FreetypeInit,
+    InvalidName,
+    NoMatch,
+    BadPattern,
+    OpenFailed,
+    /// Neither the requested font nor "fixed" opened.
+    NoUsableFont,
+};
+
+/// Xft's dpi when Xft.dpi is unset: the screen height over its height in
+/// millimetres.
+pub fn dpiFromScreen(height_px: u32, height_mm: u32) f64 {
+    return @as(f64, @floatFromInt(height_px)) * 25.4 / @as(f64, @floatFromInt(height_mm));
+}
+
+// FreeType load flags and modes (the FT_LOAD_TARGET_* macros do not
+// translate).
+const load_no_hinting: i32 = 1 << 1;
+const load_no_bitmap: i32 = 1 << 3;
+const load_vertical_layout: i32 = 1 << 4;
+const load_force_autohint: i32 = 1 << 5;
+const load_ignore_global_advance_width: i32 = 1 << 9;
+const load_color: i32 = 1 << 20;
+fn loadTarget(mode: RenderMode) i32 {
+    return @as(i32, @intCast(@backingInt(mode))) << 16;
+}
+
+const RenderMode = enum(c_uint) { normal = 0, light = 1, mono = 2, lcd = 3, lcd_v = 4 };
+
+const pixel_mode_mono = 1;
+const pixel_mode_gray = 2;
+const pixel_mode_lcd = 5;
+const pixel_mode_lcd_v = 6;
+const pixel_mode_bgra = 7;
+
+/// XFT_FONT_MAX_GLYPH_MEMORY, which XftDefaultSubstitute puts in the pattern.
+const max_glyph_memory = 1024 * 1024;
+
+pub const Library = struct {
+    gpa: Allocator,
+    config: *c.FcConfig,
+    ft: c.FT_Library,
+    opts: Options,
+    wm_fonts: std.StringHashMapUnmanaged(*WMFont) = .empty,
+
+    pub const Options = struct {
+        /// Xft.dpi, or dpiFromScreen of the output.
+        dpi: f64 = 96.0,
+        /// Xft.scale.
+        scale: f64 = 1.0,
+        /// The screen's subpixel order as an FC_RGBA value (Xft asks
+        /// XRender; Xwayland reports unknown).
+        rgba: c_int = c.FC_RGBA_UNKNOWN,
+        /// Ignore the user's fontconfig files (~/.config/fontconfig,
+        /// ~/.fonts.conf, ~/.fonts), as a fresh HOME does.
+        system_config_only: bool = false,
+        /// WINGs' AntialiasedText; when false every WMFont name gets
+        /// ":antialias=false".
+        antialiased_text: bool = true,
+    };
+
+    /// The library must stay at the same address while fonts are open.
+    pub fn init(gpa: Allocator, opts: Options) Error!Library {
+        const prev = c.FcConfigEnableHome(if (opts.system_config_only) c.FcFalse else c.FcTrue);
+        const config = c.FcInitLoadConfigAndFonts();
+        _ = c.FcConfigEnableHome(prev);
+        if (config == null) return error.FontconfigInit;
+        errdefer c.FcConfigDestroy(config);
+        var ft: c.FT_Library = null;
+        if (c.FT_Init_FreeType(&ft) != 0) return error.FreetypeInit;
+        return .{ .gpa = gpa, .config = config.?, .ft = ft, .opts = opts };
+    }
+
+    pub fn deinit(lib: *Library) void {
+        var it = lib.wm_fonts.valueIterator();
+        while (it.next()) |f| f.*.destroy();
+        lib.wm_fonts.deinit(lib.gpa);
+        _ = c.FT_Done_FreeType(lib.ft);
+        c.FcConfigDestroy(lib.config);
+        lib.* = undefined;
+    }
+
+    /// XftFontMatch of FcNameParse(name). The caller owns the result.
+    pub fn match(lib: *Library, name: [*:0]const u8) Error!*c.FcPattern {
+        const pat = c.FcNameParse(name) orelse return error.InvalidName;
+        defer c.FcPatternDestroy(pat);
+        return lib.matchPattern(pat);
+    }
+
+    /// XftFontMatch: config substitution, then Xft's defaults, then the
+    /// best font. The caller owns the result.
+    pub fn matchPattern(lib: *Library, pattern: *c.FcPattern) Error!*c.FcPattern {
+        const new = c.FcPatternDuplicate(pattern) orelse return error.OutOfMemory;
+        defer c.FcPatternDestroy(new);
+        _ = c.FcConfigSubstitute(lib.config, new, c.FcMatchPattern);
+        lib.defaultSubstitute(new);
+        var result: c.FcResult = undefined;
+        return c.FcFontMatch(lib.config, new, &result) orelse error.NoMatch;
+    }
+
+    /// XftDefaultSubstitute with no Xft.* resources set.
+    fn defaultSubstitute(lib: *Library, p: *c.FcPattern) void {
+        if (!has(p, "render")) _ = c.FcPatternAddBool(p, "render", c.FcTrue);
+        if (!has(p, c.FC_ANTIALIAS)) _ = c.FcPatternAddBool(p, c.FC_ANTIALIAS, c.FcTrue);
+        if (!has(p, c.FC_EMBOLDEN)) _ = c.FcPatternAddBool(p, c.FC_EMBOLDEN, c.FcFalse);
+        if (!has(p, c.FC_HINTING)) _ = c.FcPatternAddBool(p, c.FC_HINTING, c.FcTrue);
+        if (!has(p, c.FC_HINT_STYLE)) _ = c.FcPatternAddInteger(p, c.FC_HINT_STYLE, c.FC_HINT_FULL);
+        if (!has(p, c.FC_AUTOHINT)) _ = c.FcPatternAddBool(p, c.FC_AUTOHINT, c.FcFalse);
+        if (!has(p, c.FC_RGBA)) _ = c.FcPatternAddInteger(p, c.FC_RGBA, lib.opts.rgba);
+        if (!has(p, c.FC_LCD_FILTER)) _ = c.FcPatternAddInteger(p, c.FC_LCD_FILTER, c.FC_LCD_DEFAULT);
+        if (!has(p, c.FC_MINSPACE)) _ = c.FcPatternAddBool(p, c.FC_MINSPACE, c.FcFalse);
+        if (!has(p, c.FC_DPI)) _ = c.FcPatternAddDouble(p, c.FC_DPI, lib.opts.dpi);
+        if (!has(p, c.FC_SCALE)) _ = c.FcPatternAddDouble(p, c.FC_SCALE, lib.opts.scale);
+        if (!has(p, "maxglyphmemory")) _ = c.FcPatternAddInteger(p, "maxglyphmemory", max_glyph_memory);
+        c.FcDefaultSubstitute(p);
+    }
+
+    /// XftFontOpenName.
+    pub fn openName(lib: *Library, name: [*:0]const u8) Error!*Font {
+        const m = try lib.match(name);
+        return Font.open(lib, m);
+    }
+
+    /// WMCreateFont: opens a font by fontconfig or XLFD name, sharing fonts
+    /// opened under the same name. Null when the font cannot be opened.
+    pub fn createFont(lib: *Library, font_name: []const u8) Error!?*WMFont {
+        const gpa = lib.gpa;
+        var fname: std.ArrayList(u8) = .empty;
+        defer fname.deinit(gpa);
+        if (font_name.len > 0 and font_name[0] == '-') {
+            const pattern = try xlfdToFcPattern(gpa, font_name);
+            defer c.FcPatternDestroy(pattern);
+            const unparsed = c.FcNameUnparse(pattern) orelse return error.OutOfMemory;
+            defer c.FcStrFree(unparsed);
+            try fname.appendSlice(gpa, std.mem.span(@as([*:0]const u8, @ptrCast(unparsed))));
+        } else try fname.appendSlice(gpa, font_name);
+        if (!lib.opts.antialiased_text and std.mem.indexOf(u8, fname.items, ":antialias=") == null)
+            try fname.appendSlice(gpa, ":antialias=false");
+
+        if (lib.wm_fonts.get(fname.items)) |f| return f.retain();
+
+        const name = try gpa.dupeSentinel(u8, fname.items, 0);
+        errdefer gpa.free(name);
+        const font = lib.openName(name) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                gpa.free(name);
+                return null;
+            },
+        };
+        errdefer font.deinit();
+        const wm = try gpa.create(WMFont);
+        errdefer gpa.destroy(wm);
+        wm.* = .{
+            .lib = lib,
+            .font = font,
+            .name = name,
+            .height = @intCast(font.ascent + font.descent),
+            .y = font.ascent,
+        };
+        try lib.wm_fonts.put(gpa, name, wm);
+        return wm;
+    }
+
+    /// Window Maker's getFont: the named font, else "fixed".
+    pub fn getFont(lib: *Library, name: []const u8) Error!*WMFont {
+        if (try lib.createFont(name)) |f| return f;
+        if (try lib.createFont("fixed")) |f| return f;
+        return error.NoUsableFont;
+    }
+};
+
+/// A WINGs font (WMFont): an Xft font with its name and WINGs' metrics.
+pub const WMFont = struct {
+    lib: *Library,
+    font: *Font,
+    /// The fontconfig name it was opened with (WMGetFontName).
+    name: [:0]u8,
+    /// WMFontHeight: ascent + descent.
+    height: u32,
+    /// The baseline's offset from the top of the text: the ascent.
+    y: i32,
+    refs: u32 = 1,
+
+    pub fn retain(f: *WMFont) *WMFont {
+        f.refs += 1;
+        return f;
+    }
+
+    pub fn release(f: *WMFont) void {
+        f.refs -= 1;
+        if (f.refs > 0) return;
+        _ = f.lib.wm_fonts.remove(f.name);
+        f.destroy();
+    }
+
+    fn destroy(f: *WMFont) void {
+        const gpa = f.lib.gpa;
+        f.font.deinit();
+        gpa.free(f.name);
+        gpa.destroy(f);
+    }
+
+    /// WMWidthOfString: the pen advance of the UTF-8 text.
+    pub fn widthOfString(f: *WMFont, text: []const u8) Error!i32 {
+        return (try f.font.textExtentsUtf8(text)).x_off;
+    }
+
+    /// WMDrawString: draws with the top of the text at y.
+    pub fn drawString(f: *WMFont, canvas: Canvas, color: Color, x: i32, y: i32, text: []const u8) Error!void {
+        try f.font.drawStringUtf8(canvas, color, x, y + f.y, text);
+    }
+};
+
+/// WINGs' fallback for unusable XLFD names.
+const default_font = "sans serif:pixelsize=12";
+
+/// WINGs' xlfdToFcPattern: XftXlfdParse of the first name in a
+/// comma-separated list; names with '%' are no longer supported.
+fn xlfdToFcPattern(gpa: Allocator, xlfd: []const u8) Error!*c.FcPattern {
+    if (std.mem.indexOfScalar(u8, xlfd, '%') == null) {
+        const first = xlfd[0 .. std.mem.indexOfScalar(u8, xlfd, ',') orelse xlfd.len];
+        if (try xlfdParse(gpa, first)) |p| return p;
+    }
+    return c.FcNameParse(default_font) orelse error.OutOfMemory;
+}
+
+const Symbolic = struct { name: []const u8, value: c_int };
+const xlfd_weights = [_]Symbolic{
+    .{ .name = "light", .value = c.FC_WEIGHT_LIGHT },
+    .{ .name = "medium", .value = c.FC_WEIGHT_MEDIUM },
+    .{ .name = "regular", .value = c.FC_WEIGHT_MEDIUM },
+    .{ .name = "demibold", .value = c.FC_WEIGHT_DEMIBOLD },
+    .{ .name = "bold", .value = c.FC_WEIGHT_BOLD },
+    .{ .name = "black", .value = c.FC_WEIGHT_BLACK },
+};
+const xlfd_slants = [_]Symbolic{
+    .{ .name = "r", .value = c.FC_SLANT_ROMAN },
+    .{ .name = "i", .value = c.FC_SLANT_ITALIC },
+    .{ .name = "o", .value = c.FC_SLANT_OBLIQUE },
+};
+
+fn matchSymbolic(table: []const Symbolic, name: []const u8, default: c_int) c_int {
+    for (table) |s| if (std.ascii.eqlIgnoreCase(s.name, name)) return s.value;
+    return default;
+}
+
+/// XftGetInt: "*" is -1, otherwise decimal digits (none is 0).
+fn xlfdInt(field: []const u8) ?i32 {
+    if (std.mem.eql(u8, field, "*")) return -1;
+    var v: i32 = 0;
+    for (field) |ch| {
+        if (ch < '0' or ch > '9') return null;
+        v = v *% 10 +% (ch - '0');
+    }
+    return v;
+}
+
+/// XftXlfdParse: the pattern of a 14-field XLFD, or null.
+fn xlfdParse(gpa: Allocator, xlfd: []const u8) Error!?*c.FcPattern {
+    if (xlfd.len == 0 or xlfd[0] != '-') return null;
+    var fields: [14][]const u8 = undefined;
+    var it = std.mem.splitScalar(u8, xlfd[1..], '-');
+    for (&fields) |*f| f.* = it.next() orelse return null;
+    if (it.next() != null) return null;
+    const pixel = xlfdInt(fields[6]) orelse return null;
+    const point = xlfdInt(fields[7]) orelse return null;
+    _ = xlfdInt(fields[8]) orelse return null;
+    const resy = xlfdInt(fields[9]) orelse return null;
+    if (pixel == 0) return null;
+
+    const pat = c.FcPatternCreate() orelse return error.OutOfMemory;
+    errdefer c.FcPatternDestroy(pat);
+    const orig = try gpa.dupeSentinel(u8, xlfd, 0);
+    defer gpa.free(orig);
+    if (c.FcPatternAddString(pat, "xlfd", orig.ptr) == c.FcFalse) return error.OutOfMemory;
+    for ([_]struct { []const u8, [*:0]const u8 }{ .{ fields[0], c.FC_FOUNDRY }, .{ fields[1], c.FC_FAMILY } }) |f| {
+        if (f[0].len == 0 or std.mem.eql(u8, f[0], "*")) continue;
+        const s = try gpa.dupeSentinel(u8, f[0], 0);
+        defer gpa.free(s);
+        if (c.FcPatternAddString(pat, f[1], s.ptr) == c.FcFalse) return error.OutOfMemory;
+    }
+    if (c.FcPatternAddInteger(pat, c.FC_WEIGHT, matchSymbolic(&xlfd_weights, fields[2], c.FC_WEIGHT_MEDIUM)) == c.FcFalse) return error.OutOfMemory;
+    if (c.FcPatternAddInteger(pat, c.FC_SLANT, matchSymbolic(&xlfd_slants, fields[3], c.FC_SLANT_ROMAN)) == c.FcFalse) return error.OutOfMemory;
+    var dpixel: f64 = @floatFromInt(pixel);
+    if (point > 0) {
+        if (c.FcPatternAddDouble(pat, c.FC_SIZE, @as(f64, @floatFromInt(point)) / 10.0) == c.FcFalse) return error.OutOfMemory;
+        if (pixel <= 0 and resy > 0) dpixel = @as(f64, @floatFromInt(point)) * @as(f64, @floatFromInt(resy)) / 720.0;
+    }
+    if (dpixel > 0 and c.FcPatternAddDouble(pat, c.FC_PIXEL_SIZE, dpixel) == c.FcFalse) return error.OutOfMemory;
+    return pat;
+}
+
+fn has(p: *c.FcPattern, object: [*:0]const u8) bool {
+    var v: c.FcValue = undefined;
+    return c.FcPatternGet(p, object, 0, &v) != c.FcResultNoMatch;
+}
+
+fn getBool(p: *c.FcPattern, object: [*:0]const u8, default: bool) Error!bool {
+    var v: c.FcBool = undefined;
+    return switch (c.FcPatternGetBool(p, object, 0, &v)) {
+        c.FcResultMatch => v != c.FcFalse,
+        c.FcResultNoMatch => default,
+        else => error.BadPattern,
+    };
+}
+
+fn getInt(p: *c.FcPattern, object: [*:0]const u8, default: c_int) Error!c_int {
+    var v: c_int = undefined;
+    return switch (c.FcPatternGetInteger(p, object, 0, &v)) {
+        c.FcResultMatch => v,
+        c.FcResultNoMatch => default,
+        else => error.BadPattern,
+    };
+}
+
+/// How glyph images reach the screen: Xft's glyph set format.
+const Format = enum { a1, a8, argb32 };
+
+const Glyph = struct {
+    info: GlyphInfo = .{},
+    kind: Kind = .empty,
+    /// .alpha: one coverage byte per pixel.
+    alpha: []u8 = &.{},
+    /// .argb and .picture: native ARGB32 per pixel (premultiplied).
+    argb: []u32 = &.{},
+
+    const Kind = enum {
+        /// Nothing to draw (or a glyph Xft could not upload).
+        empty,
+        /// Coverage for an A1/A8 glyph set.
+        alpha,
+        /// Per-channel coverage for an ARGB32 (subpixel) glyph set.
+        argb,
+        /// A colour glyph, which Xft composites on its own as a picture.
+        picture,
+    };
+};
+
+/// An open font: XftFont plus the glyph cache Xft keeps for it.
+pub const Font = struct {
+    lib: *Library,
+    pattern: *c.FcPattern,
+    charset: ?*c.FcCharSet,
+    face: c.FT_Face,
+
+    ascent: i32,
+    descent: i32,
+    height: i32,
+    max_advance_width: i32,
+
+    antialias: bool,
+    rgba: c_int,
+    lcd_filter: c_int,
+    matrix: c.FT_Matrix,
+    load_flags: i32,
+    embolden: bool,
+    spacing: c_int,
+    format: Format,
+    mode: RenderMode,
+    /// The matrix applies to rendered glyphs (Xft's `transform` in
+    /// XftFontLoadGlyphs).
+    transform: bool,
+
+    /// Indexed by glyph index; one more than the face has, as in Xft.
+    glyphs: []?Glyph,
+    chars: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    scratch: std.ArrayList(u32) = .empty,
+
+    /// XftFontOpenPattern. Takes ownership of `pattern`, a matched pattern
+    /// such as Library.matchPattern returns, even on failure.
+    pub fn open(lib: *Library, pattern: *c.FcPattern) Error!*Font {
+        errdefer c.FcPatternDestroy(pattern);
+        const gpa = lib.gpa;
+
+        // XftFontInfoFill.
+        var file_name: [*c]c.FcChar8 = null;
+        if (c.FcPatternGetString(pattern, c.FC_FILE, 0, &file_name) != c.FcResultMatch) return error.BadPattern;
+        const id = try getInt(pattern, c.FC_INDEX, 0);
+
+        var dsize: f64 = undefined;
+        if (c.FcPatternGetDouble(pattern, c.FC_PIXEL_SIZE, 0, &dsize) != c.FcResultMatch) return error.BadPattern;
+        var aspect: f64 = 1.0;
+        switch (c.FcPatternGetDouble(pattern, c.FC_ASPECT, 0, &aspect)) {
+            c.FcResultMatch => {},
+            else => aspect = 1.0,
+        }
+        const ysize: c.FT_F26Dot6 = @intFromFloat(dsize * 64.0);
+        const xsize: c.FT_F26Dot6 = @intFromFloat(dsize * aspect * 64.0);
+
+        const fi_antialias = try getBool(pattern, c.FC_ANTIALIAS, true);
+        const rgba = try getInt(pattern, c.FC_RGBA, c.FC_RGBA_UNKNOWN);
+        const lcd_filter = try getInt(pattern, c.FC_LCD_FILTER, c.FC_LCD_DEFAULT);
+
+        var matrix: c.FT_Matrix = .{ .xx = 0x10000, .xy = 0, .yx = 0, .yy = 0x10000 };
+        var fm: [*c]c.FcMatrix = null;
+        switch (c.FcPatternGetMatrix(pattern, c.FC_MATRIX, 0, &fm)) {
+            c.FcResultMatch => matrix = .{
+                .xx = @intFromFloat(0x10000 * fm.*.xx),
+                .yy = @intFromFloat(0x10000 * fm.*.yy),
+                .xy = @intFromFloat(0x10000 * fm.*.xy),
+                .yx = @intFromFloat(0x10000 * fm.*.yx),
+            },
+            c.FcResultNoMatch => {},
+            else => return error.BadPattern,
+        }
+        var mid: c_int = 1;
+        while (c.FcPatternGetMatrix(pattern, c.FC_MATRIX, mid, &fm) == c.FcResultMatch) : (mid += 1) {
+            var fm1: c.FcMatrix = .{
+                .xx = @as(f64, @floatFromInt(matrix.xx)) / 0x10000,
+                .yy = @as(f64, @floatFromInt(matrix.yy)) / 0x10000,
+                .xy = @as(f64, @floatFromInt(matrix.xy)) / 0x10000,
+                .yx = @as(f64, @floatFromInt(matrix.yx)) / 0x10000,
+            };
+            c.FcMatrixMultiply(&fm1, fm, &fm1);
+            matrix = .{
+                .xx = @intFromFloat(0x10000 * fm1.xx),
+                .yy = @intFromFloat(0x10000 * fm1.yy),
+                .xy = @intFromFloat(0x10000 * fm1.xy),
+                .yx = @intFromFloat(0x10000 * fm1.yx),
+            };
+        }
+        const fi_transform = matrix.xx != 0x10000 or matrix.xy != 0 or matrix.yx != 0 or matrix.yy != 0x10000;
+
+        var load_flags: i32 = load_color;
+        const bitmap = try getBool(pattern, "embeddedbitmap", false);
+        if ((!bitmap and fi_antialias) or fi_transform) load_flags |= load_no_bitmap;
+        const hinting = try getBool(pattern, c.FC_HINTING, true);
+        const embolden = try getBool(pattern, c.FC_EMBOLDEN, false);
+        const hint_style = try getInt(pattern, c.FC_HINT_STYLE, c.FC_HINT_FULL);
+        if (!hinting or hint_style == c.FC_HINT_NONE) load_flags |= load_no_hinting;
+        if (fi_antialias) {
+            if (c.FC_HINT_NONE < hint_style and hint_style < c.FC_HINT_FULL) {
+                load_flags |= loadTarget(.light);
+            } else switch (rgba) {
+                c.FC_RGBA_RGB, c.FC_RGBA_BGR => load_flags |= loadTarget(.lcd),
+                c.FC_RGBA_VRGB, c.FC_RGBA_VBGR => load_flags |= loadTarget(.lcd_v),
+                else => {},
+            }
+        } else load_flags |= loadTarget(.mono);
+        if (try getBool(pattern, c.FC_VERTICAL_LAYOUT, false)) load_flags |= load_vertical_layout;
+        if (try getBool(pattern, c.FC_AUTOHINT, false)) load_flags |= load_force_autohint;
+        if (!try getBool(pattern, c.FC_GLOBAL_ADVANCE, true)) load_flags |= load_ignore_global_advance_width;
+        var spacing = try getInt(pattern, c.FC_SPACING, c.FC_PROPORTIONAL);
+        const minspace = try getBool(pattern, c.FC_MINSPACE, false);
+        const char_width = try getInt(pattern, c.FC_CHAR_WIDTH, 0);
+        if (char_width != 0) spacing = c.FC_MONO;
+
+        // XftFontOpenInfo.
+        var face: c.FT_Face = null;
+        if (c.FT_New_Face(lib.ft, file_name, id, &face) != 0) return error.OpenFailed;
+        errdefer _ = c.FT_Done_Face(face);
+        const scalable = face.*.face_flags & c.FT_FACE_FLAG_SCALABLE != 0;
+        if (!setFaceSize(face, scalable, xsize, ysize)) return error.OpenFailed;
+        c.FT_Set_Transform(face, &matrix, null);
+
+        var charset: ?*c.FcCharSet = null;
+        if (c.FcPatternGetCharSet(pattern, c.FC_CHARSET, 0, &charset) == c.FcResultMatch)
+            charset = c.FcCharSetCopy(charset)
+        else
+            charset = c.FcFreeTypeCharSet(face, null);
+        errdefer if (charset) |cs| c.FcCharSetDestroy(cs);
+
+        const antialias = fi_antialias and scalable;
+        const color = face.*.face_flags & c.FT_FACE_FLAG_COLOR != 0 and face.*.face_flags & c.FT_FACE_FLAG_SVG == 0;
+        const subpixel = switch (rgba) {
+            c.FC_RGBA_RGB, c.FC_RGBA_BGR, c.FC_RGBA_VRGB, c.FC_RGBA_VBGR => true,
+            else => false,
+        };
+        const format: Format = if (color) .argb32 else if (antialias) (if (subpixel) .argb32 else .a8) else .a1;
+
+        const metrics = face.*.size.*.metrics;
+        var ascent: i32 = undefined;
+        var descent: i32 = undefined;
+        var height: i32 = undefined;
+        if (fi_transform) {
+            var v: c.FT_Vector = .{ .x = 0, .y = metrics.descender };
+            c.FT_Vector_Transform(&v, &matrix);
+            descent = @intCast(-(v.y >> 6));
+            v = .{ .x = 0, .y = metrics.ascender };
+            c.FT_Vector_Transform(&v, &matrix);
+            ascent = @intCast(v.y >> 6);
+            if (minspace) height = ascent + descent else {
+                v = .{ .x = 0, .y = metrics.height };
+                c.FT_Vector_Transform(&v, &matrix);
+                height = @intCast(v.y >> 6);
+            }
+        } else {
+            descent = -@as(i32, @intCast(metrics.descender >> 6));
+            ascent = @intCast(metrics.ascender >> 6);
+            height = if (minspace) ascent + descent else @intCast(metrics.height >> 6);
+        }
+        var max_advance_width: i32 = undefined;
+        if (char_width != 0) {
+            max_advance_width = char_width;
+        } else if (fi_transform) {
+            var v: c.FT_Vector = .{ .x = metrics.max_advance, .y = 0 };
+            c.FT_Vector_Transform(&v, &matrix);
+            max_advance_width = @intCast(v.x >> 6);
+        } else max_advance_width = @intCast(metrics.max_advance >> 6);
+
+        // XftFontLoadGlyphs' render mode, which depends only on the font.
+        var mode: RenderMode = .mono;
+        if (color) mode = .normal;
+        if (antialias) mode = switch (rgba) {
+            c.FC_RGBA_RGB, c.FC_RGBA_BGR => .lcd,
+            c.FC_RGBA_VRGB, c.FC_RGBA_VBGR => .lcd_v,
+            else => .normal,
+        };
+
+        const glyphs = try gpa.alloc(?Glyph, @as(usize, @intCast(face.*.num_glyphs)) + 1);
+        errdefer gpa.free(glyphs);
+        @memset(glyphs, null);
+        const font = try gpa.create(Font);
+        font.* = .{
+            .lib = lib,
+            .pattern = pattern,
+            .charset = charset,
+            .face = face,
+            .ascent = ascent,
+            .descent = descent,
+            .height = height,
+            .max_advance_width = max_advance_width,
+            .antialias = antialias,
+            .rgba = rgba,
+            .lcd_filter = lcd_filter,
+            .matrix = matrix,
+            .load_flags = load_flags,
+            .embolden = embolden,
+            .spacing = spacing,
+            .format = format,
+            .mode = mode,
+            .transform = fi_transform and mode != .mono,
+            .glyphs = glyphs,
+        };
+        return font;
+    }
+
+    pub fn deinit(font: *Font) void {
+        const gpa = font.lib.gpa;
+        for (font.glyphs) |g| if (g) |gl| {
+            gpa.free(gl.alpha);
+            gpa.free(gl.argb);
+        };
+        gpa.free(font.glyphs);
+        font.chars.deinit(gpa);
+        font.scratch.deinit(gpa);
+        if (font.charset) |cs| c.FcCharSetDestroy(cs);
+        _ = c.FT_Done_Face(font.face);
+        c.FcPatternDestroy(font.pattern);
+        gpa.destroy(font);
+    }
+
+    /// The font file the pattern matched.
+    pub fn file(font: *const Font) [:0]const u8 {
+        var f: [*c]c.FcChar8 = null;
+        _ = c.FcPatternGetString(font.pattern, c.FC_FILE, 0, &f);
+        return std.mem.span(@as([*:0]const u8, @ptrCast(f)));
+    }
+
+    /// XftCharIndex: the glyph for a code point, or 0 (.notdef) when the
+    /// font lacks it. Xft has no fallback fonts.
+    pub fn charIndex(font: *Font, ucs4: u32) Error!u32 {
+        const cs = font.charset orelse return 0;
+        if (c.FcCharSetHasChar(cs, ucs4) == c.FcFalse) return 0;
+        const gop = try font.chars.getOrPut(font.lib.gpa, ucs4);
+        if (!gop.found_existing) gop.value_ptr.* = c.FcFreeTypeCharIndex(font.face, ucs4);
+        return gop.value_ptr.*;
+    }
+
+    /// The glyphs of a UTF-8 string, as XftDrawStringUtf8 maps it: decoding
+    /// stops at the first invalid sequence. Valid until the next call.
+    fn glyphsUtf8(font: *Font, text: []const u8) Error![]const u32 {
+        font.scratch.clearRetainingCapacity();
+        var rest = text;
+        while (rest.len > 0) {
+            var ucs4: c.FcChar32 = undefined;
+            const l = c.FcUtf8ToUcs4(rest.ptr, &ucs4, @intCast(@min(rest.len, std.math.maxInt(c_int))));
+            if (l <= 0) break;
+            try font.scratch.append(font.lib.gpa, try font.charIndex(ucs4));
+            rest = rest[@intCast(l)..];
+        }
+        return font.scratch.items;
+    }
+
+    /// XftTextExtentsUtf8.
+    pub fn textExtentsUtf8(font: *Font, text: []const u8) Error!GlyphInfo {
+        return font.glyphExtents(try font.glyphsUtf8(text));
+    }
+
+    /// XftGlyphExtents.
+    pub fn glyphExtents(font: *Font, glyphs: []const u32) Error!GlyphInfo {
+        var first: ?*const Glyph = null;
+        var n: usize = 0;
+        while (n < glyphs.len) {
+            const g = glyphs[n];
+            n += 1;
+            if (g < font.glyphs.len) {
+                first = try font.glyph(g);
+                break;
+            }
+        }
+        const g0 = first orelse return .{};
+        if (n == glyphs.len) return g0.info;
+        var x: i32 = 0;
+        var y: i32 = 0;
+        var left: i32 = x - g0.info.x;
+        var top: i32 = y - g0.info.y;
+        var right: i32 = left + g0.info.width;
+        var bottom: i32 = top + g0.info.height;
+        x += g0.info.x_off;
+        y += g0.info.y_off;
+        for (glyphs[n..]) |g| {
+            if (g >= font.glyphs.len) continue;
+            const info = (try font.glyph(g)).info;
+            const l = x - info.x;
+            const t = y - info.y;
+            left = @min(left, l);
+            top = @min(top, t);
+            right = @max(right, l + info.width);
+            bottom = @max(bottom, t + info.height);
+            x += info.x_off;
+            y += info.y_off;
+        }
+        return .{
+            .x = @truncate(-left),
+            .y = @truncate(-top),
+            .width = @truncate(@as(u32, @bitCast(right - left))),
+            .height = @truncate(@as(u32, @bitCast(bottom - top))),
+            .x_off = @truncate(x),
+            .y_off = @truncate(y),
+        };
+    }
+
+    /// XftDrawStringUtf8: draws with the baseline origin at (x, y).
+    pub fn drawStringUtf8(font: *Font, canvas: Canvas, color: Color, x: i32, y: i32, text: []const u8) Error!void {
+        if (text.len == 0) return;
+        try font.drawGlyphs(canvas, color, x, y, try font.glyphsUtf8(text));
+    }
+
+    /// XftDrawGlyphs onto a canvas, as XftGlyphRender sends it and the X
+    /// server's fbGlyphs composites it: each run of glyphs is added into a
+    /// mask of the glyph set's format, then the solid colour goes OVER the
+    /// canvas through that mask. Colour glyphs go OVER on their own.
+    pub fn drawGlyphs(font: *Font, canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const u32) Error!void {
+        // The 1x1 a8r8g8b8 source picture Xft fills with the colour.
+        const src = [4]u8{
+            @truncate(color.red >> 8),
+            @truncate(color.green >> 8),
+            @truncate(color.blue >> 8),
+            @truncate(color.alpha >> 8),
+        };
+        var run_start: usize = 0;
+        var run_x = x;
+        var run_y = y;
+        var pen_x = x;
+        var pen_y = y;
+        for (glyphs, 0..) |index, i| {
+            const g = try font.wireGlyph(index) orelse continue;
+            if (g.kind == .picture) {
+                try font.compositeRun(canvas, src, run_x, run_y, glyphs[run_start..i]);
+                compositeImage(canvas, g, pen_x - g.info.x, pen_y - g.info.y);
+                run_start = i + 1;
+                pen_x += g.info.x_off;
+                pen_y += g.info.y_off;
+                run_x = pen_x;
+                run_y = pen_y;
+            } else {
+                pen_x += g.info.x_off;
+                pen_y += g.info.y_off;
+            }
+        }
+        try font.compositeRun(canvas, src, run_x, run_y, glyphs[run_start..]);
+    }
+
+    /// The glyph XftGlyphRender sends for an index: out-of-range indices
+    /// become glyph 0 if it is loaded, else nothing.
+    fn wireGlyph(font: *Font, index: u32) Error!?*const Glyph {
+        if (index < font.glyphs.len) return try font.glyph(index);
+        if (font.glyphs[0]) |*g| return g;
+        return null;
+    }
+
+    /// pixman_composite_glyphs: ADD every glyph into a mask covering the
+    /// glyphs' extents, then composite the source OVER the canvas through
+    /// it. The mask is only kept where it meets the canvas; ADD works per
+    /// pixel, so that changes nothing.
+    fn compositeRun(font: *Font, canvas: Canvas, src: [4]u8, x: i32, y: i32, glyphs: []const u32) Error!void {
+        var x1: i32 = std.math.maxInt(i32);
+        var y1: i32 = std.math.maxInt(i32);
+        var x2: i32 = std.math.minInt(i32);
+        var y2: i32 = std.math.minInt(i32);
+        var pen_x = x;
+        var pen_y = y;
+        for (glyphs) |index| {
+            const g = try font.wireGlyph(index) orelse continue;
+            // The server keeps no picture for empty glyphs.
+            if (g.kind != .empty and g.info.width != 0 and g.info.height != 0) {
+                const gx = pen_x - g.info.x;
+                const gy = pen_y - g.info.y;
+                x1 = @min(x1, gx);
+                y1 = @min(y1, gy);
+                x2 = @max(x2, gx + g.info.width);
+                y2 = @max(y2, gy + g.info.height);
+            }
+            pen_x += g.info.x_off;
+            pen_y += g.info.y_off;
+        }
+        x1 = @max(x1, 0);
+        y1 = @max(y1, 0);
+        x2 = @min(x2, @as(i32, @intCast(canvas.width)));
+        y2 = @min(y2, @as(i32, @intCast(canvas.height)));
+        if (x1 >= x2 or y1 >= y2) return;
+
+        const mw: usize = @intCast(x2 - x1);
+        const mh: usize = @intCast(y2 - y1);
+        const gpa = font.lib.gpa;
+        // Coverage as R, G, B, A; an A8 mask has the same value in all four.
+        const mask = try gpa.alloc(@Vector(4, u8), mw * mh);
+        defer gpa.free(mask);
+        @memset(mask, @splat(0));
+
+        pen_x = x;
+        pen_y = y;
+        for (glyphs) |index| {
+            const g = try font.wireGlyph(index) orelse continue;
+            defer {
+                pen_x += g.info.x_off;
+                pen_y += g.info.y_off;
+            }
+            if (g.kind == .empty) continue;
+            const gx = pen_x - g.info.x;
+            const gy = pen_y - g.info.y;
+            const w: i32 = g.info.width;
+            const h: i32 = g.info.height;
+            var row = @max(0, y1 - gy);
+            while (row < @min(h, y2 - gy)) : (row += 1) {
+                var col = @max(0, x1 - gx);
+                while (col < @min(w, x2 - gx)) : (col += 1) {
+                    const gi: usize = @intCast(row * w + col);
+                    const m = &mask[@as(usize, @intCast(gy + row - y1)) * mw + @as(usize, @intCast(gx + col - x1))];
+                    m.* +|= coverage(g, gi);
+                }
+            }
+        }
+
+        for (0..mh) |my| for (0..mw) |mx| {
+            const m: [4]u8 = mask[my * mw + mx];
+            if (@as(u32, @bitCast(m)) == 0) continue;
+            const off = ((@as(usize, @intCast(y1)) + my) * canvas.width + @as(usize, @intCast(x1)) + mx) * 4;
+            over(canvas.pixels[off..][0..4], src, m);
+        };
+    }
+
+    fn glyph(font: *Font, index: u32) Error!*const Glyph {
+        if (font.glyphs[index] == null) font.glyphs[index] = try font.loadGlyph(index);
+        return &font.glyphs[index].?;
+    }
+
+    /// One glyph of XftFontLoadGlyphs: metrics and the image Xft uploads.
+    fn loadGlyph(font: *Font, index: u32) Error!Glyph {
+        const gpa = font.lib.gpa;
+        const face = font.face;
+        _ = c.FT_Library_SetLcdFilter(font.lib.ft, @intCast(font.lcd_filter));
+        var err = c.FT_Load_Glyph(face, index, font.load_flags);
+        if (err != 0 and font.load_flags & load_no_bitmap != 0)
+            err = c.FT_Load_Glyph(face, index, font.load_flags & ~load_no_bitmap);
+        // Xft leaves such a glyph's metrics uninitialised; it draws nothing.
+        if (err != 0) return .{};
+
+        const slot = face.*.glyph;
+        if (font.embolden) c.FT_GlyphSlot_Embolden(slot);
+
+        var glyph_transform = font.transform;
+        if (slot.*.format != c.FT_GLYPH_FORMAT_BITMAP) {
+            if (c.FT_Render_Glyph(slot, @backingInt(font.mode)) != 0) return .{};
+            glyph_transform = false;
+        }
+        _ = c.FT_Library_SetLcdFilter(font.lib.ft, c.FT_LCD_FILTER_NONE);
+
+        var g: Glyph = .{};
+        const vertical = font.load_flags & load_vertical_layout != 0;
+        if (font.spacing >= c.FC_MONO) {
+            if (font.transform) {
+                const max_advance = face.*.size.*.metrics.max_advance;
+                var v: c.FT_Vector = if (vertical) .{ .x = 0, .y = -max_advance } else .{ .x = max_advance, .y = 0 };
+                c.FT_Vector_Transform(&v, &font.matrix);
+                g.info.x_off = roundPixels(v.x);
+                g.info.y_off = -%roundPixels(v.y);
+            } else {
+                const maximum_x: i16 = @truncate(font.max_advance_width);
+                const maximum_y: i16 = @truncate(-font.max_advance_width);
+                const trimmed_x = roundPixels(slot.*.advance.x);
+                const trimmed_y = -%roundPixels(slot.*.advance.y);
+                if (vertical) {
+                    g.info.y_off = @min(maximum_y, trimmed_y);
+                } else {
+                    g.info.x_off = @min(maximum_x, trimmed_x);
+                }
+            }
+        } else {
+            g.info.x_off = roundPixels(slot.*.advance.x);
+            g.info.y_off = -%roundPixels(slot.*.advance.y);
+        }
+
+        var m = m3x3_uniform;
+        const size = bitmapSize(slot, font.mode, if (glyph_transform) &font.matrix else null, &m) orelse return g;
+        g.info.width = @truncate(@as(u32, @bitCast(size.width)));
+        g.info.height = @truncate(@as(u32, @bitCast(size.height)));
+        if (glyph_transform) {
+            const mi = m3x3Invert(&m);
+            var v: c.FT_Vector = .{ .x = -slot.*.bitmap_left, .y = slot.*.bitmap_top };
+            m3x3Transform(&v, &mi);
+            g.info.x = @truncate(v.x);
+            g.info.y = @truncate(v.y);
+        } else {
+            g.info.x = @truncate(-slot.*.bitmap_left);
+            g.info.y = @truncate(slot.*.bitmap_top);
+        }
+
+        const bit = &slot.*.bitmap;
+        const w: usize = g.info.width;
+        const h: usize = g.info.height;
+        const subpixel = font.mode == .lcd or font.mode == .lcd_v;
+        const bgra = bit.pixel_mode == pixel_mode_bgra;
+        if (bgra or subpixel) {
+            g.argb = try gpa.alloc(u32, w * h);
+            @memset(g.argb, 0);
+            g.kind = if (bgra) .picture else .argb;
+        } else {
+            // A colour font's glyph set is ARGB32; Xft uploads a grey
+            // bitmap into it with the wrong size, which the server rejects.
+            if (font.format == .argb32) return g;
+            g.alpha = try gpa.alloc(u8, w * h);
+            @memset(g.alpha, 0);
+            g.kind = .alpha;
+        }
+        if (font.mode == .normal and glyph_transform)
+            scaledFill(&g, bit, &m)
+        else
+            fill(&g, bit, font.rgba == c.FC_RGBA_BGR or font.rgba == c.FC_RGBA_VBGR);
+        return g;
+    }
+};
+
+/// _scaled_fill_xrender_bitmap: resamples a bitmap glyph through the
+/// inverse of the font matrix.
+fn scaledFill(g: *Glyph, src: *const c.FT_Bitmap, m: *const M3x3) void {
+    const width: i32 = g.info.width;
+    const height: i32 = g.info.height;
+    var v: c.FT_Vector = .{ .x = 1, .y = 1 };
+    m3x3Transform(&v, m);
+    var v0: c.FT_Vector = .{ .x = 0, .y = 0 };
+    m3x3Transform(&v0, m);
+    const sampling_width: i32 = @intCast(@abs(@divTrunc(v.x - v0.x, 2)));
+    const sampling_height: i32 = @intCast(@abs(@divTrunc(v.y - v0.y, 2)));
+    const sample_count = (2 * sampling_width + 1) * (2 * sampling_height + 1);
+    const src_w: i64 = src.width;
+    const src_h: i64 = src.rows;
+
+    var row: i32 = 0;
+    while (row < height) : (row += 1) {
+        var x: i32 = 0;
+        while (x < width) : (x += 1) {
+            v = .{ .x = x, .y = row };
+            m3x3Transform(&v, m);
+            const out: usize = @intCast(row * width + x);
+            if (src.pixel_mode == pixel_mode_bgra) {
+                if (v.x < -sampling_width or v.x > src_w + sampling_width) continue;
+                if (v.y < -sampling_height or v.y > src_h + sampling_height) continue;
+            } else {
+                if (v.x < 0 or v.x >= src_w) continue;
+                if (v.y < 0 or v.y >= src_h) continue;
+            }
+            switch (src.pixel_mode) {
+                pixel_mode_mono => {
+                    const line = bitmapRow(src, @intCast(v.y));
+                    const sx: usize = @intCast(v.x);
+                    if (line[sx >> 3] & (@as(u8, 0x80) >> @intCast(sx & 7)) != 0) g.alpha[out] = 0xff;
+                },
+                pixel_mode_gray => g.alpha[out] = bitmapRow(src, @intCast(v.y))[@intCast(v.x)],
+                pixel_mode_bgra => {
+                    var sum = [4]i32{ 0, 0, 0, 0 };
+                    var sy = -sampling_height;
+                    while (sy < sampling_height + 1) : (sy += 1) {
+                        const src_y = v.y + sy;
+                        if (src_y < 0 or src_y >= src_h) continue;
+                        const line = bitmapRow(src, @intCast(src_y));
+                        var sx = -sampling_width;
+                        while (sx < sampling_width + 1) : (sx += 1) {
+                            const src_x = v.x + sx;
+                            if (src_x < 0 or src_x >= src_w) continue;
+                            for (0..4) |i| sum[i] += line[@as(usize, @intCast(src_x)) * 4 + i];
+                        }
+                    }
+                    var px: u32 = 0;
+                    for (0..4) |i| px |= @as(u32, @as(u8, @truncate(@as(u32, @bitCast(@divTrunc(sum[i], sample_count)))))) << @intCast(8 * i);
+                    g.argb[out] = px;
+                },
+                else => {},
+            }
+        }
+    }
+}
+
+/// _fill_xrender_bitmap: converts a rendered bitmap to the glyph set's
+/// format (coverage bytes, or ARGB32 with green as alpha for subpixel).
+fn fill(g: *Glyph, src: *const c.FT_Bitmap, bgr: bool) void {
+    const w: usize = g.info.width;
+    const h: usize = g.info.height;
+    if (w == 0 or src.buffer == null) return;
+    for (0..h) |y| {
+        switch (src.pixel_mode) {
+            pixel_mode_mono => {
+                const line = bitmapRow(src, y);
+                for (0..w) |x| {
+                    if (line[x >> 3] & (@as(u8, 0x80) >> @intCast(x & 7)) == 0) continue;
+                    if (g.kind == .alpha) g.alpha[y * w + x] = 0xff else g.argb[y * w + x] = 0xffffffff;
+                }
+            },
+            pixel_mode_gray => {
+                const line = bitmapRow(src, y);
+                for (0..w) |x| {
+                    if (g.kind == .alpha) {
+                        g.alpha[y * w + x] = line[x];
+                    } else {
+                        const p: u32 = line[x];
+                        g.argb[y * w + x] = p * 0x01010101;
+                    }
+                }
+            },
+            pixel_mode_bgra => {
+                const line = bitmapRow(src, y);
+                for (0..w) |x| g.argb[y * w + x] = std.mem.readInt(u32, line[x * 4 ..][0..4], .little);
+            },
+            pixel_mode_lcd => {
+                const line = bitmapRow(src, y);
+                for (0..w) |x| {
+                    const s = line[x * 3 ..][0..3];
+                    const r: u32 = if (bgr) s[2] else s[0];
+                    const b: u32 = if (bgr) s[0] else s[2];
+                    g.argb[y * w + x] = r << 16 | @as(u32, s[1]) << 8 | b | @as(u32, s[1]) << 24;
+                }
+            },
+            pixel_mode_lcd_v => {
+                const l0 = bitmapRow(src, 3 * y);
+                const l1 = bitmapRow(src, 3 * y + 1);
+                const l2 = bitmapRow(src, 3 * y + 2);
+                for (0..w) |x| {
+                    const r: u32 = if (bgr) l2[x] else l0[x];
+                    const b: u32 = if (bgr) l0[x] else l2[x];
+                    g.argb[y * w + x] = r << 16 | @as(u32, l1[x]) << 8 | b | @as(u32, l1[x]) << 24;
+                }
+            },
+            else => {},
+        }
+    }
+}
+
+const M3x3 = [3][3]f64;
+const m3x3_uniform: M3x3 = .{ .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
+
+fn m3x3Transform(v: *c.FT_Vector, m: *const M3x3) void {
+    const x: f64 = @floatFromInt(v.x);
+    const y: f64 = @floatFromInt(v.y);
+    v.x = @intFromFloat(x * m[0][0] + y * m[0][1] + m[0][2] + 0.5);
+    v.y = @intFromFloat(x * m[1][0] + y * m[1][1] + m[1][2] + 0.5);
+}
+
+fn m3x3Invert(m: *const M3x3) M3x3 {
+    var det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]);
+    det -= m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+    det += m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    det = 1.0 / det;
+    var mi: M3x3 = undefined;
+    mi[0][0] = det * (m[1][1] * m[2][2] - m[1][2] * m[2][1]);
+    mi[1][0] = det * (m[1][2] * m[2][0] - m[1][0] * m[2][2]);
+    mi[2][0] = det * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    mi[0][1] = det * (m[0][2] * m[2][1] - m[0][1] * m[2][2]);
+    mi[1][1] = det * (m[0][0] * m[2][2] - m[0][2] * m[2][0]);
+    mi[2][1] = det * (m[0][1] * m[2][0] - m[0][0] * m[2][1]);
+    mi[0][2] = det * (m[0][1] * m[1][2] - m[0][2] * m[1][1]);
+    mi[1][2] = det * (m[0][2] * m[1][0] - m[0][0] * m[1][2]);
+    mi[2][2] = det * (m[0][0] * m[1][1] - m[0][1] * m[1][0]);
+    return mi;
+}
+
+/// TRUNC(ROUND(v)) of a 26.6 value, cast to short as Xft does.
+fn roundPixels(v: c.FT_Pos) i16 {
+    return @truncate(((v + 32) & -64) >> 6);
+}
+
+/// The size of the converted bitmap (_compute_xrender_bitmap_size), or null
+/// when Xft cannot convert this bitmap for the render mode.
+fn bitmapSize(slot: c.FT_GlyphSlot, mode: RenderMode, matrix: ?*const c.FT_Matrix, m: *M3x3) ?struct { width: i32, height: i32 } {
+    if (slot.*.format != c.FT_GLYPH_FORMAT_BITMAP) return null;
+    const bit = &slot.*.bitmap;
+    var width: i32 = @intCast(bit.width);
+    var height: i32 = @intCast(bit.rows);
+    if (matrix != null and mode == .normal) {
+        const mat = matrix.?;
+        var left: i32 = 0;
+        var right: i32 = 0;
+        var top: i32 = 0;
+        var bottom: i32 = 0;
+        for (0..2) |xc| for (0..2) |yc| {
+            var v: c.FT_Vector = .{ .x = @as(c.FT_Pos, @intCast(xc)) * width, .y = @as(c.FT_Pos, @intCast(yc)) * height };
+            c.FT_Vector_Transform(&v, mat);
+            const vx: i32 = @truncate(v.x);
+            const vy: i32 = @truncate(v.y);
+            if (xc == 0 and yc == 0) {
+                left = vx;
+                right = vx;
+                top = vy;
+                bottom = vy;
+            } else {
+                if (left > v.x) left = vx;
+                if (right < v.x) right = vx;
+                if (bottom > v.y) bottom = vy;
+                if (top < v.y) top = vy;
+            }
+        };
+        width = right - left;
+        height = top - bottom;
+
+        const mirror: c.FT_Matrix = .{ .xx = 0x10000, .yy = -0x10000, .xy = 0, .yx = 0 };
+        var inverse = mat.*;
+        c.FT_Matrix_Multiply(&mirror, &inverse);
+        _ = c.FT_Matrix_Invert(&inverse);
+        c.FT_Matrix_Multiply(&mirror, &inverse);
+
+        var v: c.FT_Vector = .{ .x = 0, .y = 0 };
+        c.FT_Vector_Transform(&v, &inverse);
+        left = @truncate(v.x);
+        bottom = @truncate(v.y);
+        v = .{ .x = width, .y = height };
+        c.FT_Vector_Transform(&v, &inverse);
+        right = @truncate(v.x);
+        top = @truncate(v.y);
+        left = (right - left) - @as(i32, @intCast(bit.width));
+        bottom = (top - bottom) - @as(i32, @intCast(bit.rows));
+
+        m[0][0] = @as(f64, @floatFromInt(inverse.xx)) / 0x10000;
+        m[0][1] = @as(f64, @floatFromInt(inverse.xy)) / 0x10000;
+        m[1][0] = @as(f64, @floatFromInt(inverse.yx)) / 0x10000;
+        m[1][1] = @as(f64, @floatFromInt(inverse.yy)) / 0x10000;
+        m[0][2] = @as(f64, @floatFromInt(-left)) / 2;
+        m[1][2] = @as(f64, @floatFromInt(-bottom)) / 2;
+        m[2][0] = 0;
+        m[2][1] = 0;
+        m[2][2] = 1;
+    }
+    switch (bit.pixel_mode) {
+        pixel_mode_mono, pixel_mode_gray, pixel_mode_bgra => {},
+        pixel_mode_lcd => {
+            if (mode != .lcd) return null;
+            width = @divTrunc(width, 3);
+        },
+        pixel_mode_lcd_v => {
+            if (mode != .lcd_v) return null;
+            height = @divTrunc(height, 3);
+        },
+        else => return null,
+    }
+    return .{ .width = width, .height = height };
+}
+
+/// The bitmap's rows, top first (Xft assumes a positive pitch).
+fn bitmapRow(bit: *const c.FT_Bitmap, y: usize) [*]const u8 {
+    return @ptrCast(bit.buffer + @as(usize, @intCast(@as(isize, @intCast(y)) * bit.pitch)));
+}
+
+fn setFaceSize(face: c.FT_Face, scalable: bool, xsize: c.FT_F26Dot6, ysize: c.FT_F26Dot6) bool {
+    if (scalable) return c.FT_Set_Char_Size(face, xsize, ysize, 0, 0) == 0;
+    // Bitmap-only faces: the nearest strike, height first (_XftSetFace).
+    const sizes = face.*.available_sizes;
+    var best: usize = 0;
+    var i: usize = 1;
+    while (i < @as(usize, @intCast(face.*.num_fixed_sizes))) : (i += 1) {
+        const dy = @abs(ysize - sizes[i].y_ppem);
+        const dy_best = @abs(ysize - sizes[best].y_ppem);
+        if (dy < dy_best or (dy == dy_best and @abs(xsize - sizes[i].x_ppem) < @abs(xsize - sizes[best].x_ppem)))
+            best = i;
+    }
+    return c.FT_Set_Char_Size(face, sizes[best].x_ppem, sizes[best].y_ppem, 0, 0) == 0 or
+        c.FT_Set_Char_Size(face, @as(c.FT_F26Dot6, sizes[best].width) << 6, @as(c.FT_F26Dot6, sizes[best].height) << 6, 0, 0) == 0;
+}
+
+/// A glyph pixel's coverage as R, G, B, A.
+fn coverage(g: *const Glyph, i: usize) @Vector(4, u8) {
+    if (g.kind == .alpha) return @splat(g.alpha[i]);
+    const p = g.argb[i];
+    return .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), @truncate(p >> 24) };
+}
+
+const golden = @import("font/golden.zig");
+
+fn testLibrary() !Library {
+    return Library.init(std.testing.allocator, .{ .dpi = golden.dpi, .system_config_only = true });
+}
+
+/// FNV-1a over the RGB bytes, as golden.c hashes X images.
+fn rgbHash(canvas: Canvas) u64 {
+    var h: u64 = 0xcbf29ce484222325;
+    for (0..canvas.width * canvas.height) |i| for (canvas.pixels[i * 4 ..][0..3]) |b| {
+        h ^= b;
+        h *%= 0x100000001b3;
+    };
+    return h;
+}
+
+test "fonts, extents and drawing match Xft on a software X server" {
+    const gpa = std.testing.allocator;
+    var lib = try testLibrary();
+    defer lib.deinit();
+    var fonts: [golden.patterns.len]*Font = undefined;
+    for (golden.patterns, &fonts) |p, *f| {
+        f.* = try lib.openName(p.name);
+        errdefer f.*.deinit();
+        try std.testing.expectEqualStrings(p.file, f.*.file());
+        try std.testing.expectEqual(p.ascent, f.*.ascent);
+        try std.testing.expectEqual(p.descent, f.*.descent);
+        try std.testing.expectEqual(p.height, f.*.height);
+        try std.testing.expectEqual(p.max_advance_width, f.*.max_advance_width);
+    }
+    defer for (fonts) |f| f.deinit();
+
+    for (golden.extents) |e| {
+        const got = try fonts[e.pattern].textExtentsUtf8(golden.strings[e.string]);
+        const want: GlyphInfo = .{ .x = e.x, .y = e.y, .width = e.width, .height = e.height, .x_off = e.x_off, .y_off = e.y_off };
+        std.testing.expectEqual(want, got) catch |err| {
+            std.debug.print("extents of {s} / \"{s}\"\n", .{ golden.patterns[e.pattern].name, golden.strings[e.string] });
+            return err;
+        };
+    }
+
+    for (golden.images) |img| {
+        const col = golden.colors[img.color];
+        const pixels = try gpa.alloc(u8, @as(usize, img.width) * img.height * 4);
+        defer gpa.free(pixels);
+        for (0..pixels.len / 4) |i|
+            pixels[i * 4 ..][0..4].* = .{ @truncate(col.bg >> 16), @truncate(col.bg >> 8), @truncate(col.bg), 0xff };
+        const canvas: Canvas = .{ .width = img.width, .height = img.height, .pixels = pixels };
+        try fonts[img.pattern].drawStringUtf8(canvas, .{ .red = col.r, .green = col.g, .blue = col.b, .alpha = col.a }, img.x, img.y, golden.strings[img.string]);
+        std.testing.expectEqual(img.hash, rgbHash(canvas)) catch |err| {
+            std.debug.print("image of {s} / \"{s}\" / colour {d} at {d},{d}\n", .{ golden.patterns[img.pattern].name, golden.strings[img.string], img.color, img.x, img.y });
+            return err;
+        };
+    }
+}
+
+test "WINGs font names resolve as WMCreateFont does" {
+    var lib = try testLibrary();
+    defer lib.deinit();
+    for (golden.wm_names) |n| {
+        lib.opts.antialiased_text = n.antialiased;
+        const f = try lib.createFont(n.input);
+        if (n.file) |file| {
+            const font = f orelse {
+                std.debug.print("{s} did not open\n", .{n.input});
+                return error.TestUnexpectedResult;
+            };
+            defer font.release();
+            try std.testing.expectEqualStrings(n.name.?, font.name);
+            try std.testing.expectEqualStrings(file, font.font.file());
+        } else try std.testing.expectEqual(null, f);
+    }
+
+    // getFont falls back to "fixed"; fonts opened under one name are shared.
+    lib.opts.antialiased_text = true;
+    const fixed = try lib.getFont("Sans:weight=bogus");
+    defer fixed.release();
+    try std.testing.expectEqualStrings("fixed", fixed.name);
+    const title = try lib.getFont("Sans:bold:pixelsize=12");
+    defer title.release();
+    const again = try lib.getFont("Sans:bold:pixelsize=12");
+    defer again.release();
+    try std.testing.expectEqual(title, again);
+    try std.testing.expectEqual(14, title.height);
+    try std.testing.expectEqual(11, title.y);
+}
+
+/// pixman's MUL_UN8: x * a / 255, rounded.
+fn mul(x: u8, a: u8) u8 {
+    const t = @as(u32, x) * a + 0x80;
+    return @intCast((t + (t >> 8)) >> 8);
+}
+
+/// PictOpOver of src IN mask onto one RGBA pixel, with a per-channel
+/// (component alpha) mask as pixman computes it.
+fn over(d: *[4]u8, src: [4]u8, m: [4]u8) void {
+    for (0..4) |i| {
+        const s = mul(src[i], m[i]);
+        const a = mul(src[3], m[i]);
+        d[i] = mul(d[i], 255 - a) +| s;
+    }
+}
+
+/// Composites a colour glyph (premultiplied ARGB) OVER the canvas, as Xft's
+/// XRenderComposite of the glyph picture does.
+fn compositeImage(canvas: Canvas, g: *const Glyph, x: i32, y: i32) void {
+    const w: i32 = g.info.width;
+    const h: i32 = g.info.height;
+    var row = @max(0, -y);
+    while (row < @min(h, @as(i32, @intCast(canvas.height)) - y)) : (row += 1) {
+        var col = @max(0, -x);
+        while (col < @min(w, @as(i32, @intCast(canvas.width)) - x)) : (col += 1) {
+            const p = g.argb[@intCast(row * w + col)];
+            if (p == 0) continue;
+            const s = [4]u8{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), @truncate(p >> 24) };
+            const off = (@as(usize, @intCast(y + row)) * canvas.width + @as(usize, @intCast(x + col))) * 4;
+            over(canvas.pixels[off..][0..4], s, .{ 0xff, 0xff, 0xff, 0xff });
+        }
+    }
+}
