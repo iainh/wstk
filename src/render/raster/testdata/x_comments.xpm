@@ -1,0 +1,10 @@
+/* XPM */
+/* a comment */ static char *x[] = {
+/* columns rows colors chars-per-pixel */
+"2 2 2 1 ",
+/* colors **/
+"a c red", /* trailing */ "b c #00f",
+/* pixels */
+"ab",
+"ba"
+};

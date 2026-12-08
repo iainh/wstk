@@ -1,0 +1,8 @@
+/* XPM */
+static char *x[] = {
+"2 1 2 1 1 0 XPMEXT",
+"a c red",
+"b c blue",
+"ba",
+"XPMEXT ext1 data",
+"XPMENDEXT"};

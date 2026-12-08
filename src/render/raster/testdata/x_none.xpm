@@ -1,0 +1,9 @@
+/* XPM */
+static char *x[] = {
+"5 1 5 1",
+"a c None",
+"b c none",
+"c c NoneAtAll",
+"d c NONE",
+"e c #FFF",
+"abcde"};

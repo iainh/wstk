@@ -1,0 +1,5 @@
+P6
+# padding so the file is at least 32 bytes long
+0x3 02
+0377
+defghijklmnopqrstu

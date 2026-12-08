@@ -1,0 +1,7 @@
+P3
+# padding so the file is at least 32 bytes long
+2 2
+100
+100 0 0 # inside
+ 0 100 0
+0 0 100 50 50 50
