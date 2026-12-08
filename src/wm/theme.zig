@@ -32,6 +32,8 @@ pub const Theme = struct {
     icon_title_font: []const u8 = "Sans:pixelsize=9",
     clip_title_font: []const u8 = "Sans:bold:pixelsize=10",
     large_display_font: []const u8 = "Sans:pixelsize=24",
+    /// The font names above were allocated (fromDefaults).
+    fonts_owned: bool = false,
 
     /// FTitleBack, UTitleBack, PTitleBack.
     title_textures: [3]Texture,
@@ -118,6 +120,98 @@ pub const Theme = struct {
         return t;
     }
 
+    /// The look the WindowMaker domain sets (the screen and preference
+    /// fields wReadDefaults' update functions fill). Pixmap and textured
+    /// gradient textures load their image through `loader`; one that does
+    /// not load keeps the stock texture.
+    pub fn fromDefaults(gpa: Allocator, d: *const defaults.Defaults, loader: texture.ImageLoader) !Theme {
+        var t = try initDefaults(gpa);
+        errdefer t.deinit();
+
+        t.title_style = switch (d.enumeration("NewStyle", defaults.TitlebarStyle)) {
+            .old => .old,
+            .next => .next,
+            else => .new,
+        };
+        if (t.title_style != .new) {
+            inline for (.{ "button_close", "button_broken_close", "button_iconify", "button_kill" }) |f|
+                @field(t, f).deinit(gpa);
+            try t.loadButtons();
+        }
+
+        const textures = .{
+            .{ "title_textures", 0, "FTitleBack" },
+            .{ "title_textures", 1, "UTitleBack" },
+            .{ "title_textures", 2, "PTitleBack" },
+            .{ "resizebar_texture", null, "ResizebarBack" },
+            .{ "menu_title_texture", null, "MenuTitleBack" },
+            .{ "menu_text_texture", null, "MenuTextBack" },
+            .{ "icon_back_texture", null, "IconBack" },
+            .{ "widget_texture", null, "WidgetColor" },
+            .{ "workspace_map_back", null, "WorkspaceMapBack" },
+        };
+        inline for (textures) |e| {
+            const dst = if (comptime @TypeOf(e[1]) == @TypeOf(null)) &@field(t, e[0]) else &@field(t, e[0])[e[1]];
+            if (d.texture(e[2])) |spec| if (try Texture.fromDefaults(gpa, spec, loader)) |tex| {
+                dst.deinit(gpa);
+                dst.* = tex;
+            };
+        }
+
+        const colors = .{
+            .{ "FTitleColor", "title_colors", 0 },
+            .{ "UTitleColor", "title_colors", 1 },
+            .{ "PTitleColor", "title_colors", 2 },
+            .{ "MenuTitleColor", "menu_title_color", null },
+            .{ "MenuTextColor", "menu_text_color", null },
+            .{ "MenuDisabledColor", "menu_disabled_color", null },
+            .{ "HighlightColor", "highlight_color", null },
+            .{ "HighlightTextColor", "highlight_text_color", null },
+            .{ "ClipTitleColor", "clip_title_color", null },
+            .{ "CClipTitleColor", "cclip_title_color", null },
+            .{ "IconTitleColor", "icon_title_color", null },
+            .{ "IconTitleBack", "icon_title_back", null },
+            .{ "FrameBorderColor", "frame_border_color", null },
+            .{ "FrameFocusedBorderColor", "frame_focused_border_color", null },
+            .{ "FrameSelectedBorderColor", "frame_selected_border_color", null },
+        };
+        inline for (colors) |e| if (d.color(e[0])) |col| {
+            if (comptime @TypeOf(e[2]) == @TypeOf(null)) @field(t, e[1]) = col else @field(t, e[1])[e[2]] = col;
+        };
+
+        const fonts = .{
+            .{ "window_title_font", "WindowTitleFont" },
+            .{ "menu_title_font", "MenuTitleFont" },
+            .{ "menu_text_font", "MenuTextFont" },
+            .{ "icon_title_font", "IconTitleFont" },
+            .{ "clip_title_font", "ClipTitleFont" },
+            .{ "large_display_font", "LargeDisplayFont" },
+        };
+        inline for (fonts) |e| {
+            const name = try gpa.dupe(u8, d.font(e[1]));
+            if (t.fonts_owned) gpa.free(@field(t, e[0]));
+            @field(t, e[0]) = name;
+        }
+        t.fonts_owned = true;
+
+        t.justify = switch (d.enumeration("TitleJustify", defaults.Justification)) {
+            .left => .left,
+            .right => .right,
+            else => .center,
+        };
+        t.window_title_clearance = d.int("WindowTitleExtendSpace");
+        t.window_title_min_height = d.int("WindowTitleMinHeight");
+        t.window_title_max_height = d.int("WindowTitleMaxHeight");
+        t.menu_title_clearance = d.int("MenuTitleExtendSpace");
+        t.menu_title_min_height = d.int("MenuTitleMinHeight");
+        t.menu_title_max_height = d.int("MenuTitleMaxHeight");
+        t.menu_text_clearance = d.int("MenuTextExtendSpace");
+        // startup.c raises an IconSize below 16 to 16.
+        t.icon_size = @intCast(@max(d.int("IconSize"), 16));
+        t.frame_border_width = @intCast(@max(d.int("FrameBorderWidth"), 0));
+        return t;
+    }
+
     fn loadButtons(t: *Theme) !void {
         const next = t.title_style == .next;
         t.button_close = try pixmaps.Pixmap.fromXpmData(t.gpa, if (next) &pixmaps.next_close else &pixmaps.pred_close);
@@ -135,6 +229,8 @@ pub const Theme = struct {
             @field(t, f).deinit(t.gpa);
         inline for (.{ "button_close", "button_broken_close", "button_iconify", "button_kill" }) |f|
             @field(t, f).deinit(t.gpa);
+        if (t.fonts_owned) inline for (.{ "window_title_font", "menu_title_font", "menu_text_font", "icon_title_font", "clip_title_font", "large_display_font" }) |f|
+            t.gpa.free(@field(t, f));
         t.* = undefined;
     }
 
@@ -185,4 +281,36 @@ test "stock theme values" {
     try std.testing.expectEqual(raster.Color.rgb(0x55, 0x55, 0x55), u.dim);
     try std.testing.expectEqual(raster.Color.rgb((0xa6 + 0x51) >> 1, (0xa6 + 0x55) >> 1, (0xb6 + 0x61) >> 1), t.icon_back_texture.normal);
     try std.testing.expectEqual(raster.Color.rgb(0x66, 0x66, 0x66), t.title_textures[@intFromEnum(State.pfocused)].normal);
+}
+
+test "the look comes from the WindowMaker domain" {
+    const gpa = std.testing.allocator;
+    const proplist = @import("../config/proplist.zig");
+    var d = try defaults.Defaults.init(gpa, .{ .screen_width = 1024, .screen_height = 768 });
+    defer d.deinit();
+    const dict = try proplist.parse(gpa,
+        \\{ FTitleBack = (hgradient, "rgb:20/40/a0", "rgb:a0/c0/ff"); UTitleColor = "rgb:20/20/40";
+        \\  WindowTitleFont = "Serif:bold:pixelsize=14"; TitleJustify = right; FrameBorderWidth = 3;
+        \\  FrameFocusedBorderColor = red; IconSize = 8; ResizebarBack = (tpixmap, missing.xpm, black); }
+    , null);
+    defer dict.release();
+    try d.readStatic(dict);
+    _ = try d.read(dict);
+    var t = try Theme.fromDefaults(gpa, &d, no_images);
+    defer t.deinit();
+
+    const f = t.title_textures[@intFromEnum(State.focused)];
+    try std.testing.expect(f.kind == .gradient);
+    // The unfocused texture keeps its stock value; only its colour changed.
+    try std.testing.expect(t.title_textures[@intFromEnum(State.unfocused)].isSolid());
+    try std.testing.expectEqual(@as(u16, 0x2020), t.title_colors[@intFromEnum(State.unfocused)].red);
+    try std.testing.expectEqual(@as(u16, 0xffff), t.frame_focused_border_color.red);
+    try std.testing.expectEqual(@as(u16, 0), t.frame_border_color.red);
+    try std.testing.expectEqualStrings("Serif:bold:pixelsize=14", t.window_title_font);
+    try std.testing.expectEqualStrings("Sans:pixelsize=12", t.menu_text_font);
+    try std.testing.expectEqual(Justify.right, t.justify);
+    try std.testing.expectEqual(@as(u32, 3), t.frame_border_width);
+    try std.testing.expectEqual(@as(u32, 16), t.icon_size);
+    // A pixmap whose image does not load keeps the stock resizebar.
+    try std.testing.expect(t.resizebar_texture.isSolid());
 }
