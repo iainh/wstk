@@ -152,64 +152,11 @@ pub const Value = union(Kind) {
     }
 };
 
-// XParseColor.
-
-const rgb_txt = @embedFile("defaults/rgb.txt");
-
-/// XParseColor as Xlib and the X server's colour database answer it:
-/// "#" with 3, 6, 9 or 12 hex digits (shifted, not scaled), "rgb:" with
-/// 1 to 4 hex digits per component (scaled), or a colour name compared
-/// without regard to case. The Xcms forms ("rgbi:", "CIEXYZ:", ...) are
-/// not supported and fail.
+/// XParseColor as Xlib and the X server's colour database answer it (see
+/// raster.parseColor16).
 pub fn parseColor(spec: []const u8) ?Color {
-    if (spec.len > 0 and spec[0] == '#') {
-        const digits = spec[1..];
-        if (digits.len != 3 and digits.len != 6 and digits.len != 9 and digits.len != 12) return null;
-        const n = digits.len / 3;
-        var comp: [3]u16 = undefined;
-        for (&comp, 0..) |*v, i| {
-            var x: u16 = 0;
-            for (digits[i * n ..][0..n]) |ch| x = (x << 4) | (std.fmt.charToDigit(ch, 16) catch return null);
-            v.* = if (n == 4) x else x << @intCast(16 - 4 * n);
-        }
-        return .{ .red = comp[0], .green = comp[1], .blue = comp[2] };
-    }
-    if (std.mem.indexOfScalar(u8, spec, ':')) |colon| {
-        if (!std.ascii.eqlIgnoreCase(spec[0..colon], "rgb")) return null;
-        var rest = spec[colon + 1 ..];
-        var comp: [3]u16 = undefined;
-        for (&comp, 0..) |*v, i| {
-            const end = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
-            const digits = rest[0..end];
-            if (digits.len == 0 or digits.len > 4) return null;
-            var x: u32 = 0;
-            for (digits) |ch| x = (x << 4) | (std.fmt.charToDigit(ch, 16) catch return null);
-            if (digits.len < 4) x = x * 0xffff / ((@as(u32, 1) << @intCast(4 * digits.len)) - 1);
-            v.* = @intCast(x);
-            // Anything after the third component is ignored.
-            if (i < 2) {
-                if (end == rest.len) return null;
-                rest = rest[end + 1 ..];
-            }
-        }
-        return .{ .red = comp[0], .green = comp[1], .blue = comp[2] };
-    }
-    var lines = std.mem.splitScalar(u8, rgb_txt, '\n');
-    while (lines.next()) |line| {
-        var fields = std.mem.tokenizeAny(u8, line, " \t");
-        const r = fields.next() orelse continue;
-        const g = fields.next() orelse continue;
-        const b = fields.next() orelse continue;
-        const name = std.mem.trimStart(u8, fields.rest(), " \t");
-        if (!std.ascii.eqlIgnoreCase(name, spec)) continue;
-        const scale = struct {
-            fn f(s: []const u8) u16 {
-                return (std.fmt.parseInt(u16, s, 10) catch unreachable) * 0x101;
-            }
-        }.f;
-        return .{ .red = scale(r), .green = scale(g), .blue = scale(b) };
-    }
-    return null;
+    const col = @import("../render/raster.zig").parseColor16(spec) orelse return null;
+    return .{ .red = col.red, .green = col.green, .blue = col.blue };
 }
 
 // C number parsing.
