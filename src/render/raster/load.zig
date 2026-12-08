@@ -1,0 +1,108 @@
+//! RLoadImage: identifies a file by its first 32 bytes, as wrlib's load.c
+//! does, and hands it to the matching loader. PNG and JPEG go through
+//! libpng and libjpeg (codec.c). TIFF, GIF and WebP are not supported yet;
+//! wrlib's in-memory image cache is not ported (it only saves time).
+
+const std = @import("std");
+const c = @import("c");
+const image_mod = @import("image.zig");
+const Image = image_mod.Image;
+
+pub const LoadError = error{ Open, Read, BadImageFile, BadFormat, OutOfMemory, InvalidSize, Internal };
+
+pub const FileFormat = enum { xpm, tiff, png, ppm, jpeg, gif, webp, unknown };
+
+/// identFile on the first 32 bytes; wrlib refuses shorter files (RERR_READ).
+pub fn identifyFormat(head: []const u8) ?FileFormat {
+    if (head.len < 32) return null;
+    const b = head;
+    if (std.mem.startsWith(u8, b, "/* XPM */")) return .xpm;
+    if (std.mem.startsWith(u8, b, "II*\x00") or std.mem.startsWith(u8, b, "MM\x00*")) return .tiff;
+    if (std.mem.startsWith(u8, b, "\x89PNG\r\n\x1a\n")) return .png;
+    if (b[0] == 'P' and b[1] > '0' and b[1] < '7' and (b[2] == 0x0a or b[2] == 0x20 or b[2] == 0x09 or b[2] == 0x0d)) return .ppm;
+    if (b[0] == 0xff and b[1] == 0xd8) return .jpeg;
+    if (std.mem.startsWith(u8, b, "GIF8") and (b[4] == '7' or b[4] == '9') and b[5] == 'a') return .gif;
+    if (std.mem.startsWith(u8, b, "RIFF") and std.mem.eql(u8, b[8..15], "WEBPVP8") and (b[15] == ' ' or b[15] == 'L' or b[15] == 'X')) return .webp;
+    return .unknown;
+}
+
+/// RGetImageFileFormat's names.
+pub fn formatName(f: FileFormat) ?[]const u8 {
+    return switch (f) {
+        .xpm => "XPM",
+        .png => "PNG",
+        .jpeg => "JPEG",
+        .ppm => "PPM",
+        else => null,
+    };
+}
+
+pub const LoadOptions = struct {
+    /// Screen gamma for PNG decoding; wrlib uses $DISPLAY_GAMMA or 2.2.
+    png_screen_gamma: ?f64 = null,
+};
+
+/// wrlib's PNG screen gamma: atof($DISPLAY_GAMMA), 1 when below 0.001,
+/// or 2.2 when unset. (WRASTER_GAMMA, which takes precedence in wrlib, is
+/// not supported.)
+pub fn pngScreenGammaFromEnv() f64 {
+    const s = std.c.getenv("DISPLAY_GAMMA") orelse return 2.2;
+    const g = c.atof(s);
+    return if (g < 1.0E-3) 1 else g;
+}
+
+const max_file = 64 << 20;
+
+/// RLoadImage(context, path, 0).
+pub fn loadImage(gpa: std.mem.Allocator, path: [:0]const u8, opts: LoadOptions) LoadError!*Image {
+    const f = c.fopen(path.ptr, "rb") orelse return error.Open;
+    var head: [32]u8 = undefined;
+    const n = c.fread(&head, 1, head.len, f);
+    _ = c.fclose(f);
+    const format = identifyFormat(head[0..n]) orelse return error.Read;
+    var out: c.struct_ws_raster_decoded = undefined;
+    return switch (format) {
+        .png => decoded(gpa, c.ws_raster_load_png(path.ptr, opts.png_screen_gamma orelse pngScreenGammaFromEnv(), &out), &out),
+        .jpeg => decoded(gpa, c.ws_raster_load_jpeg(path.ptr, &out), &out),
+        .xpm, .ppm => {
+            const data = try readFile(gpa, path);
+            defer gpa.free(data);
+            if (format == .xpm) return @import("load_xpm.zig").loadXpm(gpa, data);
+            return @import("load_ppm.zig").loadPpm(gpa, data);
+        },
+        else => error.BadFormat,
+    };
+}
+
+/// Copies a codec.c result into an Image and frees it.
+fn decoded(gpa: std.mem.Allocator, rc: c_int, out: *c.struct_ws_raster_decoded) LoadError!*Image {
+    switch (rc) {
+        c.WS_RASTER_OK => {},
+        c.WS_RASTER_OPEN => return error.Open,
+        c.WS_RASTER_BADIMAGEFILE => return error.BadImageFile,
+        c.WS_RASTER_NOMEMORY => return error.OutOfMemory,
+        else => return error.Internal,
+    }
+    defer c.free(out.data);
+    const image = try Image.create(gpa, out.width, out.height, out.alpha != 0);
+    const px = image.pixels();
+    @memcpy(px, out.data[0..px.len]);
+    if (out.has_background != 0) image.background = .{ .red = out.bg_red, .green = out.bg_green, .blue = out.bg_blue };
+    return image;
+}
+
+fn readFile(gpa: std.mem.Allocator, path: [:0]const u8) LoadError![]u8 {
+    const f = c.fopen(path.ptr, "rb") orelse return error.Open;
+    defer _ = c.fclose(f);
+    var list: std.ArrayList(u8) = .empty;
+    errdefer list.deinit(gpa);
+    var buf: [65536]u8 = undefined;
+    while (true) {
+        const n = c.fread(&buf, 1, buf.len, f);
+        if (n == 0) break;
+        if (list.items.len + n > max_file) return error.OutOfMemory;
+        try list.appendSlice(gpa, buf[0..n]);
+    }
+    if (c.ferror(f) != 0) return error.Read;
+    return list.toOwnedSlice(gpa);
+}

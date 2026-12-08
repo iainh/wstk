@@ -1,0 +1,29 @@
+/* PNG and JPEG decoding for src/render/raster (libpng and libjpeg report
+ * errors with longjmp, which Zig cannot catch). Ported from wrlib's
+ * load_png.c and load_jpeg.c (Window Maker 0.96.0). */
+#ifndef WAYSTEP_RASTER_CODEC_H
+#define WAYSTEP_RASTER_CODEC_H
+
+#include <stdint.h>
+
+/* Error codes; match the Zig LoadError mapping in load.zig. */
+#define WS_RASTER_OK 0
+#define WS_RASTER_OPEN 1
+#define WS_RASTER_BADIMAGEFILE 2
+#define WS_RASTER_NOMEMORY 3
+#define WS_RASTER_INTERNAL 4
+
+struct ws_raster_decoded {
+	uint32_t width, height;
+	int alpha;          /* 1: data is RGBA, 0: RGB */
+	int has_background; /* PNG bKGD chunk present */
+	uint8_t bg_red, bg_green, bg_blue;
+	uint8_t *data;      /* malloc'd width*height*(alpha?4:3); free with free() */
+};
+
+/* RLoadPNG with screen gamma sgamma (wrlib: DISPLAY_GAMMA or 2.2). */
+int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded *out);
+/* RLoadJPEG. Always RGB. */
+int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out);
+
+#endif
