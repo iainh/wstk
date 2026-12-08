@@ -1145,7 +1145,19 @@ fn coverage(g: *const Glyph, i: usize) @Vector(4, u8) {
 const golden = @import("font/golden.zig");
 
 fn testLibrary() !Library {
+    try skipWithoutGoldenFonts();
     return Library.init(std.testing.allocator, .{ .dpi = golden.dpi, .system_config_only = true });
+}
+
+/// Skips a test whose expected results come from font/golden.zig unless
+/// every font file it was recorded with is installed. Other machines
+/// resolve the same names to other fonts.
+pub fn skipWithoutGoldenFonts() !void {
+    for (golden.patterns) |p| {
+        var buf: [std.fs.max_path_bytes:0]u8 = undefined;
+        const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{p.file}, 0) catch return error.SkipZigTest;
+        if (c.access(z.ptr, c.R_OK) != 0) return error.SkipZigTest;
+    }
 }
 
 /// FNV-1a over the RGB bytes, as golden.c hashes X images.
