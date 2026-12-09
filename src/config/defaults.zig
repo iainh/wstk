@@ -561,6 +561,8 @@ pub const options = [_]Option{
     .{ .key = "CycleIgnoreMinimized", .default = "NO", .kind = .boolean },
     .{ .key = "DbClickFullScreen", .default = "NO", .kind = .boolean },
     .{ .key = "CloseRootMenuByLeftOrRightMouseClick", .default = "NO", .kind = .boolean },
+    // WayStep's own: what the system bell does.
+    .{ .key = "BellMode", .default = "Visual", .kind = .enumeration, .names = &bell_modes },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -583,6 +585,11 @@ const colormap_modes = [_]EnumName{
     .{ .name = "ClickToFocus", .value = 0, .alias = true },
     .{ .name = "Auto", .value = 1 },
     .{ .name = "FocusFollowMouse", .value = 1, .alias = true },
+};
+const bell_modes = [_]EnumName{
+    .{ .name = "Visual", .value = 0 },
+    .{ .name = "Sound", .value = 1 },
+    .{ .name = "None", .value = 2 },
 };
 const placements = [_]EnumName{
     .{ .name = "Auto", .value = 4 },
@@ -710,6 +717,7 @@ pub const DisplayPosition = enum(u8) {
 };
 pub const WorkspaceBorder = packed struct(u8) { left_right: bool, top_bottom: bool, _: u6 = 0 };
 pub const DragMaximized = enum(u8) { move = 0, restore_geometry = 1, unmaximize = 2, no_move = 3, _ };
+pub const BellMode = enum(u8) { visual = 0, sound = 1, none = 2, _ };
 
 // Loading and converting.
 
@@ -1684,11 +1692,12 @@ test "the option table matches the stock WindowMaker domain" {
     const dict = try stockDomain(gpa);
     defer dict.release();
     // Options newer than the stock file, which Window Maker fills in
-    // from their built-in defaults.
+    // from their built-in defaults, and WayStep's own.
     const not_in_stock = [_][]const u8{
         "SwitchPanelIconSize", "EnforceIconMargin", "HotCorners",        "HotCornerDelay",
         "HotCornerEdge",       "HotCornerActions",  "CenterKey",         "MoveTo12to6Head",
         "MoveTo6to12Head",     "CaptureCursor",     "DbClickFullScreen", "CloseRootMenuByLeftOrRightMouseClick",
+        "BellMode",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
