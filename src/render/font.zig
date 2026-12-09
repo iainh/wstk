@@ -284,6 +284,50 @@ pub const TextLog = struct {
     }
 };
 
+/// ShrinkString (misc.c): keeps the first word and as much of the end as
+/// fits, joined by "...". Works on bytes, as the C code does.
+pub fn shrinkString(gpa: Allocator, fnt: *WMFont, string_: []const u8, width_: i32) ![]u8 {
+    var width = width_;
+    if (textWidth(fnt, string_) <= width) return gpa.dupe(u8, string_);
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(gpa);
+    var string = string_;
+    const pos = std.mem.indexOfScalar(u8, string, ' ') orelse std.mem.indexOfScalar(u8, string, ':');
+    if (pos) |p| {
+        const w1 = textWidth(fnt, string[0..p]);
+        if (w1 <= width) {
+            try text.appendSlice(gpa, string[0..p]);
+            width -= w1;
+            string = string[p + 1 ..];
+        }
+    }
+    try text.appendSlice(gpa, "...");
+    width -= textWidth(fnt, "...");
+    const p: usize = string.len;
+    var p1: usize = 0;
+    var p2: usize = p;
+    var t: usize = (p2 - p1) / 2;
+    while (p2 > p1 and p1 != t) {
+        const w = textWidth(fnt, string[p - t ..]);
+        if (w > width) {
+            p2 = t;
+            t = p1 + (p2 - p1) / 2;
+        } else if (w < width) {
+            p1 = t;
+            t = p1 + (p2 - p1) / 2;
+        } else {
+            p1 = t;
+            p2 = t;
+        }
+    }
+    try text.appendSlice(gpa, string[p - p1 ..]);
+    return text.toOwnedSlice(gpa);
+}
+
+fn textWidth(fnt: *WMFont, s: []const u8) i32 {
+    return fnt.widthOfString(s) catch 0;
+}
+
 /// A WINGs font (WMFont): an Xft font with its name and WINGs' metrics.
 pub const WMFont = struct {
     lib: *Library,
