@@ -563,6 +563,12 @@ pub const options = [_]Option{
     .{ .key = "CloseRootMenuByLeftOrRightMouseClick", .default = "NO", .kind = .boolean },
     // WayStep's own: what the system bell does.
     .{ .key = "BellMode", .default = "Visual", .kind = .enumeration, .names = &bell_modes },
+    // WayStep's own: each output's scale by name ("Auto" or a number), and
+    // the pointer's xcursor theme and size ("" and 0 leave them to the
+    // environment).
+    .{ .key = "OutputScales", .default = "{}", .kind = .proplist },
+    .{ .key = "CursorTheme", .default = "\"\"", .kind = .proplist },
+    .{ .key = "CursorSize", .default = "0", .kind = .int },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -1697,7 +1703,7 @@ test "the option table matches the stock WindowMaker domain" {
         "SwitchPanelIconSize", "EnforceIconMargin", "HotCorners",        "HotCornerDelay",
         "HotCornerEdge",       "HotCornerActions",  "CenterKey",         "MoveTo12to6Head",
         "MoveTo6to12Head",     "CaptureCursor",     "DbClickFullScreen", "CloseRootMenuByLeftOrRightMouseClick",
-        "BellMode",
+        "BellMode",            "OutputScales",      "CursorTheme",       "CursorSize",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
