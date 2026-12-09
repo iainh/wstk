@@ -533,8 +533,8 @@ const Scan = struct {
 };
 
 /// Tells when the application directories change: an inotify instance
-/// watching each directory (and subdirectory) that exists, or the data
-/// directory above one that does not yet.
+/// watching each directory (and subdirectory) that exists, or the nearest
+/// existing directory above one that does not yet.
 pub const Watcher = struct {
     fd: i32 = -1,
 
@@ -564,10 +564,12 @@ pub const Watcher = struct {
         if (linux.errno(rc) != .SUCCESS) return;
         w.fd = @intCast(rc);
         for (dirs) |d| {
-            if (!w.watchTree(gpa, io, d, 0)) {
-                // Not there yet: watch for it being created.
-                const parent = std.fs.path.dirname(d) orelse continue;
-                _ = w.add(gpa, parent, linux.IN.CREATE | linux.IN.MOVED_TO);
+            if (w.watchTree(gpa, io, d, 0)) continue;
+            // Not there yet: watch for it, or a directory above it, being
+            // created.
+            var parent = std.fs.path.dirname(d);
+            while (parent) |p| : (parent = std.fs.path.dirname(p)) {
+                if (w.add(gpa, p, linux.IN.CREATE | linux.IN.MOVED_TO)) break;
             }
         }
     }
@@ -785,7 +787,7 @@ test "watcher sees entries added and removed" {
     try tmp.dir.createDirPath(io, "share/applications/sub");
     const apps = try std.fs.path.join(gpa, &.{ root, "share/applications" });
     defer gpa.free(apps);
-    const missing = try std.fs.path.join(gpa, &.{ root, "home/applications" });
+    const missing = try std.fs.path.join(gpa, &.{ root, "home/.local/share/applications" });
     defer gpa.free(missing);
     try tmp.dir.createDirPath(io, "home");
 
@@ -799,7 +801,8 @@ test "watcher sees entries added and removed" {
     try testing.expect(!w.changed());
     try tmp.dir.deleteFile(io, "share/applications/sub/a.desktop");
     try testing.expect(w.changed());
-    // The missing directory appearing counts too.
-    try tmp.dir.createDirPath(io, "home/applications");
+    // The missing directory appearing counts too, though its parent was
+    // missing as well.
+    try tmp.dir.createDirPath(io, "home/.local/share/applications");
     try testing.expect(w.changed());
 }
