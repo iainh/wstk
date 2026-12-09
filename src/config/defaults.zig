@@ -567,6 +567,9 @@ pub const options = [_]Option{
     // the pointer's xcursor theme and size ("" and 0 leave them to the
     // environment).
     .{ .key = "OutputScales", .default = "{}", .kind = .proplist },
+    // WayStep's own: each display's mode, position, scale and whether it
+    // is used, by make|model|serial or output name (wm/outputlayout.zig).
+    .{ .key = "OutputLayout", .default = "{}", .kind = .proplist },
     .{ .key = "CursorTheme", .default = "\"\"", .kind = .proplist },
     .{ .key = "CursorSize", .default = "0", .kind = .int },
 };
@@ -1703,7 +1706,7 @@ test "the option table matches the stock WindowMaker domain" {
         "SwitchPanelIconSize", "EnforceIconMargin", "HotCorners",        "HotCornerDelay",
         "HotCornerEdge",       "HotCornerActions",  "CenterKey",         "MoveTo12to6Head",
         "MoveTo6to12Head",     "CaptureCursor",     "DbClickFullScreen", "CloseRootMenuByLeftOrRightMouseClick",
-        "BellMode",            "OutputScales",      "CursorTheme",       "CursorSize",
+        "BellMode",            "OutputScales",      "OutputLayout",      "CursorTheme",       "CursorSize",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
