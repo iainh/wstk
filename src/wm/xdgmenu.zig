@@ -271,35 +271,39 @@ pub const Filter = struct {
         if (e.no_display or e.hidden) return false;
         if (e.only_show_in) |only| if (!f.currentIn(only)) return false;
         if (f.currentIn(e.not_show_in)) return false;
-        if (e.try_exec) |prog| if (!f.findProgram(prog)) return false;
+        if (e.try_exec) |prog| if (!findInPath(f.path, prog)) return false;
         return true;
-    }
-
-    /// TryExec: an absolute path that is executable, or a name found on
-    /// $PATH.
-    fn findProgram(f: Filter, prog: []const u8) bool {
-        var buf: [std.posix.PATH_MAX + 1]u8 = undefined;
-        if (prog.len == 0) return false;
-        if (std.mem.indexOfScalar(u8, prog, '/') != null) {
-            const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{prog}, 0) catch return false;
-            return c.access(z.ptr, c.X_OK) == 0;
-        }
-        var it = std.mem.tokenizeScalar(u8, f.path, ':');
-        while (it.next()) |dir| {
-            const z = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, prog }, 0) catch continue;
-            if (c.access(z.ptr, c.X_OK) == 0) return true;
-        }
-        return false;
     }
 };
 
+/// Whether `prog` runs: an absolute path that is executable, or a name
+/// found on the ':'-separated `path` (TryExec's rule).
+pub fn findInPath(path: []const u8, prog: []const u8) bool {
+    var buf: [std.posix.PATH_MAX + 1]u8 = undefined;
+    if (prog.len == 0) return false;
+    if (std.mem.indexOfScalar(u8, prog, '/') != null) {
+        const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{prog}, 0) catch return false;
+        return c.access(z.ptr, c.X_OK) == 0;
+    }
+    var it = std.mem.tokenizeScalar(u8, path, ':');
+    while (it.next()) |dir| {
+        const z = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, prog }, 0) catch continue;
+        if (c.access(z.ptr, c.X_OK) == 0) return true;
+    }
+    return false;
+}
+
+/// What runs a Terminal=true entry's command: the user's default
+/// terminal (src/tools/default.zig).
+pub const terminal_command = "waystep-default terminal";
+
 /// The shell command that runs an entry: Exec split by its quoting rules,
-/// with %f %F %u %U and the deprecated codes removed (the menu opens no
-/// files), %i, %c and %k expanded, each argument quoted for the shell,
-/// in a terminal ($TERMINAL, or xterm) when Terminal is true and in the
-/// Path directory when there is one. `file` is the desktop file, for %k.
-/// Null when Exec is malformed.
-pub fn shellCommand(arena: Allocator, e: DesktopEntry, file: []const u8) !?[]u8 {
+/// with %f %F %u %U replaced by `target` (or removed without one: the
+/// menu opens no files), the deprecated codes removed, %i, %c and %k
+/// expanded, each argument quoted for the shell, in the default terminal
+/// when Terminal is true and in the Path directory when there is one.
+/// `file` is the desktop file, for %k. Null when Exec is malformed.
+pub fn shellCommand(arena: Allocator, e: DesktopEntry, file: []const u8, target: ?[]const u8) !?[]u8 {
     const exec = e.exec orelse return null;
     var args: std.ArrayList([]const u8) = .empty;
     var cur: std.ArrayList(u8) = .empty;
@@ -355,8 +359,9 @@ pub fn shellCommand(arena: Allocator, e: DesktopEntry, file: []const u8) !?[]u8 
                     try args.append(arena, icon);
                 };
             },
-            // %f %F %u %U have no files to open; %d %D %n %N %v %m are
-            // deprecated and others invalid: all are removed.
+            'f', 'F', 'u', 'U' => if (target) |t| try cur.appendSlice(arena, t),
+            // %d %D %n %N %v %m are deprecated and others invalid: all are
+            // removed.
             else => {},
         }
     }
@@ -371,7 +376,7 @@ pub fn shellCommand(arena: Allocator, e: DesktopEntry, file: []const u8) !?[]u8 
         try out.appendSlice(arena, " && ");
     };
     try out.appendSlice(arena, "exec ");
-    if (e.terminal) try out.appendSlice(arena, "${TERMINAL:-xterm} -e ");
+    if (e.terminal) try out.appendSlice(arena, terminal_command ++ " ");
     for (args.items, 0..) |a, n| {
         if (n > 0) try out.append(arena, ' ');
         try appendShellWord(arena, &out, a);
@@ -379,7 +384,7 @@ pub fn shellCommand(arena: Allocator, e: DesktopEntry, file: []const u8) !?[]u8 
     return out.items;
 }
 
-fn appendShellWord(arena: Allocator, out: *std.ArrayList(u8), w: []const u8) !void {
+pub fn appendShellWord(arena: Allocator, out: *std.ArrayList(u8), w: []const u8) !void {
     const safe = w.len > 0 and for (w) |ch| {
         if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "_@%+=:,./-", ch) == null) break false;
     } else true;
@@ -523,7 +528,7 @@ const Scan = struct {
         const data = Io.Dir.cwd().readFileAlloc(s.io, path, arena, .limited(1 << 20)) catch return;
         const e = (try parse(arena, data, s.locale)) orelse return;
         if (!s.filter.shows(e)) return;
-        const sh = (try shellCommand(arena, e, path)) orelse return;
+        const sh = (try shellCommand(arena, e, path, null)) orelse return;
         try s.list.append(s.out, .{
             .name = try s.out.dupe(u8, e.name.?),
             .command = try menuCommand(s.out, sh),
@@ -695,17 +700,19 @@ test "Exec field codes, quoting and Terminal" {
         .{ "quoting.desktop", "exec xdgmark quoting 'a b' 'say \"hi\"' '$HOME' 'back\\slash' 100% 'it'\\''s'" },
         // %i, %c and %k.
         .{ "codes.desktop", "exec xdgmark codes --icon utilities-terminal 'Codes App' /x/codes.desktop" },
-        .{ "terminal.desktop", "cd /tmp && exec ${TERMINAL:-xterm} -e top -d 2" },
+        .{ "terminal.desktop", "cd /tmp && exec waystep-default terminal top -d 2" },
     };
     inline for (cases) |cs| {
         const e = try parseFixture(ar, cs[0], .{});
-        try testing.expectEqualStrings(cs[1], (try shellCommand(ar, e, "/x/" ++ cs[0])).?);
+        try testing.expectEqualStrings(cs[1], (try shellCommand(ar, e, "/x/" ++ cs[0], null)).?);
     }
     // Unterminated quote, and Exec with only field codes.
-    try testing.expect(try shellCommand(ar, .{ .exec = "foo \"bar" }, "") == null);
-    try testing.expect(try shellCommand(ar, .{ .exec = "%U" }, "") == null);
+    try testing.expect(try shellCommand(ar, .{ .exec = "foo \"bar" }, "", null) == null);
+    try testing.expect(try shellCommand(ar, .{ .exec = "%U" }, "", null) == null);
     // %i without an icon is nothing; the menu's expansion sees no codes.
-    try testing.expectEqualStrings("exec app", (try shellCommand(ar, .{ .exec = "app %i %u" }, "")).?);
+    try testing.expectEqualStrings("exec app", (try shellCommand(ar, .{ .exec = "app %i %u" }, "", null)).?);
+    // A target fills %f %F %u %U, alone or inside an argument.
+    try testing.expectEqualStrings("exec app 'a b' '--url=a b'", (try shellCommand(ar, .{ .exec = "app %F --url=%u" }, "", "a b")).?);
     try testing.expectEqualStrings("exec printf 100\\% '\\\\n'", try menuCommand(ar, "exec printf 100% '\\n'"));
 }
 
