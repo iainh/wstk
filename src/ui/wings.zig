@@ -597,15 +597,33 @@ pub const Label = struct {
     }
 };
 
-/// WMFrame without a title.
+/// WMFrame, with its title at the top (WTPAtTop) in `font`, the
+/// screen's normal font.
 pub const Frame = struct {
     rect: Rect,
     relief: Relief = .groove,
+    title: ?[]const u8 = null,
+    font: ?*font.WMFont = null,
 
+    /// paintFrame.
     pub fn paint(f: *const Frame, cv: Canvas) void {
         const s = Sub.begin(cv, f.rect) catch return;
         defer s.commit();
-        drawReliefWith(s.cv, 0, 0, f.rect.w, f.rect.h, f.relief, black, dark_gray, gray, white);
+        const title = f.title orelse "";
+        const fnt = f.font orelse {
+            drawReliefWith(s.cv, 0, 0, f.rect.w, f.rect.h, f.relief, black, dark_gray, gray, white);
+            return;
+        };
+        const th: i32 = if (title.len > 0) @intCast(fnt.height) else 0;
+        const fy = @divTrunc(th, 2);
+        drawReliefWith(s.cv, 0, fy, f.rect.w, f.rect.h - fy, f.relief, black, dark_gray, gray, white);
+        if (title.len == 0) return;
+        // The relief is clipped out of the title's rectangle, where the
+        // title is drawn on the background.
+        const tw = textWidth(fnt, title);
+        const tx = @divTrunc(f.rect.w - tw, 2);
+        fill(s.cv, tx, 0, tw, th, gray);
+        drawString(s.cv, fnt, black, tx, 0, title);
     }
 };
 
@@ -783,6 +801,23 @@ pub const TextField = struct {
         if (t.cursor > pos) t.view_position -|= charBackward(t.text.items, t.view_position);
         t.cursor = pos;
         t.decrToFit();
+    }
+
+    /// pointToCursorPosition: the cursor position for a click `x` pixels
+    /// into the field.
+    pub fn pointToCursor(t: *const TextField, x_: i32) usize {
+        const x = x_ - 2;
+        const items = t.text.items;
+        if (t.widthFrom(t.view_position, items.len) <= x) return items.len;
+        var prev = t.view_position;
+        var pos = t.view_position;
+        while (pos <= items.len) {
+            if (t.widthFrom(t.view_position, pos) > x) return prev;
+            if (pos == items.len) break;
+            prev = pos;
+            pos += charForward(items, pos, items.len);
+        }
+        return items.len;
     }
 
     pub fn setCursor(t: *TextField, pos: usize) void {
