@@ -297,7 +297,9 @@ pub const EnumName = struct { name: []const u8, value: u8, alias: bool = false }
 pub const Option = struct {
     key: []const u8,
     /// The default as a property list description. PixmapPath and IconPath
-    /// contain #pkgdatadir# and #pixmapdir#, replaced from `Options`.
+    /// contain #pkgdatadir# and #pixmapdir#, replaced from `Options`; the
+    /// user's XDG data and cache directories are searched around them
+    /// (xdg_paths.searchPath), so they are not listed.
     default: []const u8,
     kind: Kind,
     /// For enumerations: the accepted names, compared without case.
@@ -333,8 +335,8 @@ pub const options = [_]Option{
     .{ .key = "MouseForwardButtonAction", .default = "None", .kind = .enumeration, .names = &mouse_button_actions },
     .{ .key = "MouseWheelAction", .default = "None", .kind = .enumeration, .names = &mouse_wheel_actions },
     .{ .key = "MouseWheelTiltAction", .default = "None", .kind = .enumeration, .names = &mouse_wheel_actions },
-    .{ .key = "PixmapPath", .default = "(\"~/GNUstep/Library/WindowMaker/Pixmaps\",\"~/GNUstep/Library/WindowMaker/Backgrounds\",\"~/GNUstep/Library/WindowMaker/CachedPixmaps\",\"~/pixmaps\",\"#pkgdatadir#/Pixmaps\",\"#pkgdatadir#/Backgrounds\",\"#pixmapdir#\")", .kind = .path_list },
-    .{ .key = "IconPath", .default = "(\"~/GNUstep/Library/Icons\",\"~/GNUstep/Library/WindowMaker/Pixmaps\",\"~/GNUstep/Library/WindowMaker/CachedPixmaps\",\"~/pixmaps\",\"#pkgdatadir#/Icons\",\"#pkgdatadir#/Pixmaps\",\"#pixmapdir#\")", .kind = .path_list },
+    .{ .key = "PixmapPath", .default = "(\"~/pixmaps\",\"#pkgdatadir#/Pixmaps\",\"#pkgdatadir#/Backgrounds\",\"#pixmapdir#\")", .kind = .path_list },
+    .{ .key = "IconPath", .default = "(\"~/pixmaps\",\"#pkgdatadir#/Icons\",\"#pkgdatadir#/Pixmaps\",\"#pixmapdir#\")", .kind = .path_list },
     .{ .key = "ColormapMode", .default = "auto", .kind = .enumeration, .names = &colormap_modes },
     .{ .key = "AutoFocus", .default = "YES", .kind = .boolean },
     .{ .key = "RaiseDelay", .default = "0", .kind = .int },
@@ -1773,8 +1775,7 @@ test "converting the stock domain, a user domain and a reload" {
     // A non-string font uses the default's text, quotes included.
     try testing.expectEqualStrings("\"Sans:pixelsize=12\"", d.font("MenuTextFont"));
     try testing.expectEqualStrings("Sans:bold:pixelsize=12", d.font("WindowTitleFont"));
-    try testing.expectEqualStrings("~/GNUstep/Library/WindowMaker/Pixmaps:~/GNUstep/Library/WindowMaker/Backgrounds:" ++
-        "~/GNUstep/Library/WindowMaker/CachedPixmaps:~/pixmaps:/usr/local/share/WindowMaker/Pixmaps:" ++
+    try testing.expectEqualStrings("~/pixmaps:/usr/local/share/WindowMaker/Pixmaps:" ++
         "/usr/local/share/WindowMaker/Backgrounds:/usr/local/share/pixmaps", d.pathList("PixmapPath"));
     try testing.expectEqual(Cursor{ .builtin = 68 }, d.cursor("NormalCursor").?);
 

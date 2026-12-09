@@ -1,19 +1,15 @@
-//! Where Window Maker 0.96.0 keeps its defaults: wusergnusteppath,
-//! wuserdatapath, wdefaultspathfordomain and wglobaldefaultspathfordomain
-//! from WINGs/userdefaults.c, plus wexpandpath and wgethomedir from
-//! WINGs/findfile.c.
+//! Window Maker's path helpers: wexpandpath and wgethomedir from
+//! WINGs/findfile.c, which defaults values such as IconPath still use, and
+//! wusergnusteppath from WINGs/userdefaults.c, which finds the ~/GNUstep
+//! directory waystep imports on its first start. waystep's own files are
+//! in the XDG directories (xdg_paths.zig).
 //!
-//! The user root is $WMAKER_USER_ROOT (with ~ and $VAR expanded) or
-//! <home>/GNUstep. Window Maker 0.96 no longer reads GNUSTEP_USER_ROOT
-//! (see its NEWS), so neither does this. The environment and home directory
-//! are parameters so tests never look at the real ones.
+//! The environment and home directory are parameters so tests never look
+//! at the real ones.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
-
-/// PKGCONFDIR of a default `./configure`: the global defaults directory.
-pub const default_pkgconfdir = "/usr/local/etc/WindowMaker";
 
 const path_max = std.posix.PATH_MAX;
 
@@ -89,53 +85,37 @@ fn fail(out: *std.ArrayList(u8), gpa: Allocator) ?[]u8 {
     return null;
 }
 
-/// wusergnusteppath: $WMAKER_USER_ROOT expanded, or <home>/GNUstep when it
-/// is unset or cannot be expanded.
+/// wusergnusteppath, for importing Window Maker's files on the first
+/// start: $WMAKER_USER_ROOT expanded, else $GNUSTEP_USER_ROOT (which
+/// Window Maker before 0.96 read), else <home>/GNUstep.
 pub fn userGnustepPath(gpa: Allocator, env: *const Environ.Map, home: []const u8) ![]u8 {
-    if (env.get("WMAKER_USER_ROOT")) |root| {
-        if (try expandPath(gpa, env, home, root)) |p| return p;
+    for ([_][]const u8{ "WMAKER_USER_ROOT", "GNUSTEP_USER_ROOT" }) |name| {
+        if (env.get(name)) |root| if (root.len > 0) {
+            if (try expandPath(gpa, env, home, root)) |p| return p;
+        };
     }
-    return std.fs.path.join(gpa, &.{ home, "GNUstep" }) catch |e| return e;
+    return std.fs.path.join(gpa, &.{ home, "GNUstep" });
 }
 
-/// wuserdatapath: <user root>/Library
-pub fn userDataPath(gpa: Allocator, env: *const Environ.Map, home: []const u8) ![]u8 {
-    const root = try userGnustepPath(gpa, env, home);
-    defer gpa.free(root);
-    return std.mem.concat(gpa, u8, &.{ root, "/Library" });
-}
-
-/// wdefaultspathfordomain: <user root>/Defaults/<domain>
-pub fn defaultsPathForDomain(gpa: Allocator, env: *const Environ.Map, home: []const u8, domain: []const u8) ![]u8 {
-    const root = try userGnustepPath(gpa, env, home);
-    defer gpa.free(root);
-    return std.mem.concat(gpa, u8, &.{ root, "/Defaults/", domain });
-}
-
-/// wglobaldefaultspathfordomain: <pkgconfdir>/<domain>
-pub fn globalDefaultsPathForDomain(gpa: Allocator, pkgconfdir: []const u8, domain: []const u8) ![]u8 {
-    return std.mem.concat(gpa, u8, &.{ pkgconfdir, "/", domain });
-}
-
-test "defaults paths" {
+test "the GNUstep user root" {
     const gpa = std.testing.allocator;
     var env: Environ.Map = .init(gpa);
     defer env.deinit();
     const home = "/home/test";
 
-    const def = try defaultsPathForDomain(gpa, &env, home, "WindowMaker");
-    defer gpa.free(def);
-    try std.testing.expectEqualStrings("/home/test/GNUstep/Defaults/WindowMaker", def);
+    const plain = try userGnustepPath(gpa, &env, home);
+    defer gpa.free(plain);
+    try std.testing.expectEqualStrings("/home/test/GNUstep", plain);
 
-    try env.put("GNUSTEP_USER_ROOT", "/ignored");
+    try env.put("GNUSTEP_USER_ROOT", "~/gs");
+    const gs = try userGnustepPath(gpa, &env, home);
+    defer gpa.free(gs);
+    try std.testing.expectEqualStrings("/home/test/gs", gs);
+
     try env.put("WMAKER_USER_ROOT", "~/wm/$(XDG)/$USER/$NOPE/$(NOPE)/$(open");
     try env.put("XDG", "x");
     try env.put("USER", "me");
-    const lib = try userDataPath(gpa, &env, home);
-    defer gpa.free(lib);
-    try std.testing.expectEqualStrings("/home/test/wm/x/me/$NOPE/$(NOPE)/$(open/Library", lib);
-
-    const global = try globalDefaultsPathForDomain(gpa, default_pkgconfdir, "WMGLOBAL");
-    defer gpa.free(global);
-    try std.testing.expectEqualStrings("/usr/local/etc/WindowMaker/WMGLOBAL", global);
+    const wm = try userGnustepPath(gpa, &env, home);
+    defer gpa.free(wm);
+    try std.testing.expectEqualStrings("/home/test/wm/x/me/$NOPE/$(NOPE)/$(open", wm);
 }
