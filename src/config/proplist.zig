@@ -365,17 +365,6 @@ pub const PropList = struct {
         a.orderedRemove(index).release();
     }
 
-    /// WMRemoveFromPLArray: removes the first item equal to `item`.
-    pub fn removeEqual(pl: *PropList, item: *const PropList) void {
-        const a = &pl.value.array;
-        for (a.items, 0..) |i, n| {
-            if (item.isEqual(i)) {
-                a.orderedRemove(n).release();
-                return;
-            }
-        }
-    }
-
     // Dictionaries.
 
     /// WMGetFromPLDictionary
@@ -468,27 +457,6 @@ pub const PropList = struct {
             } else if (recursive and e.value.isDictionary() and dv.isDictionary()) {
                 try dv.subtract(e.value, true);
             }
-        }
-    }
-
-    /// WMShallowCopyPropList
-    pub fn shallowCopy(pl: *const PropList, gpa: Allocator) !*PropList {
-        switch (pl.value) {
-            .string => |s| return createString(gpa, s),
-            .data => |d| return createData(gpa, d),
-            .array => |a| {
-                const r = try createArray(gpa);
-                errdefer r.release();
-                for (a.items) |i| try r.append(i);
-                return r;
-            },
-            .dictionary => {
-                const r = try createDictionary(gpa);
-                errdefer r.release();
-                var it = pl.iterator();
-                while (it.next()) |e| try r.put(e.key, e.value);
-                return r;
-            },
         }
     }
 
