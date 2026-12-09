@@ -15,9 +15,44 @@ const Allocator = std.mem.Allocator;
 /// A), rows packed. Colour values are premultiplied, as in an a8r8g8b8 X
 /// picture; an opaque canvas behaves exactly like an X window.
 pub const Canvas = struct {
+    /// The size in device pixels.
     width: u32,
     height: u32,
     pixels: []u8,
+    /// Device pixels per logical pixel. Painters lay out in logical
+    /// pixels; `dev` turns a logical coordinate into a device one, and
+    /// text is drawn with the font at this scale. waystep's own: an X
+    /// canvas is always 1.
+    scale: f32 = 1,
+    /// When set, text is recorded here instead of drawn, at its place
+    /// plus (log_x, log_y), to be drawn later at device pixels.
+    log: ?*TextLog = null,
+    log_x: i32 = 0,
+    log_y: i32 = 0,
+
+    /// A logical coordinate or length in device pixels.
+    pub fn dev(cv: Canvas, v: i32) i32 {
+        if (cv.scale == 1) return v;
+        return @intFromFloat(@round(@as(f32, @floatFromInt(v)) * cv.scale));
+    }
+
+    /// Fills the logical rectangle with one colour (alpha ignored).
+    pub fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: [3]u8) void {
+        const x0 = @max(cv.dev(x), 0);
+        const y0 = @max(cv.dev(y), 0);
+        const x1 = @min(cv.dev(x + w), @as(i32, @intCast(cv.width)));
+        const y1 = @min(cv.dev(y + h), @as(i32, @intCast(cv.height)));
+        if (x0 >= x1 or y0 >= y1) return;
+        var yy = y0;
+        while (yy < y1) : (yy += 1) {
+            var o = (@as(usize, @intCast(yy)) * cv.width + @as(usize, @intCast(x0))) * 4;
+            var xx = x0;
+            while (xx < x1) : (xx += 1) {
+                cv.pixels[o..][0..4].* = .{ rgb[0], rgb[1], rgb[2], 0xff };
+                o += 4;
+            }
+        }
+    }
 };
 
 /// XRenderColor: 16 bits per channel, premultiplied by alpha.
@@ -219,6 +254,36 @@ pub const Library = struct {
     }
 };
 
+/// Text a painter drew on a logical canvas, kept to be drawn again at
+/// device pixels over the upscaled canvas.
+pub const TextLog = struct {
+    gpa: Allocator,
+    ops: std.ArrayList(Op) = .empty,
+
+    pub const Op = struct { font: *WMFont, color: Color, x: i32, y: i32, text: []u8 };
+
+    fn add(l: *TextLog, f: *WMFont, color: Color, x: i32, y: i32, text: []const u8) Error!void {
+        const t = try l.gpa.dupe(u8, text);
+        errdefer l.gpa.free(t);
+        try l.ops.append(l.gpa, .{ .font = f.retain(), .color = color, .x = x, .y = y, .text = t });
+    }
+
+    /// Draws the recorded text on `cv`, moved by (dx, dy) logical pixels.
+    pub fn replay(l: *const TextLog, cv: Canvas, dx: i32, dy: i32) void {
+        var plain = cv;
+        plain.log = null;
+        for (l.ops.items) |op| op.font.drawString(plain, op.color, op.x + dx, op.y + dy, op.text) catch {};
+    }
+
+    pub fn deinit(l: *TextLog) void {
+        for (l.ops.items) |op| {
+            l.gpa.free(op.text);
+            op.font.release();
+        }
+        l.ops.deinit(l.gpa);
+    }
+};
+
 /// A WINGs font (WMFont): an Xft font with its name and WINGs' metrics.
 pub const WMFont = struct {
     lib: *Library,
@@ -230,6 +295,9 @@ pub const WMFont = struct {
     /// The baseline's offset from the top of the text: the ascent.
     y: i32,
     refs: u32 = 1,
+    /// The font for scaled canvases, and its scale.
+    scaled_font: ?*Font = null,
+    scaled_for: f32 = 0,
 
     pub fn retain(f: *WMFont) *WMFont {
         f.refs += 1;
@@ -245,6 +313,7 @@ pub const WMFont = struct {
 
     fn destroy(f: *WMFont) void {
         const gpa = f.lib.gpa;
+        if (f.scaled_font) |sf| sf.deinit();
         f.font.deinit();
         gpa.free(f.name);
         gpa.destroy(f);
@@ -255,9 +324,35 @@ pub const WMFont = struct {
         return (try f.font.textExtentsUtf8(text)).x_off;
     }
 
-    /// WMDrawString: draws with the top of the text at y.
+    /// WMDrawString: draws with the top of the text at y. On a scaled
+    /// canvas the text is drawn with the font at the canvas's scale.
     pub fn drawString(f: *WMFont, canvas: Canvas, color: Color, x: i32, y: i32, text: []const u8) Error!void {
-        try f.font.drawStringUtf8(canvas, color, x, y + f.y, text);
+        if (canvas.log) |l| return l.add(f, color, x + canvas.log_x, y + canvas.log_y, text);
+        if (canvas.scale == 1) return f.font.drawStringUtf8(canvas, color, x, y + f.y, text);
+        const sf = try f.scaled(canvas.scale);
+        try sf.drawStringUtf8(canvas, color, canvas.dev(x), canvas.dev(y) + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(f.y)) * canvas.scale))), text);
+    }
+
+    /// The same font at `scale` times its pixel size, kept until another
+    /// scale is asked for.
+    pub fn scaled(f: *WMFont, scale: f32) Error!*Font {
+        if (f.scaled_font) |sf| {
+            if (f.scaled_for == scale) return sf;
+            sf.deinit();
+            f.scaled_font = null;
+        }
+        const m = c.FcPatternDuplicate(f.font.pattern) orelse return error.OutOfMemory;
+        var size: f64 = 0;
+        if (c.FcPatternGetDouble(m, c.FC_PIXEL_SIZE, 0, &size) != c.FcResultMatch) {
+            c.FcPatternDestroy(m);
+            return error.BadPattern;
+        }
+        _ = c.FcPatternDel(m, c.FC_PIXEL_SIZE);
+        _ = c.FcPatternAddDouble(m, c.FC_PIXEL_SIZE, size * scale);
+        const sf = try Font.open(f.lib, m);
+        f.scaled_font = sf;
+        f.scaled_for = scale;
+        return sf;
     }
 };
 

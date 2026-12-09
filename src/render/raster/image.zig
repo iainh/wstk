@@ -46,6 +46,12 @@ pub const Image = struct {
     format: Format,
     background: Color = .{},
     ref_count: u32 = 1,
+    /// The file the image was loaded from, when it is an icon file
+    /// (owned), and its copy at `device_scale` for HiDPI outputs (owned
+    /// reference). waystep's own: wrlib has neither.
+    source: ?[:0]u8 = null,
+    device: ?*Image = null,
+    device_scale: f32 = 0,
 
     /// RCreateImage. The pixels start zeroed (C leaves them undefined).
     pub fn create(gpa: std.mem.Allocator, width: u32, height: u32, alpha: bool) Error!*Image {
@@ -75,6 +81,8 @@ pub const Image = struct {
         self.ref_count -= 1;
         if (self.ref_count == 0) {
             const gpa = self.allocator;
+            if (self.source) |src| gpa.free(src);
+            if (self.device) |d| d.release();
             gpa.free(self.data);
             gpa.destroy(self);
         }
