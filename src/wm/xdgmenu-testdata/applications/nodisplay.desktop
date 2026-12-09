@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Mime Handler
+Exec=xdgmark nodisplay %f
+NoDisplay=true

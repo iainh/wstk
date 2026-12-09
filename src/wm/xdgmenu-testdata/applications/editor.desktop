@@ -1,0 +1,17 @@
+# A plain application with translations and an action.
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[de]=Texteditor
+Name[de_DE]=Texteditor (Deutschland)
+Name[sr_RS]=Уређивач текста
+Name[sr_RS@latin]=Uređivač teksta
+GenericName=Editor
+Exec=xdgmark editor %F
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=xdgmark editor --new %F

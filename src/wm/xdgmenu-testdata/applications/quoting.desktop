@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Quoting
+# The string escapes (\\ for \) come first, then Exec's own quoting.
+Exec=xdgmark quoting "a b" "say \\"hi\\"" "\\$HOME" "back\\\\slash" 100%% "it's"

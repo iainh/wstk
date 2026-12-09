@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Waystep Tool
+Exec=xdgmark waystep-tool
+OnlyShowIn=GNOME;waystep;
+Categories=System;

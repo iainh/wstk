@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Shell Tool
+TryExec=sh
+Exec=xdgmark shell-tool
+Categories=Development;Utility;

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Web Browser
+Exec="xdgmark" browser --new-window %u
+Categories=Network;WebBrowser;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Top
+Exec=top -d 2
+Terminal=true
+Path=/tmp
+Categories=System;Monitor;
