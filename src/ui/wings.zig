@@ -151,6 +151,19 @@ pub const Pixmap = struct {
         return .{ .width = w, .height = h, .rgb = px };
     }
 
+    /// makePixmap with a mask: as `fromData`, with '=' gray and masked
+    /// out.
+    pub fn fromDataMasked(data: []const []const u8) !Pixmap {
+        var p = try fromData(data);
+        errdefer p.deinit();
+        const m = try gpa.alloc(bool, p.rgb.len);
+        for (data, 0..) |row, y| for (row, 0..) |ch, x| {
+            m[y * p.width + x] = ch != '=';
+        };
+        p.mask = m;
+        return p;
+    }
+
     /// WMCreatePixmapFromRImage: the image's colours (an RGBA image's
     /// colour channels as they are) and, for RGBA images, a mask of the
     /// pixels whose alpha is above `threshold`.
@@ -238,6 +251,53 @@ pub const check_button_off = [_][]const u8{
     "%###############",
 };
 
+pub const radio_button_on = [_][]const u8{
+    ".....%%%%%.....",
+    "...%%#####%%...",
+    "..%##.....%.%..",
+    ".%#%..    .....",
+    ".%#.        ...",
+    "%#..        .. ",
+    "%#.          . ",
+    "%#.          . ",
+    "%#.          . ",
+    "%#.          . ",
+    ".%%.        . .",
+    ".%..        . .",
+    "..%...    .. ..",
+    ".... .....  ...",
+    ".....     .....",
+};
+
+pub const radio_button_off = [_][]const u8{
+    ".....%%%%%.....",
+    "...%%#####%%...",
+    "..%##.......%..",
+    ".%#%...........",
+    ".%#............",
+    "%#............ ",
+    "%#............ ",
+    "%#............ ",
+    "%#............ ",
+    "%#............ ",
+    ".%%.......... .",
+    ".%........... .",
+    "..%......... ..",
+    ".... .....  ...",
+    ".....     .....",
+};
+
+pub const popup_indicator = [_][]const u8{
+    "        #==",
+    " ......%#==",
+    " ......%#%%",
+    " ......%#%%",
+    " %%%%%%%#%%",
+    "#########%%",
+    "==%%%%%%%%%",
+    "==%%%%%%%%%",
+};
+
 pub const button_arrow = [_][]const u8{
     "..................",
     "....##....#### ...",
@@ -288,6 +348,10 @@ pub const Screen = struct {
     pushed_button_arrow: Pixmap,
     check_on: Pixmap,
     check_off: Pixmap,
+    radio_on: Pixmap,
+    radio_off: Pixmap,
+    /// popUpIndicator, masked.
+    popup_indicator: Pixmap,
 
     pub fn init(lib: *font.Library, config: FontConfig) !Screen {
         var s: Screen = undefined;
@@ -301,6 +365,9 @@ pub const Screen = struct {
         s.pushed_button_arrow = try Pixmap.fromData(&button_arrow2);
         s.check_on = try Pixmap.fromData(&check_button_on);
         s.check_off = try Pixmap.fromData(&check_button_off);
+        s.radio_on = try Pixmap.fromData(&radio_button_on);
+        s.radio_off = try Pixmap.fromData(&radio_button_off);
+        s.popup_indicator = try Pixmap.fromDataMasked(&popup_indicator);
         return s;
     }
 
@@ -311,6 +378,9 @@ pub const Screen = struct {
         s.pushed_button_arrow.deinit();
         s.check_on.deinit();
         s.check_off.deinit();
+        s.radio_on.deinit();
+        s.radio_off.deinit();
+        s.popup_indicator.deinit();
     }
 
     /// WMScaleX.
@@ -587,6 +657,8 @@ pub const Label = struct {
     image_position: ImagePosition = .no_image,
     /// WMSetWidgetBackgroundColor.
     back: ?Rgb = null,
+    /// Unmapped.
+    hidden: bool = false,
 
     pub fn paint(l: *const Label, scr: *const Screen, cv: Canvas) void {
         const s = Sub.begin(cv, l.rect) catch return;
@@ -604,6 +676,9 @@ pub const Frame = struct {
     relief: Relief = .groove,
     title: ?[]const u8 = null,
     font: ?*font.WMFont = null,
+    hidden: bool = false,
+    /// WMSetBalloonTextForView.
+    balloon: ?[]const u8 = null,
 
     /// paintFrame.
     pub fn paint(f: *const Frame, cv: Canvas) void {
@@ -645,6 +720,12 @@ pub const Button = struct {
     state_push: bool = false,
     selected: bool = false,
     pushed: bool = false,
+    enabled: bool = true,
+    /// WMGroupButtons: radio buttons with the same nonzero group.
+    group: u8 = 0,
+    hidden: bool = false,
+    /// WMSetBalloonTextForView.
+    balloon: ?[]const u8 = null,
 
     /// WMCreateCommandButton (WBTMomentaryPush).
     pub fn command(rect: Rect, text: []const u8) Button {
@@ -665,11 +746,19 @@ pub const Button = struct {
         };
     }
 
+    /// WMCreateRadioButton (WBTRadio).
+    pub fn radio(scr: *const Screen, rect: Rect, text: []const u8) Button {
+        var b = switchButton(scr, rect, text);
+        b.image = &scr.radio_off;
+        b.alt_image = &scr.radio_on;
+        return b;
+    }
+
     /// paintButton.
     pub fn paint(b: *const Button, scr: *const Screen, cv: Canvas) void {
         const s = Sub.begin(cv, b.rect) catch return;
         defer s.commit();
-        var text_color = black;
+        var text_color = if (b.enabled) black else dark_gray;
         var back: ?Rgb = null;
         var image = b.image;
         var offset: i32 = 0;
@@ -716,6 +805,7 @@ pub const TextField = struct {
     offset_width: i32 = 1,
     focused: bool = false,
     cursor_on: bool = true,
+    hidden: bool = false,
 
     pub fn init(f: *font.WMFont, rect: Rect) TextField {
         var t: TextField = .{ .rect = rect, .font = f };
@@ -892,6 +982,82 @@ pub const TextField = struct {
                 put(s.cv, cx, y, .{ .r = p.r ^ 0xff, .g = p.g ^ 0xff, .b = p.b ^ 0xff });
             }
         }
+    }
+};
+
+/// WMPopUpButton (not pulling down) and its pop-up menu.
+pub const PopUpButton = struct {
+    pub const Item = struct { title: []const u8, enabled: bool = true };
+
+    rect: Rect,
+    items: std.ArrayList(Item) = .empty,
+    selected: i32 = -1,
+    enabled: bool = true,
+    hidden: bool = false,
+    balloon: ?[]const u8 = null,
+
+    pub fn deinit(p: *PopUpButton) void {
+        p.items.deinit(gpa);
+    }
+
+    /// WMAddPopUpButtonItem; `title` must outlive the button.
+    pub fn add(p: *PopUpButton, title: []const u8) void {
+        p.items.append(gpa, .{ .title = title }) catch {};
+    }
+
+    pub fn count(p: *const PopUpButton) i32 {
+        return @intCast(p.items.items.len);
+    }
+
+    /// paintPopUpButton.
+    pub fn paint(p: *const PopUpButton, scr: *const Screen, cv: Canvas) void {
+        const s = Sub.begin(cv, p.rect) catch return;
+        defer s.commit();
+        const w = p.rect.w;
+        const h = p.rect.h;
+        fill(s.cv, 0, 0, w, h, gray);
+        drawRelief(s.cv, 0, 0, w, h, .raised);
+        if (p.selected >= 0 and p.selected < p.count()) {
+            const fh: i32 = @intCast(scr.normal_font.height);
+            paintText(s.cv, scr.normal_font, 6, @divTrunc(h - fh, 2), w, .left, if (p.enabled) black else dark_gray, false, p.items.items[@intCast(p.selected)].title);
+        }
+        const ind = &scr.popup_indicator;
+        ind.draw(s.cv, w - @as(i32, @intCast(ind.width)) - 4, @divTrunc(h - @as(i32, @intCast(ind.height)), 2));
+    }
+
+    /// The menu's size: the button's width, one button height per item.
+    pub fn menuHeight(p: *const PopUpButton) i32 {
+        return p.rect.h * p.count();
+    }
+
+    /// makeMenuPixmap, then paintMenuEntry for `highlighted` (-1: none)
+    /// into a canvas of the menu's size.
+    pub fn paintMenu(p: *const PopUpButton, scr: *const Screen, cv: Canvas, highlighted: i32) void {
+        const w = p.rect.w;
+        const ih = p.rect.h;
+        const f = scr.normal_font;
+        const yo = @divTrunc(ih - @as(i32, @intCast(f.height)), 2);
+        fill(cv, 0, 0, w, p.menuHeight(), gray);
+        for (p.items.items, 0..) |it, i_| {
+            const i: i32 = @intCast(i_);
+            drawRelief(cv, 0, i * ih, w, ih, .raised);
+            paintText(cv, f, 6, i * ih + yo, w, .left, if (it.enabled) black else dark_gray, false, it.title);
+            if (i == p.selected) p.menuIndicator(scr, cv, i);
+        }
+        if (highlighted < 0 or highlighted >= p.count()) return;
+        const y = highlighted * ih;
+        fill(cv, 1, y + 1, w - 3, ih - 3, white);
+        drawRelief(cv, 0, y, w, ih, .raised);
+        paintText(cv, f, 6, y + yo, w, .left, black, false, p.items.items[@intCast(highlighted)].title);
+        if (highlighted == p.selected) p.menuIndicator(scr, cv, highlighted);
+    }
+
+    /// The indicator beside the selected item, copied without its mask.
+    fn menuIndicator(p: *const PopUpButton, scr: *const Screen, cv: Canvas, i: i32) void {
+        var ind = scr.popup_indicator;
+        ind.mask = null;
+        const ih = p.rect.h;
+        ind.draw(cv, p.rect.w - @as(i32, @intCast(ind.width)) - 4, i * ih + @divTrunc(ih - @as(i32, @intCast(ind.height)), 2));
     }
 };
 
