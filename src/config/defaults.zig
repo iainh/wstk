@@ -1507,7 +1507,7 @@ pub fn readDomainFile(gpa: Allocator, io: Io, path: []const u8, warn_fn: *const 
         error.OutOfMemory => |err| return err,
         error.InvalidPropList => {
             if (diag.complaints > 0) warnf(warn_fn, "syntax error in file {s}, line {d}: {s}", .{ path, diag.line, diag.message });
-            if (diag.comment_hint) warn_fn("Comments are not allowed inside WindowMaker owned domain files.");
+            if (diag.comment_hint) warn_fn("Comments are not allowed inside WayStep owned domain files.");
             return null;
         },
         error.FileNotFound => return null,
