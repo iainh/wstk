@@ -24,16 +24,160 @@ pub const Canvas = struct {
     /// text is drawn with the font at this scale. waystep's own: an X
     /// canvas is always 1.
     scale: f32 = 1,
-    /// When set, text is recorded here instead of drawn, at its place
-    /// plus (log_x, log_y), to be drawn later at device pixels.
-    log: ?*TextLog = null,
+    /// When set, text and lines are recorded here instead of drawn, at
+    /// their place plus (log_x, log_y), to be drawn later at device pixels.
+    log: ?*DeviceLog = null,
     log_x: i32 = 0,
     log_y: i32 = 0,
+    /// When set, text and lines are drawn only inside it (logical, like the window
+    /// an X client draws into clips it).
+    clip: ?Clip = null,
+
+    pub const Clip = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
 
     /// A logical coordinate or length in device pixels.
     pub fn dev(cv: Canvas, v: i32) i32 {
         if (cv.scale == 1) return v;
         return @intFromFloat(@round(@as(f32, @floatFromInt(v)) * cv.scale));
+    }
+
+    /// The device pixels text and lines may be drawn on: the canvas, within the clip.
+    fn bounds(cv: Canvas) Clip {
+        var b: Clip = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(cv.width), .y1 = @intCast(cv.height) };
+        if (cv.clip) |k| {
+            b.x0 = @max(b.x0, cv.dev(k.x0));
+            b.y0 = @max(b.y0, cv.dev(k.y0));
+            b.x1 = @min(b.x1, cv.dev(k.x1));
+            b.y1 = @min(b.y1, cv.dev(k.y1));
+        }
+        return b;
+    }
+
+    /// The clip as the log records it: moved by (log_x, log_y).
+    fn logClip(cv: Canvas) ?Clip {
+        const k = cv.clip orelse return null;
+        return .{ .x0 = k.x0 + cv.log_x, .y0 = k.y0 + cv.log_y, .x1 = k.x1 + cv.log_x, .y1 = k.y1 + cv.log_y };
+    }
+
+    /// How a line ends: a half circle, or a square reaching half the
+    /// line's width past its end point.
+    pub const Cap = enum { round, square };
+
+    /// An antialiased line `width` logical pixels wide between logical
+    /// points (a pixel's centre is at +0.5), drawn at device pixels.
+    /// Painters keep their 1x pixel art on a canvas that is not logged and
+    /// draw this one when it is.
+    pub fn line(cv: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Cap, rgb: [3]u8) void {
+        if (cv.log) |l| {
+            const lx: f32 = @floatFromInt(cv.log_x);
+            const ly: f32 = @floatFromInt(cv.log_y);
+            l.ops.append(l.gpa, .{ .line = .{ .x0 = x0 + lx, .y0 = y0 + ly, .x1 = x1 + lx, .y1 = y1 + ly, .width = width, .cap = cap, .rgb = rgb, .clip = cv.logClip() } }) catch {};
+            return;
+        }
+        const s = cv.scale;
+        const ax = x0 * s;
+        const ay = y0 * s;
+        const dx = x1 * s - ax;
+        const dy = y1 * s - ay;
+        const len2 = dx * dx + dy * dy;
+        const r = width * s / 2;
+        const b = cv.bounds();
+        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(@min(ax, ax + dx) - r - 1))));
+        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(ay, ay + dy) - r - 1))));
+        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(ax, ax + dx) + r + 1))));
+        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(ay, ay + dy) + r + 1))));
+        const src = [4]u8{ rgb[0], rgb[1], rgb[2], 0xff };
+        var py = py0;
+        while (py < py1) : (py += 1) {
+            var px = px0;
+            while (px < px1) : (px += 1) {
+                // Coverage from the pixel centre's distance to the line.
+                const cx = @as(f32, @floatFromInt(px)) + 0.5 - ax;
+                const cy = @as(f32, @floatFromInt(py)) + 0.5 - ay;
+                const a = switch (cap) {
+                    .round => blk: {
+                        const t = if (len2 == 0) 0 else std.math.clamp((cx * dx + cy * dy) / len2, 0, 1);
+                        const ex = cx - t * dx;
+                        const ey = cy - t * dy;
+                        break :blk std.math.clamp(r + 0.5 - @sqrt(ex * ex + ey * ey), 0, 1);
+                    },
+                    // Inside a rectangle around the segment, r past
+                    // each side and each end.
+                    .square => blk: {
+                        const len = @sqrt(len2);
+                        const ux = if (len == 0) 1 else dx / len;
+                        const uy = if (len == 0) 0 else dy / len;
+                        const along = @abs(cx * ux + cy * uy - len / 2);
+                        const across = @abs(cy * ux - cx * uy);
+                        break :blk std.math.clamp(@min(r + 0.5 - across, len / 2 + r + 0.5 - along), 0, 1);
+                    },
+                };
+                if (a == 0) continue;
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+                over(cv.pixels[off..][0..4], src, @splat(@intFromFloat(@round(a * 255))));
+            }
+        }
+    }
+
+    /// An antialiased filled triangle with corners at logical points (a
+    /// pixel's centre is at +0.5), drawn at device pixels, as `line` is.
+    pub fn triangle(cv: Canvas, p: [3][2]f32, rgb: [3]u8) void {
+        if (cv.log) |l| {
+            const lx: f32 = @floatFromInt(cv.log_x);
+            const ly: f32 = @floatFromInt(cv.log_y);
+            var q = p;
+            for (&q) |*v| v.* = .{ v[0] + lx, v[1] + ly };
+            l.ops.append(l.gpa, .{ .triangle = .{ .p = q, .rgb = rgb, .clip = cv.logClip() } }) catch {};
+            return;
+        }
+        const s = cv.scale;
+        var d: [3][2]f32 = undefined;
+        for (p, 0..) |v, i| d[i] = .{ v[0] * s, v[1] * s };
+        // Corners in clockwise order on screen (y down), so every edge
+        // has the inside on its right.
+        const area = (d[1][0] - d[0][0]) * (d[2][1] - d[0][1]) - (d[1][1] - d[0][1]) * (d[2][0] - d[0][0]);
+        if (area == 0) return;
+        if (area < 0) std.mem.swap([2]f32, &d[1], &d[2]);
+        const b = cv.bounds();
+        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(@min(d[0][0], @min(d[1][0], d[2][0]))))) - 1);
+        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(d[0][1], @min(d[1][1], d[2][1]))))) - 1);
+        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(d[0][0], @max(d[1][0], d[2][0]))))) + 1);
+        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(d[0][1], @max(d[1][1], d[2][1]))))) + 1);
+        const src = [4]u8{ rgb[0], rgb[1], rgb[2], 0xff };
+        var py = py0;
+        while (py < py1) : (py += 1) {
+            var px = px0;
+            while (px < px1) : (px += 1) {
+                // Coverage from the pixel centre's distance outside the
+                // nearest edge.
+                const cx = @as(f32, @floatFromInt(px)) + 0.5;
+                const cy = @as(f32, @floatFromInt(py)) + 0.5;
+                var out: f32 = -std.math.inf(f32);
+                for (0..3) |i| {
+                    const a = d[i];
+                    const e = d[(i + 1) % 3];
+                    const ex = e[0] - a[0];
+                    const ey = e[1] - a[1];
+                    const len = @sqrt(ex * ex + ey * ey);
+                    if (len == 0) continue;
+                    out = @max(out, ((cx - a[0]) * ey - (cy - a[1]) * ex) / len);
+                }
+                const cov = std.math.clamp(0.5 - out, 0, 1);
+                if (cov == 0) continue;
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+                over(cv.pixels[off..][0..4], src, @splat(@intFromFloat(@round(cov * 255))));
+            }
+        }
+    }
+
+    /// The canvas with text and lines clipped to the logical rectangle as well.
+    pub fn clipped(cv: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) Canvas {
+        var r = cv;
+        r.clip = if (cv.clip) |k|
+            .{ .x0 = @max(k.x0, x0), .y0 = @max(k.y0, y0), .x1 = @min(k.x1, x1), .y1 = @min(k.y1, y1) }
+        else
+            .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 };
+        return r;
     }
 
     /// Fills the logical rectangle with one colour (alpha ignored).
@@ -255,32 +399,56 @@ pub const Library = struct {
     }
 };
 
-/// Text a painter drew on a logical canvas, kept to be drawn again at
-/// device pixels over the upscaled canvas.
-pub const TextLog = struct {
+/// The text and lines a painter drew on a logical canvas, kept to be drawn
+/// again at device pixels over the upscaled canvas.
+pub const DeviceLog = struct {
     gpa: Allocator,
     ops: std.ArrayList(Op) = .empty,
 
-    pub const Op = struct { font: *WMFont, color: Color, x: i32, y: i32, text: []u8 };
+    pub const Op = union(enum) {
+        text: struct { font: *WMFont, color: Color, x: i32, y: i32, text: []u8, clip: ?Canvas.Clip },
+        line: struct { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Canvas.Cap, rgb: [3]u8, clip: ?Canvas.Clip },
+        triangle: struct { p: [3][2]f32, rgb: [3]u8, clip: ?Canvas.Clip },
+    };
 
-    fn add(l: *TextLog, f: *WMFont, color: Color, x: i32, y: i32, text: []const u8) Error!void {
+    fn addText(l: *DeviceLog, f: *WMFont, color: Color, x: i32, y: i32, text: []const u8, clip: ?Canvas.Clip) Error!void {
         const t = try l.gpa.dupe(u8, text);
         errdefer l.gpa.free(t);
-        try l.ops.append(l.gpa, .{ .font = f.retain(), .color = color, .x = x, .y = y, .text = t });
+        try l.ops.append(l.gpa, .{ .text = .{ .font = f.retain(), .color = color, .x = x, .y = y, .text = t, .clip = clip } });
     }
 
-    /// Draws the recorded text on `cv`, moved by (dx, dy) logical pixels.
-    pub fn replay(l: *const TextLog, cv: Canvas, dx: i32, dy: i32) void {
+    /// Draws what was recorded on `cv`, moved by (dx, dy) logical pixels.
+    pub fn replay(l: *const DeviceLog, cv: Canvas, dx: i32, dy: i32) void {
         var plain = cv;
         plain.log = null;
-        for (l.ops.items) |op| op.font.drawString(plain, op.color, op.x + dx, op.y + dy, op.text) catch {};
+        const fx: f32 = @floatFromInt(dx);
+        const fy: f32 = @floatFromInt(dy);
+        for (l.ops.items) |op| switch (op) {
+            .text => |t| {
+                const dst = if (t.clip) |k| plain.clipped(k.x0 + dx, k.y0 + dy, k.x1 + dx, k.y1 + dy) else plain;
+                t.font.drawString(dst, t.color, t.x + dx, t.y + dy, t.text) catch {};
+            },
+            .line => |n| {
+                const dst = if (n.clip) |k| plain.clipped(k.x0 + dx, k.y0 + dy, k.x1 + dx, k.y1 + dy) else plain;
+                dst.line(n.x0 + fx, n.y0 + fy, n.x1 + fx, n.y1 + fy, n.width, n.cap, n.rgb);
+            },
+            .triangle => |n| {
+                const dst = if (n.clip) |k| plain.clipped(k.x0 + dx, k.y0 + dy, k.x1 + dx, k.y1 + dy) else plain;
+                var q = n.p;
+                for (&q) |*v| v.* = .{ v[0] + fx, v[1] + fy };
+                dst.triangle(q, n.rgb);
+            },
+        };
     }
 
-    pub fn deinit(l: *TextLog) void {
-        for (l.ops.items) |op| {
-            l.gpa.free(op.text);
-            op.font.release();
-        }
+    pub fn deinit(l: *DeviceLog) void {
+        for (l.ops.items) |op| switch (op) {
+            .text => |t| {
+                l.gpa.free(t.text);
+                t.font.release();
+            },
+            .line, .triangle => {},
+        };
         l.ops.deinit(l.gpa);
     }
 };
@@ -372,7 +540,7 @@ pub const WMFont = struct {
     /// WMDrawString: draws with the top of the text at y. On a scaled
     /// canvas the text is drawn with the font at the canvas's scale.
     pub fn drawString(f: *WMFont, canvas: Canvas, color: Color, x: i32, y: i32, text: []const u8) Error!void {
-        if (canvas.log) |l| return l.add(f, color, x + canvas.log_x, y + canvas.log_y, text);
+        if (canvas.log) |l| return l.addText(f, color, x + canvas.log_x, y + canvas.log_y, text, canvas.logClip());
         if (canvas.scale == 1) return f.font.drawStringUtf8(canvas, color, x, y + f.y, text);
         const sf = try f.scaled(canvas.scale);
         try sf.drawStringUtf8(canvas, color, canvas.dev(x), canvas.dev(y) + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(f.y)) * canvas.scale))), text);
@@ -895,10 +1063,11 @@ pub const Font = struct {
             pen_x += g.info.x_off;
             pen_y += g.info.y_off;
         }
-        x1 = @max(x1, 0);
-        y1 = @max(y1, 0);
-        x2 = @min(x2, @as(i32, @intCast(canvas.width)));
-        y2 = @min(y2, @as(i32, @intCast(canvas.height)));
+        const b = canvas.bounds();
+        x1 = @max(x1, b.x0);
+        y1 = @max(y1, b.y0);
+        x2 = @min(x2, b.x1);
+        y2 = @min(y2, b.y1);
         if (x1 >= x2 or y1 >= y2) return;
 
         const mw: usize = @intCast(x2 - x1);
@@ -1402,10 +1571,11 @@ fn over(d: *[4]u8, src: [4]u8, m: [4]u8) void {
 fn compositeImage(canvas: Canvas, g: *const Glyph, x: i32, y: i32) void {
     const w: i32 = g.info.width;
     const h: i32 = g.info.height;
-    var row = @max(0, -y);
-    while (row < @min(h, @as(i32, @intCast(canvas.height)) - y)) : (row += 1) {
-        var col = @max(0, -x);
-        while (col < @min(w, @as(i32, @intCast(canvas.width)) - x)) : (col += 1) {
+    const b = canvas.bounds();
+    var row = @max(0, b.y0 - y);
+    while (row < @min(h, b.y1 - y)) : (row += 1) {
+        var col = @max(0, b.x0 - x);
+        while (col < @min(w, b.x1 - x)) : (col += 1) {
             const p = g.argb[@intCast(row * w + col)];
             if (p == 0) continue;
             const s = [4]u8{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), @truncate(p >> 24) };

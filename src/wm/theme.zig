@@ -221,6 +221,13 @@ pub const Theme = struct {
         t.button_iconify = try pixmaps.Pixmap.fromXpmData(t.gpa, if (next) &pixmaps.next_iconify else &pixmaps.pred_iconify);
         errdefer t.button_iconify.deinit(t.gpa);
         t.button_kill = try pixmaps.Pixmap.fromXpmData(t.gpa, if (next) &pixmaps.next_kill else &pixmaps.pred_kill);
+        if (!next) {
+            t.button_close.strokes = &pixmaps.pred_close_strokes;
+            t.button_broken_close.strokes = &pixmaps.pred_broken_close_strokes;
+            t.button_kill.strokes = &pixmaps.pred_kill_strokes;
+            t.button_iconify.strokes = &pixmaps.pred_iconify_strokes;
+            t.button_iconify.square_caps = true;
+        }
     }
 
     pub fn deinit(t: *Theme) void {

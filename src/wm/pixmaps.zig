@@ -21,6 +21,11 @@ pub const Pixmap = struct {
     image: *raster.Image,
     /// One entry per pixel, row by row; true where the pixel is drawn.
     mask: []bool,
+    /// The mask as lines (x0, y0, x1, y1, width) in its pixels, for
+    /// scaled chrome, when it has diagonals.
+    strokes: ?[]const [5]f32 = null,
+    /// The strokes end square instead of round.
+    square_caps: bool = false,
 
     /// wPixmapCreateFromXPMData: RGetImageFromXPMData, then
     /// RConvertImageMask with threshold 128 (a pixel is drawn when its
@@ -97,6 +102,15 @@ pub const menu_snap_bl_indicator = Xbm{ .width = 10, .height = 9, .data = &.{ 0x
 pub const menu_snap_br_indicator = Xbm{ .width = 10, .height = 9, .data = &.{ 0xff, 0x03, 0x01, 0x02, 0x01, 0x02, 0x01, 0x02, 0x01, 0x02, 0xe1, 0x03, 0xe1, 0x03, 0xe1, 0x03, 0xff, 0x03 } };
 
 pub const menu_snap_tiled_indicator = Xbm{ .width = 10, .height = 9, .data = &.{ 0xff, 0x03, 0x1f, 0x02, 0x1f, 0x02, 0x1f, 0x02, 0x1f, 0x02, 0x1f, 0x02, 0xdf, 0x03, 0xdf, 0x03, 0xff, 0x03 } };
+
+/// pred_close, pred_broken_close and pred_kill as Pixmap.strokes: an X,
+/// its outer ends, and its middle and corners.
+pub const pred_close_strokes = [_][5]f32{ .{ 1, 1, 9, 9, 2 }, .{ 9, 1, 1, 9, 2 } };
+pub const pred_broken_close_strokes = [_][5]f32{ .{ 1, 1, 2.5, 2.5, 2 }, .{ 9, 1, 7.5, 2.5, 2 }, .{ 1, 9, 2.5, 7.5, 2 }, .{ 9, 9, 7.5, 7.5, 2 } };
+/// pred_iconify as square-ended Pixmap.strokes: the thick top, the bottom
+/// and the sides of the box.
+pub const pred_iconify_strokes = [_][5]f32{ .{ 1.5, 1.5, 8.5, 1.5, 3 }, .{ 0.5, 9.5, 9.5, 9.5, 1 }, .{ 0.5, 3.5, 0.5, 8.5, 1 }, .{ 9.5, 3.5, 9.5, 8.5, 1 } };
+pub const pred_kill_strokes = [_][5]f32{ .{ 1, 1, 1, 1, 2 }, .{ 9, 1, 9, 1, 2 }, .{ 1, 9, 1, 9, 2 }, .{ 9, 9, 9, 9, 2 }, .{ 4, 4, 6, 6, 2 }, .{ 6, 4, 4, 6, 2 } };
 
 pub const pred_close = [_][]const u8{
     "10 10 3 1",

@@ -92,7 +92,10 @@ pub const Sub = struct {
         const w: u32 = @intCast(@max(r.w, 1));
         const h: u32 = @intCast(@max(r.h, 1));
         const px = try gpa.alloc(u8, @as(usize, w) * h * 4);
-        const cv: Canvas = .{ .width = w, .height = h, .pixels = px };
+        // Text goes to the parent's log, if any, clipped to the widget.
+        var cv: Canvas = .{ .width = w, .height = h, .pixels = px, .log = parent.log, .log_x = parent.log_x + r.x, .log_y = parent.log_y + r.y };
+        if (parent.clip) |k| cv.clip = .{ .x0 = k.x0 - r.x, .y0 = k.y0 - r.y, .x1 = k.x1 - r.x, .y1 = k.y1 - r.y };
+        cv = cv.clipped(0, 0, @intCast(w), @intCast(h));
         // Start from what is there (XClearWindow repaints the parent's
         // background; widgets that need it fill their own).
         var y: i32 = 0;
@@ -127,6 +130,12 @@ pub const Pixmap = struct {
     height: u32,
     rgb: []Rgb,
     mask: ?[]bool = null,
+    /// The picture as lines, for scaled chrome: drawn at device pixels
+    /// instead of the pixels, over what is under them.
+    strokes: ?[]const Stroke = null,
+
+    /// A line one pixel wide between two pixels, ends included.
+    pub const Stroke = struct { x0: u8, y0: u8, x1: u8, y1: u8, col: Rgb };
 
     pub fn deinit(p: *Pixmap) void {
         gpa.free(p.rgb);
@@ -201,6 +210,12 @@ pub const Pixmap = struct {
 
     /// XCopyArea through the mask, to (x, y).
     pub fn draw(p: *const Pixmap, cv: Canvas, x: i32, y: i32) void {
+        if (cv.log != null) if (p.strokes) |ls| {
+            const fx: f32 = @as(f32, @floatFromInt(x)) + 0.5;
+            const fy: f32 = @as(f32, @floatFromInt(y)) + 0.5;
+            for (ls) |l| cv.line(fx + @as(f32, @floatFromInt(l.x0)), fy + @as(f32, @floatFromInt(l.y0)), fx + @as(f32, @floatFromInt(l.x1)), fy + @as(f32, @floatFromInt(l.y1)), 1, .round, .{ l.col.r, l.col.g, l.col.b });
+            return;
+        };
         var py: u32 = 0;
         while (py < p.height) : (py += 1) {
             var px: u32 = 0;
@@ -311,6 +326,24 @@ pub const button_arrow = [_][]const u8{
     "....# ............",
 };
 
+/// button_arrow (`light` white) and button_arrow2 (`light` gray) as
+/// lines: the highlight, the shading, then the outline.
+fn returnArrowStrokes(comptime light: Rgb) [9]Pixmap.Stroke {
+    return .{
+        .{ .x0 = 14, .y0 = 1, .x1 = 14, .y1 = 7, .col = light },
+        .{ .x0 = 5, .y0 = 7, .x1 = 14, .y1 = 7, .col = light },
+        .{ .x0 = 5, .y0 = 7, .x1 = 5, .y1 = 9, .col = light },
+        .{ .x0 = 5, .y0 = 1, .x1 = 5, .y1 = 3, .col = dark_gray },
+        .{ .x0 = 0, .y0 = 5, .x1 = 4, .y1 = 1, .col = black },
+        .{ .x0 = 0, .y0 = 5, .x1 = 4, .y1 = 9, .col = black },
+        .{ .x0 = 6, .y0 = 3, .x1 = 10, .y1 = 3, .col = black },
+        .{ .x0 = 10, .y0 = 1, .x1 = 10, .y1 = 3, .col = black },
+        .{ .x0 = 10, .y0 = 1, .x1 = 13, .y1 = 1, .col = black },
+    };
+}
+const button_arrow_strokes = returnArrowStrokes(white);
+const button_arrow2_strokes = returnArrowStrokes(gray);
+
 pub const button_arrow2 = [_][]const u8{
     "                  ",
     "    ##    ####.   ",
@@ -362,7 +395,9 @@ pub const Screen = struct {
         s.scale_width = try s.normal_font.widthOfString("abcdefghijklmnopqrstuvwxyz");
         s.scale_height = @intCast(s.normal_font.height);
         s.button_arrow = try Pixmap.fromData(&button_arrow);
+        s.button_arrow.strokes = &button_arrow_strokes;
         s.pushed_button_arrow = try Pixmap.fromData(&button_arrow2);
+        s.pushed_button_arrow.strokes = &button_arrow2_strokes;
         s.check_on = try Pixmap.fromData(&check_button_on);
         s.check_off = try Pixmap.fromData(&check_button_off);
         s.radio_on = try Pixmap.fromData(&radio_button_on);
