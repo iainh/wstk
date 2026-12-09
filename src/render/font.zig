@@ -250,6 +250,7 @@ pub const Library = struct {
     pub fn getFont(lib: *Library, name: []const u8) Error!*WMFont {
         if (try lib.createFont(name)) |f| return f;
         if (try lib.createFont("fixed")) |f| return f;
+        std.log.scoped(.font).err("could not load the font \"{s}\" or \"fixed\": fontconfig finds no usable font (see fc-list)", .{name});
         return error.NoUsableFont;
     }
 };
