@@ -555,6 +555,8 @@ pub const PropList = struct {
         defer af.deinit(io);
         try af.file.writeStreamingAll(io, text);
         try af.file.writeStreamingAll(io, "\n");
+        // Best effort: WINGs does not sync at all, and some file systems
+        // cannot.
         af.file.sync(io) catch {};
         try af.replace(io);
     }
