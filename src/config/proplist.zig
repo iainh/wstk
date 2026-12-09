@@ -970,9 +970,14 @@ pub fn parse(gpa: Allocator, text: []const u8, diag: ?*Diagnostic) ParseError!*P
 
 pub const ReadFileError = ParseError || Io.Dir.ReadFileAllocError;
 
+/// The largest file `parseFile` reads (error.StreamTooLong past it).
+/// Defaults domains are a few kilobytes; this only stops a runaway file
+/// from taking all memory.
+pub const max_file_size = 16 << 20;
+
 /// WMReadPropListFromFile
 pub fn parseFile(gpa: Allocator, io: Io, dir: Io.Dir, sub_path: []const u8, diag: ?*Diagnostic) ReadFileError!*PropList {
-    const text = try dir.readFileAlloc(io, sub_path, gpa, .unlimited);
+    const text = try dir.readFileAlloc(io, sub_path, gpa, .limited(max_file_size));
     defer gpa.free(text);
     return parse(gpa, text, diag);
 }
@@ -1097,6 +1102,18 @@ test "case-insensitive lookup, merge and subtract" {
     const copy = try a.deepCopy(gpa);
     defer copy.release();
     try testing.expect(copy.isEqual(a));
+}
+
+test "parseFile refuses a file larger than max_file_size" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const big = try gpa.alloc(u8, max_file_size + 1);
+    defer gpa.free(big);
+    @memset(big, 'a');
+    try tmp.dir.writeFile(io, .{ .sub_path = "Big", .data = big });
+    try testing.expectError(error.StreamTooLong, parseFile(gpa, io, tmp.dir, "Big", null));
 }
 
 test "writeToFile writes the indented text and a newline" {
