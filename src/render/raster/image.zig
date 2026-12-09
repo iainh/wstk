@@ -556,7 +556,7 @@ pub fn bevelImage(image: *Image, bevel: Bevel) void {
     if (image.width < 3 or image.height < 3) return;
     const w: i32 = @intCast(image.width);
     const h: i32 = @intCast(image.height);
-    const t = @intFromEnum(bevel);
+    const t = @backingInt(bevel);
     if (t > 0) {
         var cdelta = Color{ .red = 80, .green = 80, .blue = 80, .alpha = 0 };
         draw.operateLine(image, .add, 0, 0, w - 1, 0, cdelta);

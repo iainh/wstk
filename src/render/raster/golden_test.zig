@@ -105,7 +105,7 @@ const grad_sizes = [_][2]u32{ .{ 1, 1 }, .{ 1, 7 }, .{ 7, 1 }, .{ 2, 2 }, .{ 3, 
 fn gradients(ck: *Checker) !void {
     const pairs = [2][2]Color{ .{ rgba(0, 0, 0, 255), rgba(255, 255, 255, 255) }, .{ rgba(200, 10, 90, 255), rgba(5, 250, 30, 255) } };
     for (2..5) |s| for (grad_sizes) |sz| for (pairs, 0..) |p, pi| {
-        try ck.release("grad s{} w{} h{} p{}", .{ s, sz[0], sz[1], pi }, raster.renderGradient(gpa, sz[0], sz[1], p[0], p[1], @enumFromInt(s)));
+        try ck.release("grad s{} w{} h{} p{}", .{ s, sz[0], sz[1], pi }, raster.renderGradient(gpa, sz[0], sz[1], p[0], p[1], @fromBackingInt(@intCast(s))));
     };
     const lists = [_][]const Color{
         &.{rgba(10, 20, 30, 255)},
@@ -114,7 +114,7 @@ fn gradients(ck: *Checker) !void {
         &.{ rgba(0, 0, 0, 255), rgba(255, 255, 255, 255), rgba(128, 64, 32, 255), rgba(1, 2, 3, 255), rgba(250, 128, 5, 255) },
     };
     for (2..5) |s| for (grad_sizes) |sz| for (lists, 0..) |l, li| {
-        try ck.release("mgrad s{} w{} h{} l{}", .{ s, sz[0], sz[1], li }, raster.renderMultiGradient(gpa, sz[0], sz[1], l, @enumFromInt(s)));
+        try ck.release("mgrad s{} w{} h{} l{}", .{ s, sz[0], sz[1], li }, raster.renderMultiGradient(gpa, sz[0], sz[1], l, @fromBackingInt(@intCast(s))));
     };
     const isz = [_][2]u32{ .{ 1, 1 }, .{ 5, 9 }, .{ 20, 33 }, .{ 64, 64 } };
     const th = [_][2]i32{ .{ 1, 1 }, .{ 2, 3 }, .{ 5, 1 }, .{ 3, 0 } };
@@ -130,20 +130,20 @@ fn bevels(ck: *Checker) !void {
     const types = [_]i32{ -1, 1, 2, 3 };
     for (sz, 0..) |s, i| for (types) |t| {
         var img = try raster.renderGradient(gpa, s[0], s[1], rgba(200, 10, 90, 255), rgba(5, 250, 30, 255), .horizontal);
-        raster.bevelImage(img, @enumFromInt(t));
+        raster.bevelImage(img, @fromBackingInt(@intCast(t)));
         try ck.release("bevel rgb w{} h{} t{}", .{ s[0], s[1], t }, img);
         img = try mk(s[0], s[1], true, @intCast(11 + i));
-        raster.bevelImage(img, @enumFromInt(t));
+        raster.bevelImage(img, @fromBackingInt(@intCast(t)));
         try ck.release("bevel rgba w{} h{} t{}", .{ s[0], s[1], t }, img);
     };
 }
 
 const P = raster.Point;
 const segs = [_]raster.Segment{
-    .{ .x1 = 0, .y1 = 0, .x2 = 22, .y2 = 16 },  .{ .x1 = 22, .y1 = 0, .x2 = 0, .y2 = 16 },   .{ .x1 = -5, .y1 = 3, .x2 = 30, .y2 = 10 },
-    .{ .x1 = 3, .y1 = -4, .x2 = 10, .y2 = 40 }, .{ .x1 = -10, .y1 = -10, .x2 = 5, .y2 = 8 }, .{ .x1 = 5, .y1 = 5, .x2 = 5, .y2 = 5 },
-    .{ .x1 = 11, .y1 = 2, .x2 = 11, .y2 = 14 }, .{ .x1 = 1, .y1 = 8, .x2 = 21, .y2 = 8 },    .{ .x1 = 30, .y1 = 30, .x2 = 40, .y2 = 40 },
-    .{ .x1 = -3, .y1 = 16, .x2 = 25, .y2 = -2 }, .{ .x1 = 22, .y1 = 16, .x2 = 0, .y2 = 0 },  .{ .x1 = 0, .y1 = 16, .x2 = 22, .y2 = 0 },
+    .{ .x1 = 0, .y1 = 0, .x2 = 22, .y2 = 16 },   .{ .x1 = 22, .y1 = 0, .x2 = 0, .y2 = 16 },   .{ .x1 = -5, .y1 = 3, .x2 = 30, .y2 = 10 },
+    .{ .x1 = 3, .y1 = -4, .x2 = 10, .y2 = 40 },  .{ .x1 = -10, .y1 = -10, .x2 = 5, .y2 = 8 }, .{ .x1 = 5, .y1 = 5, .x2 = 5, .y2 = 5 },
+    .{ .x1 = 11, .y1 = 2, .x2 = 11, .y2 = 14 },  .{ .x1 = 1, .y1 = 8, .x2 = 21, .y2 = 8 },    .{ .x1 = 30, .y1 = 30, .x2 = 40, .y2 = 40 },
+    .{ .x1 = -3, .y1 = 16, .x2 = 25, .y2 = -2 }, .{ .x1 = 22, .y1 = 16, .x2 = 0, .y2 = 0 },   .{ .x1 = 0, .y1 = 16, .x2 = 22, .y2 = 0 },
 };
 const pts = [_]P{ .{ .x = 0, .y = 0 }, .{ .x = 22, .y = 16 }, .{ .x = 5, .y = 9 }, .{ .x = -1, .y = 3 }, .{ .x = 23, .y = 2 }, .{ .x = 7, .y = 17 }, .{ .x = 12, .y = 8 } };
 const inpts = [_]P{ .{ .x = 0, .y = 0 }, .{ .x = 22, .y = 16 }, .{ .x = 5, .y = 9 }, .{ .x = 12, .y = 8 }, .{ .x = 5, .y = 9 }, .{ .x = 22, .y = 0 } };
@@ -159,7 +159,7 @@ fn drawing(ck: *Checker) !void {
         const ia: u32 = @intCast(ai);
         for (0..5) |op| for (alphas) |al| {
             const img = try mk(23, 17, a, 7 + ia);
-            for (segs) |s| raster.operateLine(img, @enumFromInt(op), s.x1, s.y1, s.x2, s.y2, rgba(200, 100, 50, al));
+            for (segs) |s| raster.operateLine(img, @fromBackingInt(@intCast(op)), s.x1, s.y1, s.x2, s.y2, rgba(200, 100, 50, al));
             try ck.release("line a{} op{} al{}", .{ ai, op, al }, img);
         };
         for (0..2) |al| {
@@ -172,13 +172,13 @@ fn drawing(ck: *Checker) !void {
             try ck.release("putpixel a{} al{}", .{ ai, al }, img);
             for (0..2) |mode| {
                 img = try mk(23, 17, a, 15 + ia);
-                raster.putPixels(img, if (mode == 1) &relpts else &pts, @enumFromInt(mode), c);
+                raster.putPixels(img, if (mode == 1) &relpts else &pts, @fromBackingInt(@intCast(mode)), c);
                 try ck.release("putpixels a{} m{} al{}", .{ ai, mode, al }, img);
             }
         }
         for (0..5) |op| for (0..2) |mode| {
             const img = try mk(23, 17, a, 17 + ia);
-            raster.operatePixels(img, @enumFromInt(op), if (mode == 1) &relpts else &inpts, @enumFromInt(mode), rgba(90, 180, 20, 77));
+            raster.operatePixels(img, @fromBackingInt(@intCast(op)), if (mode == 1) &relpts else &inpts, @fromBackingInt(@intCast(mode)), rgba(90, 180, 20, 77));
             try ck.release("operatepixels a{} op{} m{}", .{ ai, op, mode }, img);
         };
         for (0..2) |mode| for (0..3) |l| {
@@ -189,20 +189,20 @@ fn drawing(ck: *Checker) !void {
                 1 => &polyrel,
                 else => &single,
             };
-            raster.drawLines(img, p, @enumFromInt(mode), rgba(250, 250, 0, 255));
+            raster.drawLines(img, p, @fromBackingInt(@intCast(mode)), rgba(250, 250, 0, 255));
             try ck.release("drawlines a{} m{} l{}", .{ ai, mode, l }, img);
         };
         for (0..5) |op| for (0..2) |mode| {
             const img = try mk(23, 17, a, 21 + ia);
-            raster.operateLines(img, @enumFromInt(op), if (mode == 1) &polyrel else &poly, @enumFromInt(mode), rgba(40, 80, 160, 150));
+            raster.operateLines(img, @fromBackingInt(@intCast(op)), if (mode == 1) &polyrel else &poly, @fromBackingInt(@intCast(mode)), rgba(40, 80, 160, 150));
             try ck.release("operatelines a{} op{} m{}", .{ ai, op, mode }, img);
         };
         for (0..5) |op| for (0..2) |r| {
             const img = try mk(23, 17, a, 23 + ia);
             if (r == 0)
-                raster.operateRectangle(img, @enumFromInt(op), 2, 3, 15, 9, rgba(40, 80, 160, 99))
+                raster.operateRectangle(img, @fromBackingInt(@intCast(op)), 2, 3, 15, 9, rgba(40, 80, 160, 99))
             else
-                raster.operateRectangle(img, @enumFromInt(op), -2, -2, 30, 4, rgba(40, 80, 160, 99));
+                raster.operateRectangle(img, @fromBackingInt(@intCast(op)), -2, -2, 30, 4, rgba(40, 80, 160, 99));
             try ck.release("rect a{} op{} r{}", .{ ai, op, r }, img);
         };
         {
@@ -212,7 +212,7 @@ fn drawing(ck: *Checker) !void {
         }
         for (0..5) |op| {
             const img = try mk(23, 17, a, 27 + ia);
-            raster.operateSegments(img, @enumFromInt(op), &segs, rgba(100, 2, 255, 255));
+            raster.operateSegments(img, @fromBackingInt(@intCast(op)), &segs, rgba(100, 2, 255, 255));
             try ck.release("osegs a{} op{}", .{ ai, op }, img);
         }
         {
@@ -313,7 +313,7 @@ fn scaling(ck: *Checker) !void {
         for (ssz) |s| try ck.release("scale a{} w{} h{}", .{ ai, s[0], s[1] }, raster.scaleImage(src, s[0], s[1]));
     }
     for (0..6) |f| {
-        const filter: raster.ScalingFilter = @enumFromInt(f);
+        const filter: raster.ScalingFilter = @fromBackingInt(@intCast(f));
         for (0..2) |ai| {
             var src = try mk(40, 30, ai == 1, 6);
             for (big) |s| try ck.release("smooth f{} a{} src0 w{} h{}", .{ f, ai, s[0], s[1] }, raster.smoothScaleImage(src, s[0], s[1], filter));
@@ -350,13 +350,13 @@ fn hsv(ck: *Checker) !void {
 }
 
 const files = [_][]const u8{
-    "p_g1.png",          "p_g2.png",          "p_g4.png",       "p_g8.png",       "p_g16.png",              "p_ga8.png",       "p_ga16.png",      "p_rgb8.png",
-    "p_rgb16.png",       "p_rgba8.png",       "p_rgba16.png",   "p_pal1.png",     "p_pal4.png",             "p_pal8.png",      "p_pal8_trns.png", "p_g8_trns.png",
-    "p_rgb8_trns.png",   "p_rgb8_gama.png",   "p_rgba8_interlaced.png", "p_rgb8_bkgd.png", "p_trunc.png", "j_rgb.jpg", "j_gray.jpg", "j_prog.jpg",
-    "j_444.jpg",         "j_trunc.jpg",       "j_bad.jpg",      "n_p1.pbm",       "n_p1_bad.pbm",           "n_p2.pgm",        "n_p3.ppm",        "n_p4.pbm",
-    "n_p5.pgm",          "n_p6.ppm",          "n_p6_hex.ppm",   "n_p6_short.ppm", "n_p3_comment.ppm",       "n_p7.ppm",        "n_short.ppm",     "x_cpp1.xpm",
-    "x_cpp2.xpm",        "x_cpp3.xpm",        "x_words.xpm",    "x_none.xpm",     "x_keys.xpm",             "x_comments.xpm",  "x_badpixel.xpm",  "x_dup.xpm",
-    "x_dup3.xpm",        "x_rgb.xpm",         "x_empty.xpm",    "x_hotspot.xpm",  "GNUstepGlow.xpm",        "tile.xpm",        "swtile.png",      "Shell.png",
+    "p_g1.png",        "p_g2.png",        "p_g4.png",               "p_g8.png",        "p_g16.png",        "p_ga8.png",      "p_ga16.png",      "p_rgb8.png",
+    "p_rgb16.png",     "p_rgba8.png",     "p_rgba16.png",           "p_pal1.png",      "p_pal4.png",       "p_pal8.png",     "p_pal8_trns.png", "p_g8_trns.png",
+    "p_rgb8_trns.png", "p_rgb8_gama.png", "p_rgba8_interlaced.png", "p_rgb8_bkgd.png", "p_trunc.png",      "j_rgb.jpg",      "j_gray.jpg",      "j_prog.jpg",
+    "j_444.jpg",       "j_trunc.jpg",     "j_bad.jpg",              "n_p1.pbm",        "n_p1_bad.pbm",     "n_p2.pgm",       "n_p3.ppm",        "n_p4.pbm",
+    "n_p5.pgm",        "n_p6.ppm",        "n_p6_hex.ppm",           "n_p6_short.ppm",  "n_p3_comment.ppm", "n_p7.ppm",       "n_short.ppm",     "x_cpp1.xpm",
+    "x_cpp2.xpm",      "x_cpp3.xpm",      "x_words.xpm",            "x_none.xpm",      "x_keys.xpm",       "x_comments.xpm", "x_badpixel.xpm",  "x_dup.xpm",
+    "x_dup3.xpm",      "x_rgb.xpm",       "x_empty.xpm",            "x_hotspot.xpm",   "GNUstepGlow.xpm",  "tile.xpm",       "swtile.png",      "Shell.png",
     "unknown.bin",
 };
 

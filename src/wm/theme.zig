@@ -272,15 +272,15 @@ test "stock theme values" {
     defer t.deinit();
     // Liberation Sans Bold 12 px is 14 px high: a 22 px title bar.
     try std.testing.expectEqual(@as(i32, 22), t.titleHeight(14));
-    const f = t.title_textures[@intFromEnum(State.focused)];
+    const f = t.title_textures[@backingInt(State.focused)];
     try std.testing.expectEqual(raster.Color.rgb(0, 0, 0), f.normal);
     try std.testing.expectEqual(raster.Color.rgb(0xb6, 0xb6, 0xb6), f.light);
     try std.testing.expectEqual(raster.Color.rgb(0x61, 0x61, 0x61), f.dim);
-    const u = t.title_textures[@intFromEnum(State.unfocused)];
+    const u = t.title_textures[@backingInt(State.unfocused)];
     try std.testing.expectEqual(raster.Color.rgb(0xff, 0xff, 0xff), u.light);
     try std.testing.expectEqual(raster.Color.rgb(0x55, 0x55, 0x55), u.dim);
     try std.testing.expectEqual(raster.Color.rgb((0xa6 + 0x51) >> 1, (0xa6 + 0x55) >> 1, (0xb6 + 0x61) >> 1), t.icon_back_texture.normal);
-    try std.testing.expectEqual(raster.Color.rgb(0x66, 0x66, 0x66), t.title_textures[@intFromEnum(State.pfocused)].normal);
+    try std.testing.expectEqual(raster.Color.rgb(0x66, 0x66, 0x66), t.title_textures[@backingInt(State.pfocused)].normal);
 }
 
 test "the look comes from the WindowMaker domain" {
@@ -299,11 +299,11 @@ test "the look comes from the WindowMaker domain" {
     var t = try Theme.fromDefaults(gpa, &d, no_images);
     defer t.deinit();
 
-    const f = t.title_textures[@intFromEnum(State.focused)];
+    const f = t.title_textures[@backingInt(State.focused)];
     try std.testing.expect(f.kind == .gradient);
     // The unfocused texture keeps its stock value; only its colour changed.
-    try std.testing.expect(t.title_textures[@intFromEnum(State.unfocused)].isSolid());
-    try std.testing.expectEqual(@as(u16, 0x2020), t.title_colors[@intFromEnum(State.unfocused)].red);
+    try std.testing.expect(t.title_textures[@backingInt(State.unfocused)].isSolid());
+    try std.testing.expectEqual(@as(u16, 0x2020), t.title_colors[@backingInt(State.unfocused)].red);
     try std.testing.expectEqual(@as(u16, 0xffff), t.frame_focused_border_color.red);
     try std.testing.expectEqual(@as(u16, 0), t.frame_border_color.red);
     try std.testing.expectEqualStrings("Serif:bold:pixelsize=14", t.window_title_font);
