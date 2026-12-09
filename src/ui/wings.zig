@@ -10,7 +10,7 @@ const c = @import("c");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
 
-const gpa = std.heap.c_allocator;
+const gpa = @import("../alloc.zig").gpa;
 pub const Canvas = font.Canvas;
 
 pub const Rgb = struct {
