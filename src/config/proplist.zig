@@ -532,8 +532,11 @@ pub const PropList = struct {
 
 // Character classes from proplist.c.
 
+/// ISSTRINGABLE, plus '$': WINGs writes strings with '$' unquoted
+/// (noquote) but cannot read them back, so a workspace named "x$y" made
+/// the whole WMState file unreadable.
 fn isStringable(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '/' or c == '+';
+    return std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '/' or c == '+' or c == '$';
 }
 fn noQuote(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '.' or c == '$';
@@ -999,15 +1002,14 @@ fn expectRoundTrip(input: []const u8, indented: bool, expected: []const u8) !voi
     try expectDescription(pl, indented, expected);
 }
 
-test "strings: quoting and escapes, and $ is written but not read" {
+test "strings: quoting and escapes, and $ is read back unquoted" {
     try expectRoundTrip(
         \\("", a.b_c, a/b, "a+b", "x y", "a$b", "\a\b\t\n\v\f\r\"\\", "\101\777\q", "\303\251")
     , false,
         \\("", a.b_c, "a/b", "a+b", "x y", a$b, "\a\b\t\n\v\f\015\"\\", "A\377q", "\303\251")
     );
-    var d: Diagnostic = .{};
-    try testing.expectError(error.InvalidPropList, parse(testing.allocator, "(a$b)", &d));
-    try testing.expectEqualStrings("missing or unterminated PropList array", d.message);
+    // What the writer leaves unquoted reads back as the same string.
+    try expectRoundTrip("{$HOME = (a$b, x$);}", false, "{$HOME = (a$b, x$);}");
 }
 
 test "data" {
