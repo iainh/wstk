@@ -6,8 +6,8 @@
 //! A client imports this as a module rooted here, so that these files may
 //! import each other across src/. It provides the modules they import:
 //! "c" (the C headers they use: fontconfig, FreeType, xkbcommon, libpng,
-//! libjpeg and render/raster/codec.h) and "build_options" (with at least
-//! `leak_check`), and compiles render/raster/codec.c.
+//! libjpeg, libpulse and render/raster/codec.h) and "build_options" (with
+//! at least `leak_check`), and compiles render/raster/codec.c.
 
 pub const wings = @import("ui/wings.zig");
 pub const font = @import("render/font.zig");
@@ -21,6 +21,7 @@ pub const theme = @import("wm/theme.zig");
 pub const wsback = @import("wm/wsback.zig");
 pub const outputscale = @import("wm/outputscale.zig");
 pub const xdgmenu = @import("wm/xdgmenu.zig");
+pub const sound = @import("sound.zig");
 
 /// The configuration tools (waystep-setstyle and the rest), run in-process
 /// with a `tools.common.Ctx`.
