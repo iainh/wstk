@@ -70,6 +70,8 @@ pub const Theme = struct {
     icon_size: u32 = 64,
 
     frame_border_width: u32 = 1,
+    /// WindowShadows: framed windows cast a drop shadow.
+    window_shadows: bool = true,
     frame_border_color: Color,
     frame_focused_border_color: Color,
     frame_selected_border_color: Color,
@@ -209,6 +211,7 @@ pub const Theme = struct {
         // startup.c raises an IconSize below 16 to 16.
         t.icon_size = @intCast(@max(d.int("IconSize"), 16));
         t.frame_border_width = @intCast(@max(d.int("FrameBorderWidth"), 0));
+        t.window_shadows = d.boolean("WindowShadows");
         return t;
     }
 
