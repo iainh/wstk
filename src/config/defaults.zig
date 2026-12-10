@@ -597,6 +597,12 @@ pub const options = [_]Option{
     .{ .key = "TouchpadScrollMethod", .default = "TwoFinger", .kind = .enumeration, .names = &scroll_methods },
     .{ .key = "TouchpadClickMethod", .default = "Default", .kind = .enumeration, .names = &click_methods },
     .{ .key = "TouchpadDisableWhileTyping", .default = "YES", .kind = .boolean },
+    .{ .key = "NumLock", .default = "Unchanged", .kind = .enumeration, .names = &num_lock_modes },
+    .{ .key = "MouseScrollSpeed", .default = "100", .kind = .int },
+    .{ .key = "TouchpadScrollSpeed", .default = "100", .kind = .int },
+    .{ .key = "TouchpadAcceleration", .default = "Adaptive", .kind = .enumeration, .names = &accel_profiles },
+    .{ .key = "TouchpadMiddleEmulation", .default = "NO", .kind = .boolean },
+    .{ .key = "TouchpadTapButtons", .default = "LRM", .kind = .enumeration, .names = &tap_button_maps },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -639,6 +645,17 @@ const scroll_methods = [_]EnumName{
     .{ .name = "TwoFinger", .value = 0 },
     .{ .name = "Edge", .value = 1 },
     .{ .name = "None", .value = 2 },
+};
+const num_lock_modes = [_]EnumName{
+    .{ .name = "Unchanged", .value = 0 },
+    .{ .name = "On", .value = 1 },
+    .{ .name = "Off", .value = 2 },
+};
+// One, two and three finger taps: left, right, middle or left, middle,
+// right.
+const tap_button_maps = [_]EnumName{
+    .{ .name = "LRM", .value = 0 },
+    .{ .name = "LMR", .value = 1 },
 };
 const click_methods = [_]EnumName{
     .{ .name = "Default", .value = 0 },
@@ -1748,16 +1765,17 @@ test "the option table matches the stock WindowMaker domain" {
     // Options newer than the stock file, which Window Maker fills in
     // from their built-in defaults, and WayStep's own.
     const not_in_stock = [_][]const u8{
-        "SwitchPanelIconSize",  "EnforceIconMargin",          "HotCorners",            "HotCornerDelay",
-        "HotCornerEdge",        "HotCornerActions",           "CenterKey",             "MoveTo12to6Head",
-        "MoveTo6to12Head",      "CaptureCursor",              "DbClickFullScreen",     "CloseRootMenuByLeftOrRightMouseClick",
-        "BellMode",             "OutputScales",               "OutputLayout",          "CursorTheme",
-        "CursorSize",           "WindowShadows",              "KeyboardLayouts",       "KeyboardModel",
-        "KeyboardOptions",      "KeyRepeat",                  "KeyRepeatDelay",        "KeyRepeatRate",
-        "LeftHanded",           "MouseSpeed",                 "MouseAcceleration",     "MouseNaturalScroll",
-        "MouseMiddleEmulation", "Touchpad",                   "TouchpadSpeed",         "TouchpadTapToClick",
-        "TouchpadTapAndDrag",   "TouchpadDragLock",           "TouchpadNaturalScroll", "TouchpadScrollMethod",
-        "TouchpadClickMethod",  "TouchpadDisableWhileTyping",
+        "SwitchPanelIconSize",  "EnforceIconMargin",          "HotCorners",              "HotCornerDelay",
+        "HotCornerEdge",        "HotCornerActions",           "CenterKey",               "MoveTo12to6Head",
+        "MoveTo6to12Head",      "CaptureCursor",              "DbClickFullScreen",       "CloseRootMenuByLeftOrRightMouseClick",
+        "BellMode",             "OutputScales",               "OutputLayout",            "CursorTheme",
+        "CursorSize",           "WindowShadows",              "KeyboardLayouts",         "KeyboardModel",
+        "KeyboardOptions",      "KeyRepeat",                  "KeyRepeatDelay",          "KeyRepeatRate",
+        "LeftHanded",           "MouseSpeed",                 "MouseAcceleration",       "MouseNaturalScroll",
+        "MouseMiddleEmulation", "Touchpad",                   "TouchpadSpeed",           "TouchpadTapToClick",
+        "TouchpadTapAndDrag",   "TouchpadDragLock",           "TouchpadNaturalScroll",   "TouchpadScrollMethod",
+        "TouchpadClickMethod",  "TouchpadDisableWhileTyping", "NumLock",                 "MouseScrollSpeed",
+        "TouchpadScrollSpeed",  "TouchpadAcceleration",       "TouchpadMiddleEmulation", "TouchpadTapButtons",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
