@@ -7,9 +7,10 @@
 //!   waystep-default [-n] files [DIRECTORY]
 //!   waystep-default [-n] mail [ADDRESS]
 //!
-//! The terminal is xdg-terminal-exec when it is installed (it reads the
-//! proposed default terminal specification's xdg-terminals.list), else
-//! $TERMINAL, else the first of a few common terminals on PATH, else
+//! The terminal is xdg-terminal-exec when it is installed, else the first
+//! installed terminal in the default terminal specification's
+//! xdg-terminals.list files (read here as xdg-terminal-exec reads them),
+//! else $TERMINAL, else the first of a few common terminals on PATH, else
 //! xterm. The others are the default application in mimeapps.list for
 //! x-scheme-handler/https (then http and text/html), inode/directory and
 //! x-scheme-handler/mailto, looked up as xdg-mime does, else xdg-open.
@@ -45,7 +46,7 @@ pub fn resolve(arena: Allocator, io: Io, env: *const Env, home: []const u8, kind
     if (kind == .terminal) {
         var cmd = args;
         if (cmd.len > 0 and (std.mem.eql(u8, cmd[0], "-e") or std.mem.eql(u8, cmd[0], "--"))) cmd = cmd[1..];
-        return try terminal(arena, env, path, cmd);
+        return try terminal(arena, io, env, home, path, cmd);
     }
     var target: ?[]const u8 = if (args.len > 0) args[0] else null;
     if (kind == .mail) if (target) |t| if (!std.mem.startsWith(u8, t, "mailto:")) {
@@ -69,10 +70,12 @@ pub fn resolve(arena: Allocator, io: Io, env: *const Env, home: []const u8, kind
     return try arena.dupe([]const u8, &.{ "xdg-open", fallback });
 }
 
-fn terminal(arena: Allocator, env: *const Env, path: []const u8, cmd: []const []const u8) ![]const []const u8 {
+fn terminal(arena: Allocator, io: Io, env: *const Env, home: []const u8, path: []const u8, cmd: []const []const u8) ![]const []const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     if (xdgmenu.findInPath(path, "xdg-terminal-exec")) {
         try argv.append(arena, "xdg-terminal-exec");
+    } else if (try listedTerminal(arena, io, env, home, path, cmd)) |sh| {
+        return sh;
     } else if (fromTerminalVar(env, path)) |words| {
         var it = std.mem.tokenizeAny(u8, words, " \t");
         while (it.next()) |w| try argv.append(arena, w);
@@ -88,6 +91,89 @@ fn terminal(arena: Allocator, env: *const Env, path: []const u8, cmd: []const []
     }
     try argv.appendSlice(arena, cmd);
     return argv.items;
+}
+
+/// The first installed terminal the xdg-terminals.list files name, as
+/// `sh -c` of its Exec line followed by its X-TerminalArgExec (default
+/// -e) and `cmd`.
+fn listedTerminal(arena: Allocator, io: Io, env: *const Env, home: []const u8, path: []const u8, cmd: []const []const u8) !?[]const []const u8 {
+    const app_dirs = try xdgmenu.applicationDirs(arena, env, home);
+    for (try terminalsFiles(arena, env, home)) |file| {
+        const data = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(1 << 20)) catch continue;
+        var lines = std.mem.splitScalar(u8, data, '\n');
+        while (lines.next()) |raw| {
+            var id = std.mem.trim(u8, raw, " \t\r");
+            // Comments and exclusions ("-ID"); "+ID" is an ID.
+            if (id.len == 0 or id[0] == '#' or id[0] == '-') continue;
+            if (id[0] == '+') id = id[1..];
+            // An action ("ID:action") runs the entry's main command.
+            if (std.mem.indexOfScalar(u8, id, ':')) |colon| id = id[0..colon];
+            for (app_dirs) |dir| {
+                const found = try findDesktopFile(arena, io, dir, id) orelse continue;
+                const e = try xdgmenu.parse(arena, found.data, .{}) orelse break;
+                if (!std.mem.eql(u8, e.type, "Application") or e.hidden) break;
+                if (e.try_exec) |prog| if (!xdgmenu.findInPath(path, prog)) break;
+                var sh: std.ArrayList(u8) = .empty;
+                try sh.appendSlice(arena, try xdgmenu.shellCommand(arena, e, found.path, null) orelse break);
+                if (cmd.len > 0) {
+                    const opt = e.terminal_arg_exec orelse "-e";
+                    if (opt.len > 0) {
+                        try sh.append(arena, ' ');
+                        try xdgmenu.appendShellWord(arena, &sh, opt);
+                    }
+                    for (cmd) |w| {
+                        try sh.append(arena, ' ');
+                        try xdgmenu.appendShellWord(arena, &sh, w);
+                    }
+                }
+                return try arena.dupe([]const u8, &.{ "/bin/sh", "-c", sh.items });
+            }
+        }
+    }
+    return null;
+}
+
+/// The xdg-terminals.list files, most important first, as
+/// xdg-terminal-exec reads them: in $XDG_CONFIG_HOME, each of
+/// $XDG_CONFIG_DIRS, then xdg-terminal-exec under $XDG_DATA_HOME and each
+/// of $XDG_DATA_DIRS, a DESKTOP-xdg-terminals.list for each of
+/// $XDG_CURRENT_DESKTOP (lowercase) before xdg-terminals.list.
+pub fn terminalsFiles(arena: Allocator, env: *const Env, home: []const u8) ![]const []const u8 {
+    var dirs: std.ArrayList([]const u8) = .empty;
+    try configDirs(arena, env, home, &dirs);
+    for (try xdgmenu.applicationDirs(arena, env, home)) |apps| {
+        try dirs.append(arena, try std.fs.path.join(arena, &.{ std.fs.path.dirname(apps).?, "xdg-terminal-exec" }));
+    }
+    return desktopFiles(arena, env, dirs.items, "xdg-terminals.list");
+}
+
+/// $XDG_CONFIG_HOME (default ~/.config), then each of $XDG_CONFIG_DIRS
+/// (default /etc/xdg).
+fn configDirs(arena: Allocator, env: *const Env, home: []const u8, dirs: *std.ArrayList([]const u8)) !void {
+    const config_home = env.get("XDG_CONFIG_HOME") orelse "";
+    try dirs.append(arena, if (config_home.len > 0 and config_home[0] == '/')
+        config_home
+    else
+        try std.fs.path.join(arena, &.{ home, ".config" }));
+    var config_dirs = env.get("XDG_CONFIG_DIRS") orelse "";
+    if (config_dirs.len == 0) config_dirs = "/etc/xdg";
+    var it = std.mem.tokenizeScalar(u8, config_dirs, ':');
+    while (it.next()) |d| if (d[0] == '/') try dirs.append(arena, d);
+}
+
+/// `name` in each of `dirs`, after DESKTOP-`name` for each of
+/// $XDG_CURRENT_DESKTOP (lowercase).
+fn desktopFiles(arena: Allocator, env: *const Env, dirs: []const []const u8, name: []const u8) ![]const []const u8 {
+    var files: std.ArrayList([]const u8) = .empty;
+    for (dirs) |d| {
+        var desktops = std.mem.tokenizeScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse "", ':');
+        while (desktops.next()) |desktop| {
+            const lower = try std.ascii.allocLowerString(arena, desktop);
+            try files.append(arena, try std.fmt.allocPrint(arena, "{s}/{s}-{s}", .{ d, lower, name }));
+        }
+        try files.append(arena, try std.fs.path.join(arena, &.{ d, name }));
+    }
+    return files.items;
 }
 
 /// $TERMINAL when its program is on PATH.
@@ -125,33 +211,15 @@ fn handler(arena: Allocator, io: Io, env: *const Env, home: []const u8, path: []
 /// each of $XDG_CONFIG_DIRS, then each applications directory, a
 /// DESKTOP-mimeapps.list for each of $XDG_CURRENT_DESKTOP (lowercase)
 /// before mimeapps.list.
-fn mimeappsFiles(arena: Allocator, env: *const Env, home: []const u8, app_dirs: []const []const u8) ![]const []const u8 {
+pub fn mimeappsFiles(arena: Allocator, env: *const Env, home: []const u8, app_dirs: []const []const u8) ![]const []const u8 {
     var dirs: std.ArrayList([]const u8) = .empty;
-    const config_home = env.get("XDG_CONFIG_HOME") orelse "";
-    try dirs.append(arena, if (config_home.len > 0 and config_home[0] == '/')
-        config_home
-    else
-        try std.fs.path.join(arena, &.{ home, ".config" }));
-    var config_dirs = env.get("XDG_CONFIG_DIRS") orelse "";
-    if (config_dirs.len == 0) config_dirs = "/etc/xdg";
-    var it = std.mem.tokenizeScalar(u8, config_dirs, ':');
-    while (it.next()) |d| if (d[0] == '/') try dirs.append(arena, d);
+    try configDirs(arena, env, home, &dirs);
     try dirs.appendSlice(arena, app_dirs);
-
-    var files: std.ArrayList([]const u8) = .empty;
-    for (dirs.items) |d| {
-        var desktops = std.mem.tokenizeScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse "", ':');
-        while (desktops.next()) |name| {
-            const lower = try std.ascii.allocLowerString(arena, name);
-            try files.append(arena, try std.fmt.allocPrint(arena, "{s}/{s}-mimeapps.list", .{ d, lower }));
-        }
-        try files.append(arena, try std.fs.path.join(arena, &.{ d, "mimeapps.list" }));
-    }
-    return files.items;
+    return desktopFiles(arena, env, dirs.items, "mimeapps.list");
 }
 
 /// The value of `mime` in a mimeapps.list's [Default Applications].
-fn defaultsFor(data: []const u8, mime: []const u8) ?[]const u8 {
+pub fn defaultsFor(data: []const u8, mime: []const u8) ?[]const u8 {
     var in_group = false;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |raw| {
@@ -168,11 +236,11 @@ fn defaultsFor(data: []const u8, mime: []const u8) ?[]const u8 {
     return null;
 }
 
-const DesktopFile = struct { path: []const u8, data: []const u8 };
+pub const DesktopFile = struct { path: []const u8, data: []const u8 };
 
 /// The desktop file with ID `id` under `dir`: dir/ID, or, with each '-'
 /// standing for a subdirectory, dir/a/b.desktop for a-b.desktop.
-fn findDesktopFile(arena: Allocator, io: Io, dir: []const u8, id: []const u8) !?DesktopFile {
+pub fn findDesktopFile(arena: Allocator, io: Io, dir: []const u8, id: []const u8) !?DesktopFile {
     const p = try std.fs.path.join(arena, &.{ dir, id });
     if (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(1 << 20))) |data| {
         return .{ .path = p, .data = data };
@@ -288,7 +356,7 @@ const Fixture = struct {
     }
 };
 
-test "terminal: xdg-terminal-exec, then $TERMINAL, then common terminals, then xterm" {
+test "terminal: xdg-terminal-exec, then xdg-terminals.list, then $TERMINAL, then common terminals, then xterm" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -309,6 +377,19 @@ test "terminal: xdg-terminal-exec, then $TERMINAL, then common terminals, then x
     try f.program("myterm");
     try f.expect("myterm --login -e top", .terminal, &.{"top"});
     try f.expect("myterm --login", .terminal, &.{});
+    // A terminal the xdg-terminals.list files name wins over $TERMINAL:
+    // the first installed one, with its X-TerminalArgExec, the user's
+    // list before the system's.
+    try f.t.putDir("sys/applications");
+    try f.t.putDir("sys/xdg-terminal-exec");
+    try f.t.put("sys/applications/my-term.desktop", "[Desktop Entry]\nType=Application\nName=My Term\nExec=myterm2 --x\nX-TerminalArgExec=--\n");
+    try f.t.put("sys/applications/plain.desktop", "[Desktop Entry]\nType=Application\nName=Plain\nExec=plain\n");
+    try f.t.put("sys/xdg-terminal-exec/xdg-terminals.list", "plain.desktop\n");
+    try f.expect("/bin/sh -c 'exec plain -e top'", .terminal, &.{"top"});
+    try f.t.putDir(".config");
+    try f.t.put(".config/xdg-terminals.list", "# mine\n-plain.desktop\nmissing.desktop\n+my-term.desktop:new-window\n");
+    try f.expect("/bin/sh -c 'exec myterm2 --x -- top -d 2'", .terminal, &.{ "-e", "top", "-d", "2" });
+    try f.expect("/bin/sh -c 'exec myterm2 --x'", .terminal, &.{});
     // xdg-terminal-exec wins over everything and takes the command as is.
     try f.program("xdg-terminal-exec");
     try f.expect("xdg-terminal-exec top -d 2", .terminal, &.{ "-e", "top", "-d", "2" });

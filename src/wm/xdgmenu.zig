@@ -144,6 +144,11 @@ pub const DesktopEntry = struct {
     path: ?[]const u8 = null,
     icon: ?[]const u8 = null,
     categories: []const u8 = "",
+    /// MimeType: the ';'-separated types the application opens.
+    mime_type: []const u8 = "",
+    /// X-TerminalArgExec, a terminal's option that comes before the
+    /// command it runs (the default terminal specification's).
+    terminal_arg_exec: ?[]const u8 = null,
     only_show_in: ?[]const u8 = null,
     not_show_in: []const u8 = "",
     terminal: bool = false,
@@ -197,6 +202,10 @@ pub fn parse(arena: Allocator, data: []const u8, locale: Locale) !?DesktopEntry 
             e.icon = try unescape(arena, value);
         } else if (eql(u8, key, "Categories")) {
             e.categories = try arena.dupe(u8, value);
+        } else if (eql(u8, key, "MimeType")) {
+            e.mime_type = try arena.dupe(u8, value);
+        } else if (eql(u8, key, "X-TerminalArgExec")) {
+            e.terminal_arg_exec = try unescape(arena, value);
         } else if (eql(u8, key, "OnlyShowIn")) {
             e.only_show_in = try arena.dupe(u8, value);
         } else if (eql(u8, key, "NotShowIn")) {

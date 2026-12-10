@@ -20,6 +20,7 @@ pub const texture = @import("wm/texture.zig");
 pub const theme = @import("wm/theme.zig");
 pub const wsback = @import("wm/wsback.zig");
 pub const outputscale = @import("wm/outputscale.zig");
+pub const xdgmenu = @import("wm/xdgmenu.zig");
 
 /// The configuration tools (waystep-setstyle and the rest), run in-process
 /// with a `tools.common.Ctx`.
@@ -29,4 +30,5 @@ pub const tools = struct {
     pub const getstyle = @import("tools/getstyle.zig");
     pub const setbg = @import("tools/setbg.zig");
     pub const wdefaults = @import("tools/wdefaults.zig");
+    pub const default = @import("tools/default.zig");
 };
