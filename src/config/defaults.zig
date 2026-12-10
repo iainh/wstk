@@ -603,6 +603,18 @@ pub const options = [_]Option{
     .{ .key = "TouchpadAcceleration", .default = "Adaptive", .kind = .enumeration, .names = &accel_profiles },
     .{ .key = "TouchpadMiddleEmulation", .default = "NO", .kind = .boolean },
     .{ .key = "TouchpadTapButtons", .default = "LRM", .kind = .enumeration, .names = &tap_button_maps },
+    // WayStep's own: the notification server and its popups (notify.zig).
+    .{ .key = "Notifications", .default = "YES", .kind = .boolean },
+    .{ .key = "NotificationPosition", .default = "TopRight", .kind = .enumeration, .names = &notification_positions },
+    .{ .key = "NotificationTimeout", .default = "5", .kind = .int },
+    .{ .key = "NotificationDoNotDisturb", .default = "NO", .kind = .boolean },
+    // WayStep's own: blanking and locking the screen (idle.zig). Delays
+    // are in seconds; a blank delay of 0 never blanks.
+    .{ .key = "ScreenBlankDelay", .default = "300", .kind = .int },
+    .{ .key = "ScreenLock", .default = "YES", .kind = .boolean },
+    .{ .key = "ScreenLockDelay", .default = "0", .kind = .int },
+    .{ .key = "LockOnSuspend", .default = "YES", .kind = .boolean },
+    .{ .key = "LockCommand", .default = "\"swaylock -f\"", .kind = .proplist },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -645,6 +657,13 @@ const scroll_methods = [_]EnumName{
     .{ .name = "TwoFinger", .value = 0 },
     .{ .name = "Edge", .value = 1 },
     .{ .name = "None", .value = 2 },
+};
+const notification_positions = [_]EnumName{
+    .{ .name = "TopRight", .value = 0 },
+    .{ .name = "TopLeft", .value = 1 },
+    .{ .name = "BottomRight", .value = 2 },
+    .{ .name = "BottomLeft", .value = 3 },
+    .{ .name = "Top", .value = 4 },
 };
 const num_lock_modes = [_]EnumName{
     .{ .name = "Unchanged", .value = 0 },
@@ -1776,6 +1795,9 @@ test "the option table matches the stock WindowMaker domain" {
         "TouchpadTapAndDrag",   "TouchpadDragLock",           "TouchpadNaturalScroll",   "TouchpadScrollMethod",
         "TouchpadClickMethod",  "TouchpadDisableWhileTyping", "NumLock",                 "MouseScrollSpeed",
         "TouchpadScrollSpeed",  "TouchpadAcceleration",       "TouchpadMiddleEmulation", "TouchpadTapButtons",
+        "Notifications",        "NotificationPosition",       "NotificationTimeout",     "NotificationDoNotDisturb",
+        "ScreenBlankDelay",     "ScreenLock",                 "ScreenLockDelay",         "LockOnSuspend",
+        "LockCommand",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
