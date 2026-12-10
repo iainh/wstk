@@ -574,8 +574,6 @@ pub const options = [_]Option{
     .{ .key = "CursorSize", .default = "0", .kind = .int },
     // WayStep's own: framed windows cast a drop shadow.
     .{ .key = "WindowShadows", .default = "YES", .kind = .boolean },
-    // WayStep's own: the bar beside a display's camera notch (notchbar.zig).
-    .{ .key = "NotchBar", .default = "YES", .kind = .boolean },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -1711,7 +1709,7 @@ test "the option table matches the stock WindowMaker domain" {
         "HotCornerEdge",       "HotCornerActions",  "CenterKey",         "MoveTo12to6Head",
         "MoveTo6to12Head",     "CaptureCursor",     "DbClickFullScreen", "CloseRootMenuByLeftOrRightMouseClick",
         "BellMode",            "OutputScales",      "OutputLayout",      "CursorTheme",
-        "CursorSize",          "WindowShadows",     "NotchBar",
+        "CursorSize",          "WindowShadows",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
