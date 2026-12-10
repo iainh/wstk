@@ -574,6 +574,29 @@ pub const options = [_]Option{
     .{ .key = "CursorSize", .default = "0", .kind = .int },
     // WayStep's own: framed windows cast a drop shadow.
     .{ .key = "WindowShadows", .default = "YES", .kind = .boolean },
+    // WayStep's own: keyboards, mice and touchpads (input.zig). An empty
+    // layout list, model or option list leaves it to XKB_DEFAULT_* and
+    // xkbcommon's defaults.
+    .{ .key = "KeyboardLayouts", .default = "()", .kind = .proplist },
+    .{ .key = "KeyboardModel", .default = "\"\"", .kind = .proplist },
+    .{ .key = "KeyboardOptions", .default = "()", .kind = .proplist },
+    .{ .key = "KeyRepeat", .default = "YES", .kind = .boolean },
+    .{ .key = "KeyRepeatDelay", .default = "600", .kind = .int },
+    .{ .key = "KeyRepeatRate", .default = "25", .kind = .int },
+    .{ .key = "LeftHanded", .default = "NO", .kind = .boolean },
+    .{ .key = "MouseSpeed", .default = "0", .kind = .int },
+    .{ .key = "MouseAcceleration", .default = "Adaptive", .kind = .enumeration, .names = &accel_profiles },
+    .{ .key = "MouseNaturalScroll", .default = "NO", .kind = .boolean },
+    .{ .key = "MouseMiddleEmulation", .default = "NO", .kind = .boolean },
+    .{ .key = "Touchpad", .default = "Enabled", .kind = .enumeration, .names = &touchpad_modes },
+    .{ .key = "TouchpadSpeed", .default = "0", .kind = .int },
+    .{ .key = "TouchpadTapToClick", .default = "YES", .kind = .boolean },
+    .{ .key = "TouchpadTapAndDrag", .default = "YES", .kind = .boolean },
+    .{ .key = "TouchpadDragLock", .default = "NO", .kind = .boolean },
+    .{ .key = "TouchpadNaturalScroll", .default = "YES", .kind = .boolean },
+    .{ .key = "TouchpadScrollMethod", .default = "TwoFinger", .kind = .enumeration, .names = &scroll_methods },
+    .{ .key = "TouchpadClickMethod", .default = "Default", .kind = .enumeration, .names = &click_methods },
+    .{ .key = "TouchpadDisableWhileTyping", .default = "YES", .kind = .boolean },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -601,6 +624,26 @@ const bell_modes = [_]EnumName{
     .{ .name = "Visual", .value = 0 },
     .{ .name = "Sound", .value = 1 },
     .{ .name = "None", .value = 2 },
+};
+// input.zig's enumerations.
+const accel_profiles = [_]EnumName{
+    .{ .name = "Adaptive", .value = 0 },
+    .{ .name = "Flat", .value = 1 },
+};
+const touchpad_modes = [_]EnumName{
+    .{ .name = "Enabled", .value = 0 },
+    .{ .name = "Disabled", .value = 1 },
+    .{ .name = "DisabledWithMouse", .value = 2 },
+};
+const scroll_methods = [_]EnumName{
+    .{ .name = "TwoFinger", .value = 0 },
+    .{ .name = "Edge", .value = 1 },
+    .{ .name = "None", .value = 2 },
+};
+const click_methods = [_]EnumName{
+    .{ .name = "Default", .value = 0 },
+    .{ .name = "Fingers", .value = 1 },
+    .{ .name = "Areas", .value = 2 },
 };
 const placements = [_]EnumName{
     .{ .name = "Auto", .value = 4 },
@@ -1705,11 +1748,16 @@ test "the option table matches the stock WindowMaker domain" {
     // Options newer than the stock file, which Window Maker fills in
     // from their built-in defaults, and WayStep's own.
     const not_in_stock = [_][]const u8{
-        "SwitchPanelIconSize", "EnforceIconMargin", "HotCorners",        "HotCornerDelay",
-        "HotCornerEdge",       "HotCornerActions",  "CenterKey",         "MoveTo12to6Head",
-        "MoveTo6to12Head",     "CaptureCursor",     "DbClickFullScreen", "CloseRootMenuByLeftOrRightMouseClick",
-        "BellMode",            "OutputScales",      "OutputLayout",      "CursorTheme",
-        "CursorSize",          "WindowShadows",
+        "SwitchPanelIconSize",  "EnforceIconMargin",          "HotCorners",            "HotCornerDelay",
+        "HotCornerEdge",        "HotCornerActions",           "CenterKey",             "MoveTo12to6Head",
+        "MoveTo6to12Head",      "CaptureCursor",              "DbClickFullScreen",     "CloseRootMenuByLeftOrRightMouseClick",
+        "BellMode",             "OutputScales",               "OutputLayout",          "CursorTheme",
+        "CursorSize",           "WindowShadows",              "KeyboardLayouts",       "KeyboardModel",
+        "KeyboardOptions",      "KeyRepeat",                  "KeyRepeatDelay",        "KeyRepeatRate",
+        "LeftHanded",           "MouseSpeed",                 "MouseAcceleration",     "MouseNaturalScroll",
+        "MouseMiddleEmulation", "Touchpad",                   "TouchpadSpeed",         "TouchpadTapToClick",
+        "TouchpadTapAndDrag",   "TouchpadDragLock",           "TouchpadNaturalScroll", "TouchpadScrollMethod",
+        "TouchpadClickMethod",  "TouchpadDisableWhileTyping",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
