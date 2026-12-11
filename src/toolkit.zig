@@ -17,6 +17,7 @@ pub const raster = @import("render/raster.zig");
 pub const proplist = @import("config/proplist.zig");
 pub const defaults = @import("config/defaults.zig");
 pub const xdg_paths = @import("config/xdg_paths.zig");
+pub const gtk_settings = @import("config/gtk_settings.zig");
 pub const gnustep_paths = @import("config/gnustep_paths.zig");
 pub const texture = @import("wm/texture.zig");
 pub const theme = @import("wm/theme.zig");

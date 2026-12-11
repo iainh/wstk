@@ -109,14 +109,120 @@ pub fn Ui(comptime Frame: type) type {
             return std.hash.Wyhash.hash(index, name);
         }
 
+        /// A Ui with its own fonts: the system font, a title six pixels
+        /// larger and small print two pixels smaller (18 and 10 at
+        /// WINGs' default 12), so all of them follow the system font's
+        /// size.
         pub fn init(lib: *font.Library, config: wings.FontConfig) !Self {
             var scr = try wings.Screen.init(lib, config);
             errdefer scr.deinit();
+            const size = config.default_font_size;
+            const title_font = try scr.boldSystemFontOfSize(size + 6);
+            errdefer title_font.release();
             return .{
                 .scr = scr,
-                .title_font = try scr.boldSystemFontOfSize(18),
-                .small_font = try scr.systemFontOfSize(10),
+                .title_font = title_font,
+                .small_font = try scr.systemFontOfSize(@max(9, size - 2)),
             };
+        }
+
+        /// Changes the fonts to `config`'s, as `init` makes them, keeping
+        /// the rest. The old fonts are released: text fields made with
+        /// them need `scr.normal_font` again (see `TextField.setFont`).
+        pub fn setFonts(ui: *Self, lib: *font.Library, config: wings.FontConfig) !void {
+            const new = try init(lib, config);
+            ui.scr.deinit();
+            ui.title_font.release();
+            ui.small_font.release();
+            ui.scr = new.scr;
+            ui.title_font = new.title_font;
+            ui.small_font = new.small_font;
+        }
+
+        // ---- sizes from the fonts ----
+        //
+        // As GTK and Qt size widgets by their text: each is the size the
+        // pages were laid out with for a 15-pixel font (10 points), and
+        // larger for a larger one.
+
+        /// A line of text in the system font.
+        pub fn lineH(ui: *const Self) i32 {
+            return @max(16, fontH(ui.scr.normal_font) + 1);
+        }
+
+        /// A line of small print.
+        pub fn smallH(ui: *const Self) i32 {
+            return @max(14, fontH(ui.small_font) + 1);
+        }
+
+        /// A list row, check box or radio button.
+        pub fn rowH(ui: *const Self) i32 {
+            return @max(20, fontH(ui.scr.normal_font) + 5);
+        }
+
+        /// A text field or pop-up button.
+        pub fn fieldH(ui: *const Self) i32 {
+            return @max(22, fontH(ui.scr.normal_font) + 7);
+        }
+
+        /// A command button.
+        pub fn buttonH(ui: *const Self) i32 {
+            return @max(24, fontH(ui.scr.normal_font) + 9);
+        }
+
+        /// From a `frameBox`'s top to its first row, below its title.
+        pub fn frameTop(ui: *const Self) i32 {
+            return @max(22, fontH(ui.scr.bold_font) + 7);
+        }
+
+        /// `s`'s width in `f`, else the system font.
+        pub fn textW(ui: *const Self, f: ?*font.WMFont, s: []const u8) i32 {
+            return wings.textWidth(f orelse ui.scr.normal_font, s);
+        }
+
+        /// The width of a `label` showing `s` in `f`, else the system
+        /// font: its text and the 4 pixels a label leaves on each side.
+        pub fn labelW(ui: *const Self, f: ?*font.WMFont, s: []const u8) i32 {
+            return ui.textW(f, s) + 8;
+        }
+
+        /// The widest `label` of `labels` in the system font: a column of
+        /// labels before their controls.
+        pub fn labelsW(ui: *const Self, labels: []const []const u8) i32 {
+            var w: i32 = 0;
+            for (labels) |s| w = @max(w, ui.labelW(null, s));
+            return w;
+        }
+
+        /// A check box or radio button's width with its label: the
+        /// 16-pixel slot the mark is drawn in, 5 after it, and the 4 a
+        /// label leaves on each side of its text.
+        pub fn checkW(ui: *const Self, label_text: []const u8) i32 {
+            return 16 + 5 + 8 + ui.textW(null, label_text);
+        }
+
+        /// A command button's width for its label, at least `min`.
+        pub fn buttonW(ui: *const Self, label_text: []const u8, min: i32) i32 {
+            return @max(min, ui.textW(null, label_text) + 24);
+        }
+
+        /// A pop-up button's width for its widest item, at least `min`:
+        /// the text starts 6 pixels in and is clipped 2 pixels before the
+        /// arrow.
+        pub fn popUpW(ui: *const Self, items: []const []const u8, min: i32) i32 {
+            var w = min;
+            for (items) |s| w = @max(w, 6 + ui.textW(null, s) + 4 + wings.PopUpButton.arrow_w + 2);
+            return w;
+        }
+
+        /// The height a wrapping `label` `w` wide needs for `s` in `f`,
+        /// else the system font.
+        pub fn wrapH(ui: *const Self, f: ?*font.WMFont, w: i32, s: []const u8) i32 {
+            return wings.textHeight(f orelse ui.scr.normal_font, s, w - 8, true);
+        }
+
+        fn fontH(f: *font.WMFont) i32 {
+            return @intCast(f.height);
         }
 
         /// A Ui on `scr`, whose fonts it shares.
