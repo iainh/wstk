@@ -325,7 +325,7 @@ pub const static_options = [_]Option{
 /// Read at startup and on every change of the domain (wReadDefaults).
 pub const options = [_]Option{
     .{ .key = "IconPosition", .default = "blh", .kind = .enumeration, .names = &icon_positions },
-    .{ .key = "IconificationStyle", .default = "Zoom", .kind = .enumeration, .names = &iconification_styles },
+    .{ .key = "IconificationStyle", .default = "Genie", .kind = .enumeration, .names = &iconification_styles },
     .{ .key = "EnforceIconMargin", .default = "NO", .kind = .boolean },
     .{ .key = "DisableWSMouseActions", .default = "NO", .kind = .boolean },
     .{ .key = "MouseLeftButtonAction", .default = "SelectWindows", .kind = .enumeration, .names = &mouse_button_actions },
@@ -724,6 +724,7 @@ const iconification_styles = [_]EnumName{
     .{ .name = "Flip", .value = 2 },
     .{ .name = "None", .value = 3 },
     .{ .name = "random", .value = 4 },
+    .{ .name = "Genie", .value = 5 },
 };
 const justifications = [_]EnumName{
     .{ .name = "Left", .value = 1 },
@@ -789,7 +790,7 @@ pub const MouseAction = enum(u8) {
     move_to_next_window = 9,
     _,
 };
-pub const IconificationStyle = enum(u8) { zoom = 0, twist = 1, flip = 2, none = 3, random = 4, _ };
+pub const IconificationStyle = enum(u8) { zoom = 0, twist = 1, flip = 2, none = 3, random = 4, genie = 5, _ };
 pub const Justification = enum(u8) { center = 0, left = 1, right = 2, _ };
 /// IY_VERT, IY_TOP and IY_RIGHT; clear bits are horizontal, bottom, left.
 pub const IconPosition = packed struct(u8) { vertical: bool, top: bool, right: bool, _: u5 = 0 };
