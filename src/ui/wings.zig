@@ -887,6 +887,9 @@ pub const TextField = struct {
     focused: bool = false,
     cursor_on: bool = true,
     hidden: bool = false,
+    /// WMSetTextFieldSecure: each character is drawn as an asterisk, and
+    /// the text cannot be copied or cut.
+    secure: bool = false,
 
     pub fn init(f: *font.WMFont, rect: Rect) TextField {
         var t: TextField = .{ .rect = rect, .font = f };
@@ -961,7 +964,22 @@ pub const TextField = struct {
     }
 
     fn widthFrom(t: *const TextField, start: usize, end: usize) i32 {
-        return textWidth(t.font, t.text.items[start..end]);
+        var buf: [256]u8 = undefined;
+        return textWidth(t.font, t.shown(start, end, &buf));
+    }
+
+    /// The text from `start` to `end` as drawn: in a secure field, an
+    /// asterisk for each character (at most `buf.len`).
+    fn shown(t: *const TextField, start: usize, end: usize, buf: *[256]u8) []const u8 {
+        const s = t.text.items[start..end];
+        if (!t.secure) return s;
+        var n: usize = 0;
+        for (s) |ch| {
+            if (ch & 0xc0 != 0x80) n += 1;
+        }
+        n = @min(n, buf.len);
+        @memset(buf[0..n], '*');
+        return buf[0..n];
     }
 
     fn charForward(s: []const u8, pos: usize, limit: usize) usize {
@@ -1146,7 +1164,7 @@ pub const TextField = struct {
                 }
             },
             c.XKB_KEY_Delete, c.XKB_KEY_KP_Delete => {
-                if (mods.shift and !mods.ctrl) return .cut;
+                if (mods.shift and !mods.ctrl) return if (t.secure) .ignored else .cut;
                 if (modified) return .ignored;
                 const s = t.selection();
                 if (s.end > s.start) {
@@ -1156,7 +1174,7 @@ pub const TextField = struct {
                 }
             },
             c.XKB_KEY_Insert, c.XKB_KEY_KP_Insert => {
-                if (mods.ctrl and !mods.shift) return .copy;
+                if (mods.ctrl and !mods.shift) return if (t.secure) .ignored else .copy;
                 if (mods.shift and !mods.ctrl) return .paste;
                 return .ignored;
             },
@@ -1165,8 +1183,8 @@ pub const TextField = struct {
                     if (mods.shift) return .ignored;
                     switch (sym) {
                         c.XKB_KEY_a, c.XKB_KEY_A => t.select(0, items.len),
-                        c.XKB_KEY_c, c.XKB_KEY_C => return .copy,
-                        c.XKB_KEY_x, c.XKB_KEY_X => return .cut,
+                        c.XKB_KEY_c, c.XKB_KEY_C => return if (t.secure) .ignored else .copy,
+                        c.XKB_KEY_x, c.XKB_KEY_X => return if (t.secure) .ignored else .cut,
                         c.XKB_KEY_v, c.XKB_KEY_V => return .paste,
                         else => return .ignored,
                     }
@@ -1188,10 +1206,11 @@ pub const TextField = struct {
         const h = t.rect.h;
         const corners = Corners.save(s.cv, 0, 0, w, h);
         fill(s.cv, 0, 0, w, h, white);
-        const shown = t.text.items[t.view_position..];
+        var buf: [256]u8 = undefined;
+        const visible = t.shown(t.view_position, t.text.items.len, &buf);
         const tx = t.offset_width + 1;
         const ty = t.offset_width;
-        if (shown.len > 0) drawString(s.cv, t.font, black, tx, ty, shown);
+        if (visible.len > 0) drawString(s.cv, t.font, black, tx, ty, visible);
         // The selection, from the view's start at most: its text again,
         // on gray (WMDrawImageString with screen->gray).
         const sel = t.selection();
@@ -1199,7 +1218,7 @@ pub const TextField = struct {
         if (sel.end > start) {
             const rx = tx + t.widthFrom(t.view_position, start);
             fill(s.cv, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), selection_back);
-            drawString(s.cv, t.font, black, rx, ty, t.text.items[start..sel.end]);
+            drawString(s.cv, t.font, black, rx, ty, t.shown(start, sel.end, &buf));
         }
         well(s.cv, 0, 0, w, h, t.focused);
         corners.round(s.cv, if (t.focused) focus else outline);
@@ -1461,6 +1480,12 @@ test "the control keys select all and ask for the clipboard" {
     try std.testing.expectEqualStrings("one two", t.selectedText());
     // Other control keys are not text.
     try std.testing.expectEqual(.ignored, t.key(c.XKB_KEY_q, ctrl, "\x11"));
+    try std.testing.expectEqualStrings("one two", t.text.items);
+    // A secure field's text cannot be copied or cut, only pasted over.
+    t.secure = true;
+    for ([_]struct { u32, TextField.Mods }{ .{ c.XKB_KEY_c, ctrl }, .{ c.XKB_KEY_x, ctrl }, .{ c.XKB_KEY_Insert, ctrl }, .{ c.XKB_KEY_Delete, shift } }) |k|
+        try std.testing.expectEqual(.ignored, t.key(k[0], k[1], ""));
+    try std.testing.expectEqual(.paste, t.key(c.XKB_KEY_v, ctrl, ""));
     try std.testing.expectEqualStrings("one two", t.text.items);
 }
 
