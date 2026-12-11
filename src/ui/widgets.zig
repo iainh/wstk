@@ -259,7 +259,7 @@ pub fn Ui(comptime Frame: type) type {
         /// A groove frame with an optional title, as WPrefs groups options.
         pub fn frameBox(ui: *Self, r: Rect, title: ?[]const u8) void {
             if (!ui.painting) return;
-            const f: wings.Frame = .{ .rect = r, .title = title, .font = ui.scr.normal_font };
+            const f: wings.Frame = .{ .rect = r, .title = title, .font = ui.scr.bold_font };
             f.paint(ui.cv());
         }
 
@@ -430,7 +430,7 @@ pub fn Ui(comptime Frame: type) type {
             var rows = std.math.divCeil(usize, count, cols) catch 0;
             const scrolls = rows > visible;
             if (scrolls) {
-                cols = @intCast(@max(1, @divTrunc(w - scroller_width - 1, cell_w)));
+                cols = @intCast(@max(1, @divTrunc(w - scroller_width + 1, cell_w)));
                 rows = std.math.divCeil(usize, count, cols) catch 0;
             }
             return .{ .cols = cols, .rows = rows, .visible = visible, .scrolls = scrolls };
@@ -455,15 +455,16 @@ pub fn Ui(comptime Frame: type) type {
             var res: ListResult = .{};
             const visible: usize = @intCast(@max(1, @divTrunc(r.h - 4, row_h)));
             const scrolls = count > visible;
-            const sw: i32 = if (scrolls) scroller_width + 1 else 0;
+            const sw: i32 = if (scrolls) scroller_width - 1 else 0;
             const inner: Rect = .{ .x = r.x + 2 + sw, .y = r.y + 2, .w = r.w - 4 - sw, .h = r.h - 4 };
             const max_top = count -| visible;
             if (ui.painting) {
-                ui.fill(r, wings.gray);
-                wings.drawRelief(ui.cv(), r.x, r.y, r.w, r.h, .sunken);
+                ui.fill(r, wings.white);
+                wings.well(ui.cv(), r.x, r.y, r.w, r.h, false);
             }
             if (scrolls) {
-                const sr: Rect = .{ .x = r.x + 2, .y = r.y + 2, .w = scroller_width, .h = r.h - 4 };
+                // On the list's outline, sharing it.
+                const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
                 ui.scroller(wid +% 1, sr, &st.top, max_top, visible, count);
             }
             if (ui.ev == .scroll and r.contains(ui.mx, ui.my)) {
@@ -504,7 +505,7 @@ pub fn Ui(comptime Frame: type) type {
                     const s = wings.Sub.begin(ui.cv(), rr) catch continue;
                     const saved = ui.frame.?.cv;
                     ui.frame.?.cv = s.cv;
-                    wings.fill(s.cv, 0, 0, rr.w, rr.h, if (sel) wings.white else wings.gray);
+                    wings.fill(s.cv, 0, 0, rr.w, rr.h, if (sel) wings.selection_back else wings.white);
                     drawRow(ctx, ui, i, Rect{ .w = rr.w, .h = row_h }, sel);
                     ui.frame.?.cv = saved;
                     s.commit();
@@ -522,17 +523,18 @@ pub fn Ui(comptime Frame: type) type {
             var res: ListResult = .{};
             const g = gridShape(r, count, cell_w, cell_h);
             const visible = g.visible;
-            const sw: i32 = if (g.scrolls) scroller_width + 1 else 0;
+            const sw: i32 = if (g.scrolls) scroller_width - 1 else 0;
             const inner: Rect = .{ .x = r.x + 2 + sw, .y = r.y + 2, .w = r.w - 4 - sw, .h = r.h - 4 };
             const cols: i32 = @intCast(g.cols);
             const pitch = @divTrunc(inner.w, cols);
             const max_top = g.rows -| visible;
             if (ui.painting) {
-                ui.fill(r, wings.gray);
-                wings.drawRelief(ui.cv(), r.x, r.y, r.w, r.h, .sunken);
+                ui.fill(r, wings.white);
+                wings.well(ui.cv(), r.x, r.y, r.w, r.h, false);
             }
             if (g.scrolls) {
-                const sr: Rect = .{ .x = r.x + 2, .y = r.y + 2, .w = scroller_width, .h = r.h - 4 };
+                // On the list's outline, sharing it.
+                const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
                 ui.scroller(wid +% 1, sr, &st.top, max_top, visible, g.rows);
             }
             if (ui.ev == .scroll and r.contains(ui.mx, ui.my)) {
@@ -580,44 +582,52 @@ pub fn Ui(comptime Frame: type) type {
                     const col: i32 = @intCast(i % g.cols);
                     const cr: Rect = .{ .x = inner.x + col * pitch, .y = inner.y + row * cell_h, .w = pitch, .h = cell_h };
                     const sel = st.selected == i;
-                    if (sel) ui.fill(cr, wings.white);
+                    if (sel) ui.fill(cr, wings.selection_back);
                     drawCell(ctx, ui, i, cr, sel);
                 }
             }
             return res;
         }
 
-
-        /// A vertical WMScroller: the knob shows `visible` of `total` rows,
+        /// A vertical scroller: the knob shows `visible` of `total` rows,
         /// starting at `top` (0 to `max_top`). Clicking the trough pages,
-        /// dragging the knob scrolls; the arrows sit at the bottom, as in
-        /// WINGs' default.
+        /// dragging the knob scrolls, and an arrow at each end steps.
         pub fn scroller(ui: *Self, wid: Id, r: Rect, top: *usize, max_top: usize, visible: usize, total: usize) void {
             const p = scrollerParts(r, true, @intCast(top.*), @intCast(visible), @intCast(total));
             if (ui.pressOn(wid +% 2, p.less)) top.* -|= 1;
             if (ui.pressOn(wid +% 3, p.more)) top.* = @min(max_top, top.* + 1);
             if (p.knob) |knob| {
-                const span = p.trough.h - 2 - knob.h;
+                const span = p.trough.h - knob.h;
                 if (ui.pressOn(wid, knob)) ui.press_y = ui.my - knob.y;
                 if (ui.pressOn(wid +% 4, p.trough)) {
                     top.* = if (ui.my < knob.y) top.* -| visible else @min(max_top, top.* + visible);
                 }
                 if (ui.active == wid and ui.ev == .motion and span > 0) {
-                    const pos = std.math.clamp(ui.my - ui.press_y - p.trough.y - 1, 0, span);
+                    const pos = std.math.clamp(ui.my - ui.press_y - p.trough.y, 0, span);
                     top.* = @intCast(@divTrunc(pos * @as(i32, @intCast(max_top)) + @divTrunc(span, 2), span));
                     ui.changed = true;
                 }
             }
             inline for (.{ wid, wid +% 2, wid +% 3, wid +% 4 }) |w| _ = ui.releaseOf(w);
-            if (ui.painting) paintScroller(ui.cv(), r, true, @intCast(top.*), @intCast(visible), @intCast(total));
+            if (ui.painting) {
+                const held: ScrollerArrow = if (ui.active == wid +% 2 and p.less.contains(ui.mx, ui.my))
+                    .less
+                else if (ui.active == wid +% 3 and p.more.contains(ui.mx, ui.my))
+                    .more
+                else
+                    .none;
+                paintScroller(ui.cv(), r, true, @intCast(top.*), @intCast(visible), @intCast(total), held);
+            }
         }
 
         // ---- sliders ----
 
-        /// A horizontal WMSlider from `min` to `max`. Returns true while
-        /// `value` changes; `releasedChange` tells whether a drag just ended.
+        /// A horizontal slider from `min` to `max`, as Haiku draws one: a
+        /// slim track filled up to the thumb, with tick marks under it.
+        /// Returns true while `value` changes; `dragEnds` tells whether a
+        /// drag just ended.
         pub fn slider(ui: *Self, wid: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
-            const knob_w: i32 = 20;
+            const knob_w: i32 = 12;
             const span = r.w - 4 - knob_w;
             var changed = false;
             if (ui.pressOn(wid, r)) {
@@ -633,14 +643,24 @@ pub fn Ui(comptime Frame: type) type {
             if (changed) ui.changed = true;
             if (ui.painting) {
                 const cvs = ui.cv();
-                wings.fill(cvs, r.x, r.y, r.w, r.h, wings.dark_gray);
-                wings.drawRelief(cvs, r.x, r.y, r.w, r.h, .sunken);
                 const t = if (max > min) (value.* - min) / (max - min) else 0;
                 const kx = r.x + 2 + @as(i32, @intFromFloat(@round(t * @as(f32, @floatFromInt(span)))));
-                wings.fill(cvs, kx, r.y + 2, knob_w, r.h - 4, wings.gray);
-                wings.drawRelief(cvs, kx, r.y + 2, knob_w, r.h - 4, .raised);
-                wings.line(cvs, kx + @divTrunc(knob_w, 2) - 1, r.y + 4, kx + @divTrunc(knob_w, 2) - 1, r.y + r.h - 6, wings.dark_gray);
-                wings.line(cvs, kx + @divTrunc(knob_w, 2), r.y + 4, kx + @divTrunc(knob_w, 2), r.y + r.h - 6, wings.white);
+                // The thumb and track leave room for the ticks below them.
+                const tick_h: i32 = 4;
+                const body_h = r.h - tick_h;
+                const ty = r.y + @divTrunc(body_h - track_h, 2);
+                const mid = kx + @divTrunc(knob_w, 2);
+                wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, wings.accent_top, wings.accent_bottom, false);
+                wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .{ .r = 0xf4, .g = 0xf4, .b = 0xf4 }, wings.white, false);
+                wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, wings.outline);
+                var i: i32 = 0;
+                while (i <= 4) : (i += 1) {
+                    const x = r.x + 2 + @divTrunc(knob_w, 2) + @divTrunc(span * i, 4);
+                    wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, wings.outline);
+                }
+                const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
+                wings.controlFace(cvs, knob.x, knob.y, knob.w, knob.h, if (ui.active == wid) .pushed else .normal, true);
+                wings.grip(cvs, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, false, 2);
             }
             return changed;
         }
@@ -658,6 +678,9 @@ pub fn Ui(comptime Frame: type) type {
             return ui.ev == .release and ui.active == wid;
         }
 
+        /// The height of a slider's track.
+        const track_h = 7;
+
         fn slideTo(ui: *Self, r: Rect, span: i32, knob_w: i32, value: *f32, min: f32, max: f32) bool {
             const pos = std.math.clamp(ui.mx - r.x - 2 - @divTrunc(knob_w, 2), 0, span);
             const v = min + (max - min) * @as(f32, @floatFromInt(pos)) / @as(f32, @floatFromInt(@max(span, 1)));
@@ -668,18 +691,22 @@ pub fn Ui(comptime Frame: type) type {
 
         // ---- colour wells ----
 
-        /// A WMColorWell: a raised button with the colour in a sunken box,
-        /// drawn pushed while `selected`. Returns true when clicked.
+        /// A WMColorWell: a button with the colour in a box, ringed in the
+        /// focus colour while `selected`. Returns true when clicked.
         pub fn colorWell(ui: *Self, wid: Id, r: Rect, col: Rgb, selected: bool) bool {
             _ = ui.pressOn(wid, r);
             const clicked = ui.releaseOf(wid) and r.contains(ui.mx, ui.my);
             if (ui.painting) {
                 const cvs = ui.cv();
-                wings.fill(cvs, r.x, r.y, r.w, r.h, if (selected) wings.white else wings.gray);
-                wings.drawRelief(cvs, r.x, r.y, r.w, r.h, if (selected) .pushed else .raised);
-                const inset: i32 = 6;
+                const down = ui.active == wid and r.contains(ui.mx, ui.my);
+                wings.controlFace(cvs, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, false);
+                if (selected) {
+                    wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, wings.focus);
+                    wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, wings.focus);
+                }
+                const inset: i32 = 5;
                 wings.fill(cvs, r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset, col);
-                wings.drawRelief(cvs, r.x + inset - 2, r.y + inset - 2, r.w - 2 * inset + 4, r.h - 2 * inset + 4, .sunken);
+                wings.rectangle(cvs, r.x + inset, r.y + inset, r.w - 2 * inset - 1, r.h - 2 * inset - 1, wings.outline);
             }
             return clicked;
         }
@@ -709,64 +736,64 @@ pub const scroller_width = 18;
 
 pub const ScrollerParts = struct { trough: Rect, knob: ?Rect, less: Rect, more: Rect };
 
-/// A WINGs scroller's parts in `r` when it shows `visible` of `total`
-/// from `pos`: the trough, the knob (none when all of it shows) and the
-/// two arrows at the end, as WINGs puts them.
+/// A scroller's arrow, such as the one held down.
+pub const ScrollerArrow = enum { none, less, more };
+
+/// A scroller's parts in `r` when it shows `visible` of `total` from
+/// `pos`: an arrow at each end, as Haiku puts them, the trough between,
+/// and the knob in it (none when all of it shows). The knob travels the
+/// whole trough; the arrows, knob and trough share their outlines.
 pub fn scrollerParts(r: Rect, vertical: bool, pos: i32, visible: i32, total: i32) ScrollerParts {
-    const a = scroller_width - 2;
+    const a = scroller_width - 1;
     var p: ScrollerParts = undefined;
     if (vertical) {
-        p.trough = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h - 2 * a };
-        p.less = .{ .x = r.x + 1, .y = r.y + r.h - 2 * a, .w = r.w - 2, .h = a };
-        p.more = .{ .x = r.x + 1, .y = r.y + r.h - a, .w = r.w - 2, .h = a };
+        p.less = .{ .x = r.x, .y = r.y, .w = r.w, .h = a };
+        p.more = .{ .x = r.x, .y = r.y + r.h - a, .w = r.w, .h = a };
+        p.trough = .{ .x = r.x, .y = r.y + a, .w = r.w, .h = r.h - 2 * a };
     } else {
-        p.trough = .{ .x = r.x, .y = r.y, .w = r.w - 2 * a, .h = r.h };
-        p.less = .{ .x = r.x + r.w - 2 * a, .y = r.y + 1, .w = a, .h = r.h - 2 };
-        p.more = .{ .x = r.x + r.w - a, .y = r.y + 1, .w = a, .h = r.h - 2 };
+        p.less = .{ .x = r.x, .y = r.y, .w = a, .h = r.h };
+        p.more = .{ .x = r.x + r.w - a, .y = r.y, .w = a, .h = r.h };
+        p.trough = .{ .x = r.x + a, .y = r.y, .w = r.w - 2 * a, .h = r.h };
     }
     p.knob = null;
     if (total > visible and visible > 0) {
-        const len = (if (vertical) p.trough.h else p.trough.w) - 2;
+        const len = if (vertical) p.trough.h else p.trough.w;
         const kl = @max(a, @divTrunc(len * visible, total));
         const span = len - kl;
         const off = @divTrunc(span * std.math.clamp(pos, 0, total - visible), total - visible);
         p.knob = if (vertical)
-            .{ .x = r.x + 1, .y = p.trough.y + 1 + off, .w = r.w - 2, .h = kl }
+            .{ .x = r.x, .y = p.trough.y + off, .w = r.w, .h = kl }
         else
-            .{ .x = p.trough.x + 1 + off, .y = r.y + 1, .w = kl, .h = r.h - 2 };
+            .{ .x = p.trough.x + off, .y = r.y, .w = kl, .h = r.h };
     }
     return p;
 }
 
-/// Paints the scroller `scrollerParts` lays out; its arrows are grayed
-/// when there is nothing to scroll.
-pub fn paintScroller(cv: font.Canvas, r: Rect, vertical: bool, pos: i32, visible: i32, total: i32) void {
+/// Paints the scroller `scrollerParts` lays out: a light trough in an
+/// outline, a knob with grip lines, and arrow buttons whose arrows are
+/// dimmed when there is nothing to scroll; the `pressed` arrow is drawn
+/// pushed in. Each arrow's face reaches a pixel into the trough, so its
+/// edge is the knob's when they meet.
+pub fn paintScroller(cv: font.Canvas, r: Rect, vertical: bool, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
     const p = scrollerParts(r, vertical, pos, visible, total);
-    wings.fill(cv, r.x, r.y, r.w, r.h, wings.dark_gray);
+    const trough: Rgb = .{ .r = 0xc8, .g = 0xc8, .b = 0xc8 };
+    wings.gradient(cv, r.x, r.y, r.w, r.h, .{ .r = 0xbc, .g = 0xbc, .b = 0xbc }, trough, vertical);
+    wings.rectangle(cv, r.x, r.y, r.w - 1, r.h - 1, wings.outline);
     if (p.knob) |k| {
-        wings.fill(cv, k.x, k.y, k.w, k.h, wings.gray);
-        wings.drawRelief(cv, k.x, k.y, k.w, k.h, .raised);
-        // The dimple in the knob's middle.
-        const dx = k.x + @divTrunc(k.w, 2) - 3;
-        const dy = k.y + @divTrunc(k.h, 2) - 3;
-        wings.drawRelief(cv, dx, dy, 6, 6, .sunken);
+        wings.controlFace(cv, k.x, k.y, k.w, k.h, .normal, vertical);
+        if ((if (vertical) k.h else k.w) >= 14) wings.grip(cv, k, vertical, 3);
     }
+    const col = if (p.knob != null) wings.mark else wings.disabled;
     inline for (.{ p.less, p.more }, .{ true, false }) |ar, less| {
-        wings.fill(cv, ar.x, ar.y, ar.w, ar.h, wings.gray);
-        wings.drawRelief(cv, ar.x, ar.y, ar.w, ar.h, .raised);
-        const cx = ar.x + @divTrunc(ar.w, 2);
-        const cy = ar.y + @divTrunc(ar.h, 2);
-        const col = if (p.knob != null) wings.black else wings.dark_gray;
-        var i: i32 = 0;
-        while (i < 4) : (i += 1) {
-            if (vertical) {
-                const y = if (less) cy - 2 + i else cy + 1 - i;
-                wings.fill(cv, cx - i, y, 2 * i + 1, 1, col);
-            } else {
-                const x = if (less) cx - 2 + i else cx + 1 - i;
-                wings.fill(cv, x, cy - i, 1, 2 * i + 1, col);
-            }
+        var f = ar;
+        if (vertical) f.h += 1 else f.w += 1;
+        if (!less) {
+            if (vertical) f.y -= 1 else f.x -= 1;
         }
+        const held = pressed == (if (less) ScrollerArrow.less else ScrollerArrow.more);
+        wings.controlFace(cv, f.x, f.y, f.w, f.h, if (held) .pushed else .normal, vertical);
+        const dir: wings.Direction = if (vertical) (if (less) .up else .down) else (if (less) .left else .right);
+        wings.arrow(cv, f, dir, 8, col);
     }
 }
 

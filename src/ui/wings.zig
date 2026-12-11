@@ -23,13 +23,33 @@ pub const Rgb = struct {
     }
 };
 
-/// The screen colours: WMWhiteColor, WMBlackColor, WMGrayColor
-/// (0xaeba, 0xaaaa, 0xaeba) and WMDarkGrayColor (0x5144, 0x5555, 0x5144)
-/// on a 24-bit TrueColor visual.
+/// The screen colours, in place of WINGs' WMWhiteColor, WMBlackColor,
+/// WMGrayColor and WMDarkGrayColor: Haiku's light neutral panel gray,
+/// with a mid gray for dimmed text and the outer edge of reliefs.
 pub const white: Rgb = .{ .r = 0xff, .g = 0xff, .b = 0xff };
 pub const black: Rgb = .{ .r = 0, .g = 0, .b = 0 };
-pub const gray: Rgb = .{ .r = 0xae, .g = 0xaa, .b = 0xae };
-pub const dark_gray: Rgb = .{ .r = 0x51, .g = 0x55, .b = 0x51 };
+pub const gray: Rgb = .{ .r = 0xd8, .g = 0xd8, .b = 0xd8 };
+pub const dark_gray: Rgb = .{ .r = 0x80, .g = 0x80, .b = 0x80 };
+
+/// The inner shade of reliefs and the etched lines of group frames.
+pub const shade: Rgb = .{ .r = 0xb0, .g = 0xb0, .b = 0xb0 };
+/// The one-pixel outline of controls (buttons, fields, check boxes).
+pub const outline: Rgb = .{ .r = 0x8c, .g = 0x8c, .b = 0x8c };
+/// The text of disabled controls.
+pub const disabled: Rgb = .{ .r = 0x9c, .g = 0x9c, .b = 0x9c };
+/// The marks in controls: check marks, arrows, grips.
+pub const mark: Rgb = .{ .r = 0x30, .g = 0x30, .b = 0x30 };
+/// Keyboard focus and the default button's ring (Haiku's navigation
+/// colour).
+pub const focus: Rgb = .{ .r = 0x22, .g = 0x4c, .b = 0xd6 };
+/// The background of selected rows, cells and items.
+pub const selection_back: Rgb = .{ .r = 0xc4, .g = 0xd6, .b = 0xef };
+/// The edge of a selected item drawn as a highlight box.
+pub const selection_edge: Rgb = .{ .r = 0x8a, .g = 0xa6, .b = 0xd0 };
+/// The fill of a slider's track and a chosen radio button's dot: the top
+/// and bottom of its gradient.
+pub const accent_top: Rgb = .{ .r = 0x92, .g = 0xb8, .b = 0xec };
+pub const accent_bottom: Rgb = .{ .r = 0x46, .g = 0x80, .b = 0xd4 };
 
 pub const Rect = struct {
     x: i32 = 0,
@@ -81,6 +101,172 @@ pub fn rectangle(cv: Canvas, x: i32, y: i32, w: i32, h: i32, col: Rgb) void {
     line(cv, x + w, y, x + w, y + h, col);
 }
 
+fn mix(a: Rgb, b: Rgb, num: i32, den: i32) Rgb {
+    const f = struct {
+        fn ch(x: u8, y: u8, n: i32, d: i32) u8 {
+            return @intCast(@as(i32, x) + @divTrunc((@as(i32, y) - @as(i32, x)) * n, d));
+        }
+    };
+    return .{ .r = f.ch(a.r, b.r, num, den), .g = f.ch(a.g, b.g, num, den), .b = f.ch(a.b, b.b, num, den) };
+}
+
+/// Fills the rectangle with a gradient from `top` to `bottom`, or from
+/// left to right when `across`.
+pub fn gradient(cv: Canvas, x: i32, y: i32, w: i32, h: i32, top: Rgb, bottom: Rgb, across: bool) void {
+    const n = if (across) w else h;
+    var i: i32 = 0;
+    while (i < n) : (i += 1) {
+        const col = mix(top, bottom, i, @max(n - 1, 1));
+        if (across) fill(cv, x + i, y, 1, h, col) else fill(cv, x, y + i, w, 1, col);
+    }
+}
+
+/// How a control's face is drawn.
+pub const Face = enum { normal, pushed, disabled };
+
+/// A control's face, as Haiku draws buttons: a soft gradient, lighter at
+/// the top (at the left when `across`), in a square one-pixel outline.
+pub fn controlFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face, across: bool) void {
+    const g = faceColors(face);
+    if (w <= 2 or h <= 2) return fill(cv, x, y, w, h, g[2]);
+    gradient(cv, x + 1, y + 1, w - 2, h - 2, g[0], g[1], across);
+    rectangle(cv, x, y, w - 1, h - 1, g[2]);
+}
+
+/// A face's gradient, top then bottom, and its outline.
+fn faceColors(face: Face) [3]Rgb {
+    return switch (face) {
+        .normal => .{ .{ .r = 0xfa, .g = 0xfa, .b = 0xfa }, .{ .r = 0xdc, .g = 0xdc, .b = 0xdc }, outline },
+        .pushed => .{ .{ .r = 0xc2, .g = 0xc2, .b = 0xc2 }, .{ .r = 0xd4, .g = 0xd4, .b = 0xd4 }, .{ .r = 0x70, .g = 0x70, .b = 0x70 } },
+        .disabled => .{ .{ .r = 0xec, .g = 0xec, .b = 0xec }, .{ .r = 0xe0, .g = 0xe0, .b = 0xe0 }, .{ .r = 0xb8, .g = 0xb8, .b = 0xb8 } },
+    };
+}
+
+/// A button's face: `controlFace` with slightly rounded corners.
+pub fn buttonFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face) void {
+    const k = Corners.save(cv, x, y, w, h);
+    controlFace(cv, x, y, w, h, face, false);
+    k.round(cv, faceColors(face)[2]);
+}
+
+/// The pixels under a box's corners, saved before the box is drawn so
+/// `round` can rebuild its corners on them. Haiku's buttons, menu fields
+/// and text fields are slightly rounded.
+pub const Corners = struct {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    under: [4]Rgb,
+
+    pub fn save(cv: Canvas, x: i32, y: i32, w: i32, h: i32) Corners {
+        var k: Corners = .{ .x = x, .y = y, .w = w, .h = h, .under = undefined };
+        for (&k.under, 0..) |*u, i| {
+            const p = k.corner(i);
+            const inside = p[0] >= 0 and p[1] >= 0 and p[0] < cv.width and p[1] < cv.height;
+            u.* = if (inside) get(cv, p[0], p[1]) else gray;
+        }
+        return k;
+    }
+
+    /// Corner `i`'s pixel and the direction into the box from it.
+    fn corner(k: Corners, i: usize) [4]i32 {
+        const right = i & 1 != 0;
+        const bottom = i & 2 != 0;
+        return .{
+            if (right) k.x + k.w - 1 else k.x,
+            if (bottom) k.y + k.h - 1 else k.y,
+            if (right) -1 else 1,
+            if (bottom) -1 else 1,
+        };
+    }
+
+    /// Rounds the box's one-pixel outline (`edge`) off each corner: the
+    /// corner pixel shows what was under it, the outline turns on the
+    /// pixel diagonally inside, and the two pixels beside the corner
+    /// blend the outline with what was under.
+    pub fn round(k: Corners, cv: Canvas, edge: Rgb) void {
+        if (k.w < 4 or k.h < 4) return;
+        for (k.under, 0..) |u, i| {
+            const p = k.corner(i);
+            const m = mix(u, edge, 1, 2);
+            put(cv, p[0], p[1], u);
+            put(cv, p[0] + p[2], p[1], m);
+            put(cv, p[0], p[1] + p[3], m);
+            put(cv, p[0] + p[2], p[1] + p[3], edge);
+        }
+    }
+};
+
+/// A white well (a text field, a list) in a square outline, with a
+/// one-pixel inner shadow along its top and left, or a two-pixel focus
+/// ring in place of both.
+pub fn well(cv: Canvas, x: i32, y: i32, w: i32, h: i32, focused: bool) void {
+    if (focused) {
+        rectangle(cv, x, y, w - 1, h - 1, focus);
+        rectangle(cv, x + 1, y + 1, w - 3, h - 3, focus);
+        return;
+    }
+    rectangle(cv, x, y, w - 1, h - 1, outline);
+    line(cv, x + 1, y + 1, x + w - 2, y + 1, .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 });
+    line(cv, x + 1, y + 1, x + 1, y + h - 2, .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 });
+}
+
+/// A solid triangle pointing `dir`, about `size` pixels across, centred
+/// in the rectangle; antialiased and sharp on scaled outputs.
+pub const Direction = enum { up, down, left, right };
+pub fn arrow(cv: Canvas, r: Rect, dir: Direction, size: f32, col: Rgb) void {
+    const cx = @as(f32, @floatFromInt(r.x)) + @as(f32, @floatFromInt(r.w)) / 2;
+    const cy = @as(f32, @floatFromInt(r.y)) + @as(f32, @floatFromInt(r.h)) / 2;
+    const a = size / 2;
+    const b = size / 4;
+    const p: [3][2]f32 = switch (dir) {
+        .down => .{ .{ cx - a, cy - b }, .{ cx + a, cy - b }, .{ cx, cy + b + 0.5 } },
+        .up => .{ .{ cx - a, cy + b }, .{ cx + a, cy + b }, .{ cx, cy - b - 0.5 } },
+        .right => .{ .{ cx - b, cy - a }, .{ cx - b, cy + a }, .{ cx + b + 0.5, cy } },
+        .left => .{ .{ cx + b, cy - a }, .{ cx + b, cy + a }, .{ cx - b - 0.5, cy } },
+    };
+    cv.triangle(p, .{ col.r, col.g, col.b });
+}
+
+/// A check mark in the square of `size` pixels at (x, y).
+pub fn checkMark(cv: Canvas, x: i32, y: i32, size: i32, col: Rgb) void {
+    const fx: f32 = @floatFromInt(x);
+    const fy: f32 = @floatFromInt(y);
+    const s: f32 = @floatFromInt(size);
+    const rgb = .{ col.r, col.g, col.b };
+    const w = @max(1.5, s / 7);
+    cv.line(fx + s * 0.22, fy + s * 0.52, fx + s * 0.42, fy + s * 0.74, w, .round, rgb);
+    cv.line(fx + s * 0.42, fy + s * 0.74, fx + s * 0.80, fy + s * 0.24, w, .round, rgb);
+}
+
+/// A filled circle `d` pixels across with its centre at (cx, cy).
+pub fn disc(cv: Canvas, cx: f32, cy: f32, d: f32, col: Rgb) void {
+    cv.line(cx, cy, cx, cy, d - 1, .round, .{ col.r, col.g, col.b });
+}
+
+/// Short grip lines across the middle of a scroller knob or slider thumb:
+/// dark lines with a light one beside each.
+pub fn grip(cv: Canvas, r: Rect, vertical: bool, lines: i32) void {
+    // The dark lines, three pixels apart, are centred in `r` both ways;
+    // each has its highlight after it.
+    const span = 3 * (lines - 1) + 1;
+    const len = @min(8, (if (vertical) r.w else r.h) - 6);
+    const along = if (vertical) r.x + @divTrunc(r.w - len, 2) else r.y + @divTrunc(r.h - len, 2);
+    const first = if (vertical) r.y + @divTrunc(r.h - span + 1, 2) else r.x + @divTrunc(r.w - span + 1, 2);
+    var i: i32 = 0;
+    while (i < lines) : (i += 1) {
+        const at = first + 3 * i;
+        if (vertical) {
+            line(cv, along, at, along + len - 1, at, outline);
+            line(cv, along, at + 1, along + len - 1, at + 1, white);
+        } else {
+            line(cv, at, along, at, along + len - 1, outline);
+            line(cv, at + 1, along, at + 1, along + len - 1, white);
+        }
+    }
+}
+
 /// A canvas for the part of `cv` at `r`: drawing outside it is dropped.
 /// Paint into the returned canvas, then `commit` it.
 pub const Sub = struct {
@@ -130,47 +316,11 @@ pub const Pixmap = struct {
     height: u32,
     rgb: []Rgb,
     mask: ?[]bool = null,
-    /// The picture as lines, for scaled chrome: drawn at device pixels
-    /// instead of the pixels, over what is under them.
-    strokes: ?[]const Stroke = null,
-
-    /// A line one pixel wide between two pixels, ends included.
-    pub const Stroke = struct { x0: u8, y0: u8, x1: u8, y1: u8, col: Rgb };
 
     pub fn deinit(p: *Pixmap) void {
         gpa.free(p.rgb);
         if (p.mask) |m| gpa.free(m);
         p.* = undefined;
-    }
-
-    /// renderPixmap of widgets.c: ' ' and 'w' white, '.' and 'l' gray,
-    /// '%' and 'd' dark gray, anything else black. No mask.
-    pub fn fromData(data: []const []const u8) !Pixmap {
-        const h: u32 = @intCast(data.len);
-        const w: u32 = @intCast(data[0].len);
-        const px = try gpa.alloc(Rgb, @as(usize, w) * h);
-        for (data, 0..) |row, y| for (row, 0..) |ch, x| {
-            px[y * w + x] = switch (ch) {
-                ' ', 'w' => white,
-                '=', '.', 'l' => gray,
-                '%', 'd' => dark_gray,
-                else => black,
-            };
-        };
-        return .{ .width = w, .height = h, .rgb = px };
-    }
-
-    /// makePixmap with a mask: as `fromData`, with '=' gray and masked
-    /// out.
-    pub fn fromDataMasked(data: []const []const u8) !Pixmap {
-        var p = try fromData(data);
-        errdefer p.deinit();
-        const m = try gpa.alloc(bool, p.rgb.len);
-        for (data, 0..) |row, y| for (row, 0..) |ch, x| {
-            m[y * p.width + x] = ch != '=';
-        };
-        p.mask = m;
-        return p;
     }
 
     /// WMCreatePixmapFromRImage: the image's colours (an RGBA image's
@@ -210,12 +360,6 @@ pub const Pixmap = struct {
 
     /// XCopyArea through the mask, to (x, y).
     pub fn draw(p: *const Pixmap, cv: Canvas, x: i32, y: i32) void {
-        if (cv.log != null) if (p.strokes) |ls| {
-            const fx: f32 = @as(f32, @floatFromInt(x)) + 0.5;
-            const fy: f32 = @as(f32, @floatFromInt(y)) + 0.5;
-            for (ls) |l| cv.line(fx + @as(f32, @floatFromInt(l.x0)), fy + @as(f32, @floatFromInt(l.y0)), fx + @as(f32, @floatFromInt(l.x1)), fy + @as(f32, @floatFromInt(l.y1)), 1, .round, .{ l.col.r, l.col.g, l.col.b });
-            return;
-        };
         var py: u32 = 0;
         while (py < p.height) : (py += 1) {
             var px: u32 = 0;
@@ -226,135 +370,6 @@ pub const Pixmap = struct {
             }
         }
     }
-};
-
-pub const check_button_on = [_][]const u8{
-    "               %",
-    " .............%#",
-    " ........... .%#",
-    " .......... #.%#",
-    " ......... #%.%#",
-    " ........ #%..%#",
-    " ... #.. #%...%#",
-    " ... #% #%....%#",
-    " ... % #%.....%#",
-    " ...  #%......%#",
-    " ... #%.......%#",
-    " ...#%........%#",
-    " .............%#",
-    " .............%#",
-    " %%%%%%%%%%%%%%#",
-    "%###############",
-};
-
-pub const check_button_off = [_][]const u8{
-    "               %",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " .............%#",
-    " %%%%%%%%%%%%%%#",
-    "%###############",
-};
-
-pub const radio_button_on = [_][]const u8{
-    ".....%%%%%.....",
-    "...%%#####%%...",
-    "..%##.....%.%..",
-    ".%#%..    .....",
-    ".%#.        ...",
-    "%#..        .. ",
-    "%#.          . ",
-    "%#.          . ",
-    "%#.          . ",
-    "%#.          . ",
-    ".%%.        . .",
-    ".%..        . .",
-    "..%...    .. ..",
-    ".... .....  ...",
-    ".....     .....",
-};
-
-pub const radio_button_off = [_][]const u8{
-    ".....%%%%%.....",
-    "...%%#####%%...",
-    "..%##.......%..",
-    ".%#%...........",
-    ".%#............",
-    "%#............ ",
-    "%#............ ",
-    "%#............ ",
-    "%#............ ",
-    "%#............ ",
-    ".%%.......... .",
-    ".%........... .",
-    "..%......... ..",
-    ".... .....  ...",
-    ".....     .....",
-};
-
-pub const popup_indicator = [_][]const u8{
-    "        #==",
-    " ......%#==",
-    " ......%#%%",
-    " ......%#%%",
-    " %%%%%%%#%%",
-    "#########%%",
-    "==%%%%%%%%%",
-    "==%%%%%%%%%",
-};
-
-pub const button_arrow = [_][]const u8{
-    "..................",
-    "....##....#### ...",
-    "...#.%....#... ...",
-    "..#..%#####... ...",
-    ".#............ ...",
-    "#............. ...",
-    ".#............ ...",
-    "..#..          ...",
-    "...#. ............",
-    "....# ............",
-};
-
-/// button_arrow (`light` white) and button_arrow2 (`light` gray) as
-/// lines: the highlight, the shading, then the outline.
-fn returnArrowStrokes(comptime light: Rgb) [9]Pixmap.Stroke {
-    return .{
-        .{ .x0 = 14, .y0 = 1, .x1 = 14, .y1 = 7, .col = light },
-        .{ .x0 = 5, .y0 = 7, .x1 = 14, .y1 = 7, .col = light },
-        .{ .x0 = 5, .y0 = 7, .x1 = 5, .y1 = 9, .col = light },
-        .{ .x0 = 5, .y0 = 1, .x1 = 5, .y1 = 3, .col = dark_gray },
-        .{ .x0 = 0, .y0 = 5, .x1 = 4, .y1 = 1, .col = black },
-        .{ .x0 = 0, .y0 = 5, .x1 = 4, .y1 = 9, .col = black },
-        .{ .x0 = 6, .y0 = 3, .x1 = 10, .y1 = 3, .col = black },
-        .{ .x0 = 10, .y0 = 1, .x1 = 10, .y1 = 3, .col = black },
-        .{ .x0 = 10, .y0 = 1, .x1 = 13, .y1 = 1, .col = black },
-    };
-}
-const button_arrow_strokes = returnArrowStrokes(white);
-const button_arrow2_strokes = returnArrowStrokes(gray);
-
-pub const button_arrow2 = [_][]const u8{
-    "                  ",
-    "    ##    ####.   ",
-    "   # %    #   .   ",
-    "  #  %#####   .   ",
-    " #            .   ",
-    "#             .   ",
-    " #            .   ",
-    "  #  ..........   ",
-    "   # .            ",
-    "    #.            ",
 };
 
 // ---- fonts and the screen ----
@@ -377,14 +392,6 @@ pub const Screen = struct {
     /// WMGetScaleBaseFromSystemFont.
     scale_width: i32,
     scale_height: i32,
-    button_arrow: Pixmap,
-    pushed_button_arrow: Pixmap,
-    check_on: Pixmap,
-    check_off: Pixmap,
-    radio_on: Pixmap,
-    radio_off: Pixmap,
-    /// popUpIndicator, masked.
-    popup_indicator: Pixmap,
 
     pub fn init(lib: *font.Library, config: FontConfig) !Screen {
         var s: Screen = undefined;
@@ -394,28 +401,12 @@ pub const Screen = struct {
         s.bold_font = s.boldSystemFontOfSize(0) catch s.normal_font.retain();
         s.scale_width = try s.normal_font.widthOfString("abcdefghijklmnopqrstuvwxyz");
         s.scale_height = @intCast(s.normal_font.height);
-        s.button_arrow = try Pixmap.fromData(&button_arrow);
-        s.button_arrow.strokes = &button_arrow_strokes;
-        s.pushed_button_arrow = try Pixmap.fromData(&button_arrow2);
-        s.pushed_button_arrow.strokes = &button_arrow2_strokes;
-        s.check_on = try Pixmap.fromData(&check_button_on);
-        s.check_off = try Pixmap.fromData(&check_button_off);
-        s.radio_on = try Pixmap.fromData(&radio_button_on);
-        s.radio_off = try Pixmap.fromData(&radio_button_off);
-        s.popup_indicator = try Pixmap.fromDataMasked(&popup_indicator);
         return s;
     }
 
     pub fn deinit(s: *Screen) void {
         s.normal_font.release();
         s.bold_font.release();
-        s.button_arrow.deinit();
-        s.pushed_button_arrow.deinit();
-        s.check_on.deinit();
-        s.check_off.deinit();
-        s.radio_on.deinit();
-        s.radio_off.deinit();
-        s.popup_indicator.deinit();
     }
 
     /// WMScaleX.
@@ -485,9 +476,10 @@ pub const Relief = enum { flat, simple, raised, sunken, pushed, ridge, groove };
 pub const Alignment = enum { left, center, right };
 pub const ImagePosition = enum { no_image, image_only, left, right, below, above, overlaps };
 
-/// W_DrawRelief.
+/// W_DrawRelief, in softer colours than WINGs' black and dark gray: an
+/// outer mid gray edge and a light inner shade.
 pub fn drawRelief(cv: Canvas, x: i32, y: i32, width: i32, height: i32, relief: Relief) void {
-    drawReliefWith(cv, x, y, width, height, relief, black, dark_gray, gray, white);
+    drawReliefWith(cv, x, y, width, height, relief, dark_gray, shade, gray, white);
 }
 
 /// W_DrawReliefWithGC.
@@ -620,14 +612,22 @@ pub fn paintText(cv: Canvas, f: *font.WMFont, x: i32, y_: i32, width: i32, align
 /// view's). `back` null keeps the background as it is (XClearWindow of a
 /// gray window).
 pub fn paintTextAndImage(cv: Canvas, wrap: bool, text_color: Rgb, f: *font.WMFont, relief: Relief, text: ?[]const u8, alignment: Alignment, image: ?*const Pixmap, position: ImagePosition, back: ?Rgb, ofs: i32) void {
+    fill(cv, 0, 0, @intCast(cv.width), @intCast(cv.height), back orelse gray);
+    placeTextAndImage(cv, wrap, text_color, f, relief != .flat, text, alignment, image, position, ofs);
+    drawRelief(cv, 0, 0, @intCast(cv.width), @intCast(cv.height), relief);
+}
+
+/// W_PaintTextAndImage's text and image, laid out inside a border when
+/// `bordered`, on what the canvas already shows.
+fn placeTextAndImage(cv: Canvas, wrap: bool, text_color: Rgb, f: *font.WMFont, bordered: bool, text: ?[]const u8, alignment: Alignment, image: ?*const Pixmap, position: ImagePosition, ofs: i32) void {
     const vw: i32 = @intCast(cv.width);
     const vh: i32 = @intCast(cv.height);
-    fill(cv, 0, 0, vw, vh, back orelse gray);
+    // Inside a one-pixel outline on every side.
     var x: i32 = 1;
     var y: i32 = 1;
-    var w: i32 = vw - 3;
-    var h: i32 = vh - 3;
-    if (relief == .flat) {
+    var w: i32 = vw - 2;
+    var h: i32 = vh - 2;
+    if (!bordered) {
         x = 0;
         y = 0;
         w = vw;
@@ -674,7 +674,6 @@ pub fn paintTextAndImage(cv: Canvas, wrap: bool, text_color: Rgb, f: *font.WMFon
         const th = textHeight(f, t, w - 8, wrap);
         paintText(cv, f, x + ofs + 4, y + ofs + @divTrunc(h - th, 2), w - 8, alignment, text_color, wrap, t);
     };
-    drawRelief(cv, 0, 0, vw, vh, relief);
 }
 
 // ---- widgets ----
@@ -690,22 +689,24 @@ pub const Label = struct {
     wrap: bool = false,
     image: ?*const Pixmap = null,
     image_position: ImagePosition = .no_image,
-    /// WMSetWidgetBackgroundColor.
+    /// WMSetWidgetBackgroundColor; none draws on what is under the label.
     back: ?Rgb = null,
     /// Unmapped.
     hidden: bool = false,
 
+    /// Paints the label on its background colour, or without one on what
+    /// is under it (a panel, or a list's row).
     pub fn paint(l: *const Label, scr: *const Screen, cv: Canvas) void {
         const s = Sub.begin(cv, l.rect) catch return;
         defer s.commit();
-        // A label's window background is its background colour.
-        fill(s.cv, 0, 0, l.rect.w, l.rect.h, l.back orelse gray);
-        paintTextAndImage(s.cv, l.wrap, l.text_color, l.font orelse scr.normal_font, l.relief, l.text, l.alignment, l.image, l.image_position, l.back, 0);
+        if (l.back) |b| fill(s.cv, 0, 0, l.rect.w, l.rect.h, b);
+        placeTextAndImage(s.cv, l.wrap, l.text_color, l.font orelse scr.normal_font, l.relief != .flat, l.text, l.alignment, l.image, l.image_position, 0);
+        drawRelief(s.cv, 0, 0, l.rect.w, l.rect.h, l.relief);
     }
 };
 
-/// WMFrame, with its title at the top (WTPAtTop) in `font`, the
-/// screen's normal font.
+/// WMFrame: an etched square border, with its title at the top left in
+/// `font` (the screen's bold font, for a group of options).
 pub const Frame = struct {
     rect: Rect,
     relief: Relief = .groove,
@@ -715,29 +716,27 @@ pub const Frame = struct {
     /// WMSetBalloonTextForView.
     balloon: ?[]const u8 = null,
 
-    /// paintFrame.
     pub fn paint(f: *const Frame, cv: Canvas) void {
         const s = Sub.begin(cv, f.rect) catch return;
         defer s.commit();
         const title = f.title orelse "";
         const fnt = f.font orelse {
-            drawReliefWith(s.cv, 0, 0, f.rect.w, f.rect.h, f.relief, black, dark_gray, gray, white);
+            drawRelief(s.cv, 0, 0, f.rect.w, f.rect.h, f.relief);
             return;
         };
         const th: i32 = if (title.len > 0) @intCast(fnt.height) else 0;
         const fy = @divTrunc(th, 2);
-        drawReliefWith(s.cv, 0, fy, f.rect.w, f.rect.h - fy, f.relief, black, dark_gray, gray, white);
+        drawRelief(s.cv, 0, fy, f.rect.w, f.rect.h - fy, f.relief);
         if (title.len == 0) return;
-        // The relief is clipped out of the title's rectangle, where the
-        // title is drawn on the background.
+        // The border is broken where the title is drawn on the background.
         const tw = textWidth(fnt, title);
-        const tx = @divTrunc(f.rect.w - tw, 2);
-        fill(s.cv, tx, 0, tw, th, gray);
+        const tx = 10;
+        fill(s.cv, tx - 4, 0, tw + 8, th, gray);
         drawString(s.cv, fnt, black, tx, 0, title);
     }
 };
 
-/// WMButton.
+/// WMButton, drawn as Haiku draws its controls.
 pub const Button = struct {
     rect: Rect = .{ .w = 60, .h = 24 },
     text: ?[]const u8 = null,
@@ -756,11 +755,21 @@ pub const Button = struct {
     selected: bool = false,
     pushed: bool = false,
     enabled: bool = true,
+    /// The button Return presses, drawn with a focus-coloured ring.
+    default: bool = false,
+    /// A switch's check box or a radio button's circle, drawn left of the
+    /// text, checked while `selected`.
+    mark: Mark = .none,
     /// WMGroupButtons: radio buttons with the same nonzero group.
     group: u8 = 0,
     hidden: bool = false,
     /// WMSetBalloonTextForView.
     balloon: ?[]const u8 = null,
+
+    pub const Mark = enum { none, check, radio };
+
+    /// The side of a check box or radio button.
+    pub const mark_size = 14;
 
     /// WMCreateCommandButton (WBTMomentaryPush).
     pub fn command(rect: Rect, text: []const u8) Button {
@@ -769,13 +778,13 @@ pub const Button = struct {
 
     /// WMCreateSwitchButton (WBTSwitch).
     pub fn switchButton(scr: *const Screen, rect: Rect, text: []const u8) Button {
+        _ = scr;
         return .{
             .rect = rect,
             .text = text,
             .state_change = true,
             .bordered = false,
-            .image = &scr.check_off,
-            .alt_image = &scr.check_on,
+            .mark = .check,
             .alignment = .left,
             .image_position = .left,
         };
@@ -784,49 +793,82 @@ pub const Button = struct {
     /// WMCreateRadioButton (WBTRadio).
     pub fn radio(scr: *const Screen, rect: Rect, text: []const u8) Button {
         var b = switchButton(scr, rect, text);
-        b.image = &scr.radio_off;
-        b.alt_image = &scr.radio_on;
+        b.mark = .radio;
         return b;
     }
 
-    /// paintButton.
     pub fn paint(b: *const Button, scr: *const Screen, cv: Canvas) void {
         const s = Sub.begin(cv, b.rect) catch return;
         defer s.commit();
-        var text_color = if (b.enabled) black else dark_gray;
-        var back: ?Rgb = null;
+        const w = b.rect.w;
+        const h = b.rect.h;
+        const text_color = if (b.enabled) black else disabled;
+        const f = b.font orelse scr.normal_font;
+        const down = (b.pushed and b.push_in) or (b.selected and (b.state_push or b.state_light));
+        if (b.mark != .none) {
+            fill(s.cv, 0, 0, w, h, gray);
+            // The mark takes the place WINGs gives the switch's image.
+            placeTextAndImage(s.cv, true, text_color, f, false, b.text, b.alignment, &mark_slot, .left, 0);
+            paintMark(s.cv, b.mark, 0, @divTrunc(h - mark_size, 2), b.selected, b.pushed, b.enabled);
+            return;
+        }
+        if (!b.bordered) {
+            var image = b.image;
+            if ((b.selected and b.state_change) or (b.pushed and b.push_change)) {
+                if (b.alt_image) |alt| image = alt;
+            }
+            paintTextAndImage(s.cv, true, text_color, f, .flat, b.text, b.alignment, image, b.image_position, if (down) selection_back else null, 0);
+            return;
+        }
+        fill(s.cv, 0, 0, w, h, gray);
+        // A default button's ring, with a pixel of the panel inside it.
+        const inset: i32 = if (b.default) 2 else 0;
+        if (b.default) {
+            const ring = Corners.save(s.cv, 0, 0, w, h);
+            rectangle(s.cv, 0, 0, w - 1, h - 1, focus);
+            rectangle(s.cv, 1, 1, w - 3, h - 3, gray);
+            ring.round(s.cv, focus);
+        }
+        buttonFace(s.cv, inset, inset, w - 2 * inset, h - 2 * inset, if (!b.enabled) .disabled else if (down) .pushed else .normal);
         var image = b.image;
-        var offset: i32 = 0;
-        var relief: Relief = if (b.bordered) .raised else .flat;
-        if (b.selected) {
-            if (b.state_light) {
-                back = white;
-                text_color = black;
-            }
-            if (b.state_change) {
-                if (b.alt_image) |a| image = a;
-            }
-            if (b.state_push and b.bordered) {
-                relief = .sunken;
-                offset = 1;
-            }
+        if ((b.selected and b.state_change) or (b.pushed and b.push_change)) {
+            if (b.alt_image) |alt| image = alt;
         }
-        if (b.pushed) {
-            if (b.push_in) {
-                relief = .pushed;
-                offset = 1;
-            }
-            if (b.push_light) {
-                back = white;
-                text_color = black;
-            }
-            if (b.push_change) {
-                if (b.alt_image) |a| image = a;
-            }
-        }
-        paintTextAndImage(s.cv, true, text_color, b.font orelse scr.normal_font, relief, b.text, b.alignment, image, b.image_position, back, offset);
+        placeTextAndImage(s.cv, true, text_color, f, true, b.text, b.alignment, image, b.image_position, 0);
     }
 };
+
+/// Where a switch's mark goes: the size of WINGs' check box image, which
+/// lays out the text beside it, drawing nothing.
+var mark_slot_mask: [16 * 16]bool = @splat(false);
+const mark_slot: Pixmap = .{ .width = 16, .height = 16, .rgb = &.{}, .mask = &mark_slot_mask };
+
+/// A check box or radio button `Button.mark_size` across at (x, y).
+pub fn paintMark(cv: Canvas, m: Button.Mark, x: i32, y: i32, on: bool, pushed: bool, enabled: bool) void {
+    const n = Button.mark_size;
+    const top: Rgb = if (pushed) .{ .r = 0xd4, .g = 0xd4, .b = 0xd4 } else white;
+    const bottom: Rgb = if (pushed) .{ .r = 0xc4, .g = 0xc4, .b = 0xc4 } else .{ .r = 0xec, .g = 0xec, .b = 0xec };
+    const edge = if (enabled) outline else disabled;
+    switch (m) {
+        .none => {},
+        .check => {
+            gradient(cv, x + 1, y + 1, n - 2, n - 2, top, bottom, false);
+            rectangle(cv, x, y, n - 1, n - 1, edge);
+            if (on) checkMark(cv, x, y, n, if (enabled) mark else disabled);
+        },
+        .radio => {
+            const c0 = @as(f32, @floatFromInt(x)) + @as(f32, @floatFromInt(n)) / 2;
+            const c1 = @as(f32, @floatFromInt(y)) + @as(f32, @floatFromInt(n)) / 2;
+            disc(cv, c0, c1, n, edge);
+            disc(cv, c0, c1, n - 2, bottom);
+            disc(cv, c0, c1 - 1, n - 5, top);
+            if (on) {
+                disc(cv, c0, c1, 8, if (enabled) accent_bottom else disabled);
+                disc(cv, c0, c1 - 0.5, 5, if (enabled) accent_top else white);
+            }
+        },
+    }
+}
 
 /// WMTextField: single-line editing, left aligned, bordered and beveled.
 /// The selection runs from `anchor` to `cursor` (WINGs' selection.position
@@ -1144,6 +1186,7 @@ pub const TextField = struct {
         defer s.commit();
         const w = t.rect.w;
         const h = t.rect.h;
+        const corners = Corners.save(s.cv, 0, 0, w, h);
         fill(s.cv, 0, 0, w, h, white);
         const shown = t.text.items[t.view_position..];
         const tx = t.offset_width + 1;
@@ -1155,18 +1198,11 @@ pub const TextField = struct {
         const start = @max(sel.start, t.view_position);
         if (sel.end > start) {
             const rx = tx + t.widthFrom(t.view_position, start);
-            fill(s.cv, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), gray);
+            fill(s.cv, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), selection_back);
             drawString(s.cv, t.font, black, rx, ty, t.text.items[start..sel.end]);
         }
-        // drawRelief, beveled.
-        line(s.cv, 0, 0, w - 1, 0, dark_gray);
-        line(s.cv, 0, 1, w - 2, 1, dark_gray);
-        line(s.cv, 0, 0, 0, h - 2, dark_gray);
-        line(s.cv, 1, 0, 1, h - 3, dark_gray);
-        line(s.cv, 0, h - 1, w - 1, h - 1, white);
-        line(s.cv, 1, h - 2, w - 2, h - 2, gray);
-        line(s.cv, w - 1, 0, w - 1, h - 1, white);
-        line(s.cv, w - 2, 1, w - 2, h - 3, gray);
+        well(s.cv, 0, 0, w, h, t.focused);
+        corners.round(s.cv, if (t.focused) focus else outline);
         if (t.focused and t.cursor_on) {
             // XOR with white.
             const cx = t.widthFrom(t.view_position, t.cursor) + t.offset_width + 1;
@@ -1204,20 +1240,26 @@ pub const PopUpButton = struct {
         return @intCast(p.items.items.len);
     }
 
-    /// paintPopUpButton.
+    /// The width of the part at the right that holds the arrow.
+    const arrow_w = 20;
+
+    /// paintPopUpButton, as Haiku draws a menu field: a button face with
+    /// the choice, and a down arrow behind a divider at the right.
     pub fn paint(p: *const PopUpButton, scr: *const Screen, cv: Canvas) void {
         const s = Sub.begin(cv, p.rect) catch return;
         defer s.commit();
         const w = p.rect.w;
         const h = p.rect.h;
-        fill(s.cv, 0, 0, w, h, gray);
-        drawRelief(s.cv, 0, 0, w, h, .raised);
+        buttonFace(s.cv, 0, 0, w, h, if (p.enabled) .normal else .disabled);
         if (p.selected >= 0 and p.selected < p.count()) {
             const fh: i32 = @intCast(scr.normal_font.height);
-            paintText(s.cv, scr.normal_font, 6, @divTrunc(h - fh, 2), w, .left, if (p.enabled) black else dark_gray, false, p.items.items[@intCast(p.selected)].title);
+            const t = s.cv.clipped(0, 0, w - arrow_w - 2, h);
+            paintText(t, scr.normal_font, 6, @divTrunc(h - fh, 2), w, .left, if (p.enabled) black else disabled, false, p.items.items[@intCast(p.selected)].title);
         }
-        const ind = &scr.popup_indicator;
-        ind.draw(s.cv, w - @as(i32, @intCast(ind.width)) - 4, @divTrunc(h - @as(i32, @intCast(ind.height)), 2));
+        const dx = w - arrow_w;
+        line(s.cv, dx, 4, dx, h - 5, shade);
+        line(s.cv, dx + 1, 4, dx + 1, h - 5, white);
+        arrow(s.cv, .{ .x = dx + 1, .y = 0, .w = arrow_w - 1, .h = h }, .down, 8, if (p.enabled) mark else disabled);
     }
 
     /// The menu's size: the button's width, one button height per item.
@@ -1225,36 +1267,30 @@ pub const PopUpButton = struct {
         return p.rect.h * p.count();
     }
 
-    /// makeMenuPixmap, then paintMenuEntry for `highlighted` (-1: none)
-    /// into a canvas of the menu's size.
+    /// The menu, into a canvas of the menu's size: a light panel in an
+    /// outline, the item under the pointer (`highlighted`, -1: none) on a
+    /// darker band, and a check mark beside the selected item.
     pub fn paintMenu(p: *const PopUpButton, scr: *const Screen, cv: Canvas, highlighted: i32) void {
         const w = p.rect.w;
         const ih = p.rect.h;
         const f = scr.normal_font;
         const yo = @divTrunc(ih - @as(i32, @intCast(f.height)), 2);
-        fill(cv, 0, 0, w, p.menuHeight(), gray);
+        fill(cv, 0, 0, w, p.menuHeight(), menu_back);
         for (p.items.items, 0..) |it, i_| {
             const i: i32 = @intCast(i_);
-            drawRelief(cv, 0, i * ih, w, ih, .raised);
-            paintText(cv, f, 6, i * ih + yo, w, .left, if (it.enabled) black else dark_gray, false, it.title);
-            if (i == p.selected) p.menuIndicator(scr, cv, i);
+            if (i == highlighted) fill(cv, 1, i * ih + 1, w - 2, ih - 2, menu_highlight);
+            paintText(cv, f, menu_indent, i * ih + yo, w - menu_indent, .left, if (it.enabled) black else disabled, false, it.title);
+            if (i == p.selected) checkMark(cv, 4, i * ih + @divTrunc(ih - 14, 2), 14, mark);
         }
-        if (highlighted < 0 or highlighted >= p.count()) return;
-        const y = highlighted * ih;
-        fill(cv, 1, y + 1, w - 3, ih - 3, white);
-        drawRelief(cv, 0, y, w, ih, .raised);
-        paintText(cv, f, 6, y + yo, w, .left, black, false, p.items.items[@intCast(highlighted)].title);
-        if (highlighted == p.selected) p.menuIndicator(scr, cv, highlighted);
-    }
-
-    /// The indicator beside the selected item, copied without its mask.
-    fn menuIndicator(p: *const PopUpButton, scr: *const Screen, cv: Canvas, i: i32) void {
-        var ind = scr.popup_indicator;
-        ind.mask = null;
-        const ih = p.rect.h;
-        ind.draw(cv, p.rect.w - @as(i32, @intCast(ind.width)) - 4, i * ih + @divTrunc(ih - @as(i32, @intCast(ind.height)), 2));
+        rectangle(cv, 0, 0, w - 1, p.menuHeight() - 1, outline);
     }
 };
+
+/// A menu's background and the band behind the item under the pointer.
+pub const menu_back: Rgb = .{ .r = 0xec, .g = 0xec, .b = 0xec };
+pub const menu_highlight: Rgb = .{ .r = 0xbc, .g = 0xbc, .b = 0xbc };
+/// Where a menu item's text starts, after room for a check mark.
+pub const menu_indent = 22;
 
 // ---- wbox.c ----
 
@@ -1494,7 +1530,7 @@ test "pasted text goes on one line and replaces the selection" {
     try std.testing.expectEqual(t.text.items.len, t.cursor);
 }
 
-test "the selection is drawn on gray and the rest on white" {
+test "the selection is drawn on the selection colour and the rest on white" {
     var tf: TestField = undefined;
     try tf.init(200, "aaaa bbbb");
     defer tf.deinit();
@@ -1510,7 +1546,7 @@ test "the selection is drawn on gray and the rest on white" {
     const a_mid = tx + @divTrunc(t.widthFrom(0, 4), 2);
     const b_mid = tx + t.widthFrom(0, 5) + @divTrunc(t.widthFrom(5, 9), 2);
     try std.testing.expectEqual(white, get(cv, a_mid, y));
-    try std.testing.expectEqual(gray, get(cv, b_mid, y));
+    try std.testing.expectEqual(selection_back, get(cv, b_mid, y));
     // Past the selection's end it is white again.
     try std.testing.expectEqual(white, get(cv, tx + t.widthFrom(0, 9) + 2, y));
 }

@@ -92,7 +92,11 @@ pub const Theme = struct {
             .title_colors = .{ color("white"), color("black"), color("white") },
             .resizebar_texture = solid("rgb:aa/aa/aa"),
             .menu_title_texture = solid("black"),
-            .menu_text_texture = solid("rgb:aa/aa/aa"),
+            .menu_text_texture = (try Texture.fromDefaults(gpa, .{ .gradient = .{
+                .direction = .vertical,
+                .from = color("rgb:ee/ee/ee").rgb8(),
+                .to = color("rgb:dc/dc/dc").rgb8(),
+            } }, no_images)).?,
             .icon_back_texture = (try Texture.fromDefaults(gpa, .{ .gradient = .{
                 .direction = .diagonal,
                 .from = color("rgb:a6/a6/b6").rgb8(),
@@ -104,7 +108,7 @@ pub const Theme = struct {
             .menu_title_color = color("white"),
             .menu_text_color = color("black"),
             .menu_disabled_color = color("gray50"),
-            .highlight_color = color("white"),
+            .highlight_color = color("rgb:b4/b4/b4"),
             .highlight_text_color = color("black"),
             .clip_title_color = color("black"),
             .cclip_title_color = color("rgb:61/61/61"),
