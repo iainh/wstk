@@ -10,6 +10,7 @@
 const std = @import("std");
 const c = @import("c");
 const Allocator = std.mem.Allocator;
+pub const Rgb = @import("Color.zig");
 
 /// A plain RGBA image that text is drawn onto: 4 bytes per pixel (R, G, B,
 /// A), rows packed. Colour values are premultiplied, as in an a8r8g8b8 X
@@ -109,7 +110,7 @@ pub const Canvas = struct {
     /// points (a pixel's centre is at +0.5), drawn at device pixels.
     /// Painters keep their 1x pixel art on a canvas that is not logged and
     /// draw this one when it is.
-    pub fn line(cv: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Cap, rgb: [3]u8) void {
+    pub fn line(cv: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Cap, rgb: Rgb) void {
         if (cv.moved()) {
             const o = cv.originF();
             return cv.absolute().line(x0 + o[0], y0 + o[1], x1 + o[0], y1 + o[1], width, cap, rgb);
@@ -132,7 +133,7 @@ pub const Canvas = struct {
         const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(ay, ay + dy) - r - 1))));
         const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(ax, ax + dx) + r + 1))));
         const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(ay, ay + dy) + r + 1))));
-        const src = [4]u8{ rgb[0], rgb[1], rgb[2], 0xff };
+        const src = [4]u8{ rgb.r, rgb.g, rgb.b, 0xff };
         var py = py0;
         while (py < py1) : (py += 1) {
             var px = px0;
@@ -167,7 +168,7 @@ pub const Canvas = struct {
 
     /// An antialiased filled triangle with corners at logical points (a
     /// pixel's centre is at +0.5), drawn at device pixels, as `line` is.
-    pub fn triangle(cv: Canvas, p: [3][2]f32, rgb: [3]u8) void {
+    pub fn triangle(cv: Canvas, p: [3][2]f32, rgb: Rgb) void {
         if (cv.moved()) {
             const o = cv.originF();
             var q = p;
@@ -195,7 +196,7 @@ pub const Canvas = struct {
         const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(d[0][1], @min(d[1][1], d[2][1]))))) - 1);
         const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(d[0][0], @max(d[1][0], d[2][0]))))) + 1);
         const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(d[0][1], @max(d[1][1], d[2][1]))))) + 1);
-        const src = [4]u8{ rgb[0], rgb[1], rgb[2], 0xff };
+        const src = [4]u8{ rgb.r, rgb.g, rgb.b, 0xff };
         var py = py0;
         while (py < py1) : (py += 1) {
             var px = px0;
@@ -226,22 +227,24 @@ pub const Canvas = struct {
     /// x + y >= s1 (logical coordinates), blended between. One colour
     /// when s1 <= s0.
     pub const Ramp = struct {
-        rgb0: [3]u8,
-        rgb1: [3]u8,
+        rgb0: Rgb,
+        rgb1: Rgb,
         s0: f32 = 0,
         s1: f32 = 0,
 
-        pub fn flat(rgb: [3]u8) Ramp {
+        pub fn flat(rgb: Rgb) Ramp {
             return .{ .rgb0 = rgb, .rgb1 = rgb };
         }
 
-        fn at(r: Ramp, s: f32) [3]u8 {
+        fn at(r: Ramp, s: f32) Rgb {
             if (r.s1 <= r.s0) return r.rgb0;
             const t = std.math.clamp((s - r.s0) / (r.s1 - r.s0), 0, 1);
-            var o: [3]u8 = undefined;
-            for (&o, r.rgb0, r.rgb1) |*v, a, b|
-                v.* = @intFromFloat(@round(@as(f32, @floatFromInt(a)) * (1 - t) + @as(f32, @floatFromInt(b)) * t));
-            return o;
+            const f = struct {
+                fn ch(a: u8, b: u8, k: f32) u8 {
+                    return @intFromFloat(@round(@as(f32, @floatFromInt(a)) * (1 - k) + @as(f32, @floatFromInt(b)) * k));
+                }
+            };
+            return .{ .r = f.ch(r.rgb0.r, r.rgb1.r, t), .g = f.ch(r.rgb0.g, r.rgb1.g, t), .b = f.ch(r.rgb0.b, r.rgb1.b, t) };
         }
     };
 
@@ -286,7 +289,7 @@ pub const Canvas = struct {
                 if (a <= 0) continue;
                 const rgb = ramp.at((fx + fy + 1) / s);
                 const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
-                over(cv.pixels[off..][0..4], .{ rgb[0], rgb[1], rgb[2], 0xff }, @splat(@intFromFloat(@round(@min(a, 1) * 255))));
+                over(cv.pixels[off..][0..4], .{ rgb.r, rgb.g, rgb.b, 0xff }, @splat(@intFromFloat(@round(@min(a, 1) * 255))));
             }
         }
     }
@@ -303,7 +306,7 @@ pub const Canvas = struct {
 
     /// Fills the logical rectangle with one colour (alpha ignored),
     /// inside a view's area.
-    pub fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: [3]u8) void {
+    pub fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: Rgb) void {
         if (cv.moved()) return cv.absolute().fillRect(x + cv.origin_x, y + cv.origin_y, w, h, rgb);
         const a = cv.area orelse Clip{ .x0 = x, .y0 = y, .x1 = x + w, .y1 = y + h };
         const x0 = @max(cv.dev(@max(x, a.x0)), 0);
@@ -316,7 +319,7 @@ pub const Canvas = struct {
             var o = (@as(usize, @intCast(yy)) * cv.width + @as(usize, @intCast(x0))) * 4;
             var xx = x0;
             while (xx < x1) : (xx += 1) {
-                cv.pixels[o..][0..4].* = .{ rgb[0], rgb[1], rgb[2], 0xff };
+                cv.pixels[o..][0..4].* = .{ rgb.r, rgb.g, rgb.b, 0xff };
                 o += 4;
             }
         }
@@ -332,6 +335,10 @@ pub const Color = struct {
 
     pub fn rgb8(r: u8, g: u8, b: u8) Color {
         return .{ .red = @as(u16, r) * 0x101, .green = @as(u16, g) * 0x101, .blue = @as(u16, b) * 0x101 };
+    }
+
+    pub fn of(col: Rgb) Color {
+        return rgb8(col.r, col.g, col.b);
     }
 };
 
@@ -531,8 +538,8 @@ pub const DeviceLog = struct {
 
     pub const Op = union(enum) {
         text: struct { font: *WMFont, color: Color, x: i32, y: i32, text: []u8, clip: ?Canvas.Clip },
-        line: struct { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Canvas.Cap, rgb: [3]u8, clip: ?Canvas.Clip },
-        triangle: struct { p: [3][2]f32, rgb: [3]u8, clip: ?Canvas.Clip },
+        line: struct { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Canvas.Cap, rgb: Rgb, clip: ?Canvas.Clip },
+        triangle: struct { p: [3][2]f32, rgb: Rgb, clip: ?Canvas.Clip },
         rect: struct { x0: f32, y0: f32, x1: f32, y1: f32, ramp: Canvas.Ramp, clip: ?Canvas.Clip },
     };
 

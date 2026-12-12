@@ -757,7 +757,7 @@ pub fn Ui(comptime Frame: type) type {
                 const ty = r.y + @divTrunc(body_h - track_h, 2);
                 const mid = kx + @divTrunc(knob_w, 2);
                 wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, wings.accent_top, wings.accent_bottom, false);
-                wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .{ .r = 0xf4, .g = 0xf4, .b = 0xf4 }, wings.white, false);
+                wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .gray(0xf4), wings.white, false);
                 wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, wings.outline);
                 var i: i32 = 0;
                 while (i <= 4) : (i += 1) {
@@ -882,8 +882,8 @@ pub fn scrollerParts(r: Rect, vertical: bool, pos: i32, visible: i32, total: i32
 /// edge is the knob's when they meet.
 pub fn paintScroller(cv: font.Canvas, r: Rect, vertical: bool, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
     const p = scrollerParts(r, vertical, pos, visible, total);
-    const trough: Rgb = .{ .r = 0xc8, .g = 0xc8, .b = 0xc8 };
-    wings.gradient(cv, r.x, r.y, r.w, r.h, .{ .r = 0xbc, .g = 0xbc, .b = 0xbc }, trough, vertical);
+    const trough: Rgb = .gray(0xc8);
+    wings.gradient(cv, r.x, r.y, r.w, r.h, .gray(0xbc), trough, vertical);
     wings.rectangle(cv, r.x, r.y, r.w - 1, r.h - 1, wings.outline);
     if (p.knob) |k| {
         wings.controlFace(cv, k.x, k.y, k.w, k.h, .normal, vertical);

@@ -12,43 +12,36 @@ const font = @import("../render/font.zig");
 const gpa = @import("../alloc.zig").gpa;
 pub const Canvas = font.Canvas;
 
-pub const Rgb = struct {
-    r: u8,
-    g: u8,
-    b: u8,
-
-    pub fn text(col: Rgb) font.Color {
-        return font.Color.rgb8(col.r, col.g, col.b);
-    }
-};
+/// The colour widgets draw in; the canvas's own.
+pub const Rgb = font.Rgb;
 
 /// The screen colours, in place of WINGs' WMWhiteColor, WMBlackColor,
 /// WMGrayColor and WMDarkGrayColor: Haiku's light neutral panel gray,
 /// with a mid gray for dimmed text and the outer edge of reliefs.
-pub const white: Rgb = .{ .r = 0xff, .g = 0xff, .b = 0xff };
-pub const black: Rgb = .{ .r = 0, .g = 0, .b = 0 };
-pub const gray: Rgb = .{ .r = 0xd8, .g = 0xd8, .b = 0xd8 };
-pub const dark_gray: Rgb = .{ .r = 0x80, .g = 0x80, .b = 0x80 };
+pub const white: Rgb = .gray(0xff);
+pub const black: Rgb = .gray(0);
+pub const gray: Rgb = .gray(0xd8);
+pub const dark_gray: Rgb = .gray(0x80);
 
 /// The inner shade of reliefs and the etched lines of group frames.
-pub const shade: Rgb = .{ .r = 0xb0, .g = 0xb0, .b = 0xb0 };
+pub const shade: Rgb = .gray(0xb0);
 /// The one-pixel outline of controls (buttons, fields, check boxes).
-pub const outline: Rgb = .{ .r = 0x8c, .g = 0x8c, .b = 0x8c };
+pub const outline: Rgb = .gray(0x8c);
 /// The text of disabled controls.
-pub const disabled: Rgb = .{ .r = 0x9c, .g = 0x9c, .b = 0x9c };
+pub const disabled: Rgb = .gray(0x9c);
 /// The marks in controls: check marks, arrows, grips.
-pub const mark: Rgb = .{ .r = 0x30, .g = 0x30, .b = 0x30 };
+pub const mark: Rgb = .gray(0x30);
 /// Keyboard focus and the default button's ring (Haiku's navigation
 /// colour).
-pub const focus: Rgb = .{ .r = 0x22, .g = 0x4c, .b = 0xd6 };
+pub const focus: Rgb = .hex(0x224cd6);
 /// The background of selected rows, cells and items.
-pub const selection_back: Rgb = .{ .r = 0xc4, .g = 0xd6, .b = 0xef };
+pub const selection_back: Rgb = .hex(0xc4d6ef);
 /// The edge of a selected item drawn as a highlight box.
-pub const selection_edge: Rgb = .{ .r = 0x8a, .g = 0xa6, .b = 0xd0 };
+pub const selection_edge: Rgb = .hex(0x8aa6d0);
 /// The fill of a slider's track and a chosen radio button's dot: the top
 /// and bottom of its gradient.
-pub const accent_top: Rgb = .{ .r = 0x92, .g = 0xb8, .b = 0xec };
-pub const accent_bottom: Rgb = .{ .r = 0x46, .g = 0x80, .b = 0xd4 };
+pub const accent_top: Rgb = .hex(0x92b8ec);
+pub const accent_bottom: Rgb = .hex(0x4680d4);
 
 pub const Rect = @import("Rect.zig");
 
@@ -112,14 +105,7 @@ pub fn rectangle(cv: Canvas, x: i32, y: i32, w: i32, h: i32, col: Rgb) void {
     line(cv, x + w, y, x + w, y + h, col);
 }
 
-fn mix(a: Rgb, b: Rgb, num: i32, den: i32) Rgb {
-    const f = struct {
-        fn ch(x: u8, y: u8, n: i32, d: i32) u8 {
-            return @intCast(@as(i32, x) + @divTrunc((@as(i32, y) - @as(i32, x)) * n, d));
-        }
-    };
-    return .{ .r = f.ch(a.r, b.r, num, den), .g = f.ch(a.g, b.g, num, den), .b = f.ch(a.b, b.b, num, den) };
-}
+const mix = Rgb.mix;
 
 /// Fills the rectangle with a gradient from `top` to `bottom`, or from
 /// left to right when `across`.
@@ -147,9 +133,9 @@ pub fn controlFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face, acros
 /// A face's gradient, top then bottom, and its outline.
 fn faceColors(face: Face) [3]Rgb {
     return switch (face) {
-        .normal => .{ .{ .r = 0xfa, .g = 0xfa, .b = 0xfa }, .{ .r = 0xdc, .g = 0xdc, .b = 0xdc }, outline },
-        .pushed => .{ .{ .r = 0xc2, .g = 0xc2, .b = 0xc2 }, .{ .r = 0xd4, .g = 0xd4, .b = 0xd4 }, .{ .r = 0x70, .g = 0x70, .b = 0x70 } },
-        .disabled => .{ .{ .r = 0xec, .g = 0xec, .b = 0xec }, .{ .r = 0xe0, .g = 0xe0, .b = 0xe0 }, .{ .r = 0xb8, .g = 0xb8, .b = 0xb8 } },
+        .normal => .{ .gray(0xfa), .gray(0xdc), outline },
+        .pushed => .{ .gray(0xc2), .gray(0xd4), .gray(0x70) },
+        .disabled => .{ .gray(0xec), .gray(0xe0), .gray(0xb8) },
     };
 }
 
@@ -218,8 +204,8 @@ pub fn well(cv: Canvas, x: i32, y: i32, w: i32, h: i32, focused: bool) void {
         return;
     }
     rectangle(cv, x, y, w - 1, h - 1, outline);
-    line(cv, x + 1, y + 1, x + w - 2, y + 1, .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 });
-    line(cv, x + 1, y + 1, x + 1, y + h - 2, .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 });
+    line(cv, x + 1, y + 1, x + w - 2, y + 1, .gray(0xe4));
+    line(cv, x + 1, y + 1, x + 1, y + h - 2, .gray(0xe4));
 }
 
 /// A solid triangle pointing `dir`, about `size` pixels across, centred
@@ -236,7 +222,7 @@ pub fn arrow(cv: Canvas, r: Rect, dir: Direction, size: f32, col: Rgb) void {
         .right => .{ .{ cx - b, cy - a }, .{ cx - b, cy + a }, .{ cx + b + 0.5, cy } },
         .left => .{ .{ cx + b, cy - a }, .{ cx + b, cy + a }, .{ cx - b - 0.5, cy } },
     };
-    cv.triangle(p, .{ col.r, col.g, col.b });
+    cv.triangle(p, col);
 }
 
 /// A check mark in the square of `size` pixels at (x, y).
@@ -244,15 +230,14 @@ pub fn checkMark(cv: Canvas, x: i32, y: i32, size: i32, col: Rgb) void {
     const fx: f32 = @floatFromInt(x);
     const fy: f32 = @floatFromInt(y);
     const s: f32 = @floatFromInt(size);
-    const rgb = .{ col.r, col.g, col.b };
     const w = @max(1.5, s / 7);
-    cv.line(fx + s * 0.22, fy + s * 0.52, fx + s * 0.42, fy + s * 0.74, w, .round, rgb);
-    cv.line(fx + s * 0.42, fy + s * 0.74, fx + s * 0.80, fy + s * 0.24, w, .round, rgb);
+    cv.line(fx + s * 0.22, fy + s * 0.52, fx + s * 0.42, fy + s * 0.74, w, .round, col);
+    cv.line(fx + s * 0.42, fy + s * 0.74, fx + s * 0.80, fy + s * 0.24, w, .round, col);
 }
 
 /// A filled circle `d` pixels across with its centre at (cx, cy).
 pub fn disc(cv: Canvas, cx: f32, cy: f32, d: f32, col: Rgb) void {
-    cv.line(cx, cy, cx, cy, d - 1, .round, .{ col.r, col.g, col.b });
+    cv.line(cx, cy, cx, cy, d - 1, .round, col);
 }
 
 /// Short grip lines across the middle of a scroller knob or slider thumb:
@@ -328,7 +313,7 @@ pub fn textWidth(f: *font.WMFont, text: []const u8) i32 {
 }
 
 pub fn drawString(cv: Canvas, f: *font.WMFont, col: Rgb, x: i32, y: i32, text: []const u8) void {
-    f.drawString(cv, col.text(), x, y, text) catch {};
+    f.drawString(cv, .of(col), x, y, text) catch {};
 }
 
 // ---- wmisc.c ----
@@ -546,8 +531,8 @@ pub const TextField = @import("TextField.zig");
 pub const PopUpButton = @import("PopUpButton.zig");
 
 /// A menu's background and the band behind the item under the pointer.
-pub const menu_back: Rgb = .{ .r = 0xec, .g = 0xec, .b = 0xec };
-pub const menu_highlight: Rgb = .{ .r = 0xbc, .g = 0xbc, .b = 0xbc };
+pub const menu_back: Rgb = .gray(0xec);
+pub const menu_highlight: Rgb = .gray(0xbc);
 /// Where a menu item's text starts, after room for a check mark.
 pub const menu_indent = 22;
 
@@ -630,7 +615,7 @@ test "a view moves what is drawn on it and keeps it inside its rectangle" {
     const v = cv.view(5, 2, 4, 3);
     fill(v, -2, -2, 10, 10, white);
     // A line through the canvas's own drawing, across and past the view.
-    v.line(-10, 1.5, 20, 1.5, 1, .square, .{ 1, 2, 3 });
+    v.line(-10, 1.5, 20, 1.5, 1, .square, .{ .r = 1, .g = 2, .b = 3 });
     for (0..6) |y| for (0..8) |x| {
         const inside = x >= 5 and y >= 2 and y < 5;
         const want: Rgb = if (!inside) black else if (y == 3) .{ .r = 1, .g = 2, .b = 3 } else white;

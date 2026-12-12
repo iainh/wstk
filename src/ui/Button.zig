@@ -137,8 +137,8 @@ const mark_slot: Pixmap = .{ .width = 16, .height = 16, .rgb = &.{}, .mask = &ma
 /// A check box or radio button `Button.mark_size` across at (x, y).
 pub fn paintMark(cv: Canvas, m: Button.Mark, x: i32, y: i32, on: bool, pushed: bool, enabled: bool) void {
     const n = Button.mark_size;
-    const top: Rgb = if (pushed) .{ .r = 0xd4, .g = 0xd4, .b = 0xd4 } else white;
-    const bottom: Rgb = if (pushed) .{ .r = 0xc4, .g = 0xc4, .b = 0xc4 } else .{ .r = 0xec, .g = 0xec, .b = 0xec };
+    const top: Rgb = if (pushed) .gray(0xd4) else white;
+    const bottom: Rgb = if (pushed) .gray(0xc4) else .gray(0xec);
     const edge = if (enabled) outline else disabled;
     switch (m) {
         .none => {},

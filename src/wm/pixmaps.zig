@@ -4,12 +4,13 @@
 const std = @import("std");
 const raster = @import("../render/raster.zig");
 const Canvas = @import("../render/font.zig").Canvas;
+const Rgb = @import("../render/Color.zig");
 
 /// A part of a Pixmap's picture: a rectangle (x0, y0, x1, y1), or a
 /// round-ended line (x0, y0, x1, y1, width), in the pixmap's pixels.
 pub const Shape = union(enum) {
     rect: struct { box: [4]f32, ramp: Canvas.Ramp },
-    line: struct { l: [5]f32, rgb: [3]u8 },
+    line: struct { l: [5]f32, rgb: Rgb },
 
     /// Draws the shape with its top-left corner at (x, y).
     pub fn draw(s: Shape, cv: Canvas, x: f32, y: f32) void {
@@ -138,8 +139,8 @@ pub const pred_kill_strokes = [_][5]f32{ .{ 1, 1, 1, 1, 2 }, .{ 9, 1, 9, 1, 2 },
 
 /// next_close, next_broken_close, next_kill and next_iconify as
 /// Pixmap.shapes: a tile lit from the top left with a dark glyph.
-fn grey(v: u8) [3]u8 {
-    return .{ v, v, v };
+fn grey(v: u8) Rgb {
+    return .gray(v);
 }
 fn box(x0: f32, y0: f32, x1: f32, y1: f32, v: u8) Shape {
     return .{ .rect = .{ .box = .{ x0, y0, x1, y1 }, .ramp = .flat(grey(v)) } };
