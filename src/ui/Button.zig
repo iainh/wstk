@@ -18,6 +18,7 @@ const fill = wings.fill;
 const gradient = wings.gradient;
 const placeTextAndImage = wings.placeTextAndImage;
 const rectangle = wings.rectangle;
+const textHeight = wings.textHeight;
 
 const Button = @This();
 
@@ -101,7 +102,13 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
     fill(v, 0, 0, w, h, pal.gray);
     // The mark takes the place WINGs gives the switch's image.
     placeTextAndImage(v, w, h, true, text_color, f, false, b.text, .left, &mark_slot, .left, 0);
-    paintMark(v, pal, mark, 0, @divTrunc(h - mark_size, 2), st.on, st.pressed, st.enabled);
+    // Beside the label's first line when it wraps over several, as GTK
+    // and Haiku draw it; else centred.
+    const fh: i32 = @intCast(f.height);
+    const th = if (b.text) |t| textHeight(f, t, w - 16 - 5 - 8, true) else fh;
+    const line_h = if (th > fh) fh else h;
+    const top = if (th > fh) @divTrunc(h - th, 2) else 0;
+    paintMark(v, pal, mark, 0, top + @divTrunc(line_h - mark_size, 2), st.on, st.pressed, st.enabled);
 }
 
 /// Where a switch's mark goes: the size of WINGs' check box image, which

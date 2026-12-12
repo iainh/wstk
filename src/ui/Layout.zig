@@ -131,8 +131,13 @@ const Kind = union(enum) {
     grid: Grid,
     stack,
     leaf,
-    wrap: struct { font: *font.WMFont, text: []const u8 },
+    wrap: Wrap,
 };
+
+/// Text wrapped to the width it is given: a wrapping label, or a check
+/// box's label `indent` in, after its mark. Its height is the text's and
+/// `pad`, and at least `min_h`.
+const Wrap = struct { font: *font.WMFont, text: []const u8, indent: i32 = 0, pad: i32 = 0, min_h: i32 = 0 };
 
 /// A grid's columns and rows are nodes outside the tree, which `distribute`
 /// sizes as it does a row's items. The columns are `columns` nodes from
@@ -260,11 +265,29 @@ pub fn label(l: *Layout, parent: Handle, text: []const u8, f: TextFont, o: Optio
 /// given, and no narrower than its longest word.
 pub fn wrapLabel(l: *Layout, parent: Handle, text: []const u8, f: TextFont, o: Options) Allocator.Error!Handle {
     const fnt = l.fontOf(f);
+    return l.wrapped(parent, .{ .font = fnt, .text = text, .min_h = @as(i32, @intCast(fnt.height)) + 1 }, o);
+}
+
+/// A check box or radio button whose label wraps: one row high while
+/// its label fits on a line, taller as its width shrinks, and no
+/// narrower than its longest word, as Qt's and GTK's wrapping check
+/// buttons are.
+pub fn wrapCheckBox(l: *Layout, parent: Handle, text: []const u8, o: Options) Allocator.Error!Handle {
+    const fnt = l.theme.fonts.normal;
+    const row_h = l.theme.metrics.row_height;
+    return l.wrapped(parent, .{ .font = fnt, .text = text, .indent = check_indent, .pad = row_h - @as(i32, @intCast(fnt.height)), .min_h = row_h }, o);
+}
+
+/// Where a check box's label starts: the 16-pixel slot its mark is
+/// drawn in and 5 after it.
+const check_indent = 16 + 5;
+
+fn wrapped(l: *Layout, parent: Handle, w: Wrap, o: Options) Allocator.Error!Handle {
     var longest: i32 = 0;
-    var words = std.mem.tokenizeScalar(u8, text, ' ');
-    while (words.next()) |word| longest = @max(longest, wings.textWidth(fnt, word));
-    const i = try l.add(parent, .{ .wrap = .{ .font = fnt, .text = text } }, o);
-    l.node(i).w = .{ .min = longest + 8, .pref = wings.textWidth(fnt, text) + 8 };
+    var words = std.mem.tokenizeScalar(u8, w.text, ' ');
+    while (words.next()) |word| longest = @max(longest, wings.textWidth(w.font, word));
+    const i = try l.add(parent, .{ .wrap = w }, o);
+    l.node(i).w = .{ .min = w.indent + longest + 8, .pref = w.indent + wings.textWidth(w.font, w.text) + 8 };
     return i;
 }
 
@@ -276,7 +299,7 @@ pub fn button(l: *Layout, parent: Handle, text: []const u8, o: Options) Allocato
 
 /// A check box or radio button with its label.
 pub fn checkBox(l: *Layout, parent: Handle, text: []const u8, o: Options) Allocator.Error!Handle {
-    const w = 16 + 5 + 8 + wings.textWidth(l.theme.fonts.normal, text);
+    const w = check_indent + 8 + wings.textWidth(l.theme.fonts.normal, text);
     return l.control(parent, .{ .min = w, .pref = w }, .fixed(l.theme.metrics.row_height), o);
 }
 
@@ -727,7 +750,7 @@ fn measureHeight(l: *Layout, i: u32) void {
     switch (n.kind) {
         .leaf => {},
         .wrap => |t| {
-            const h = @max(wings.textHeight(t.font, t.text, n.rect.w - 8, true), @as(i32, @intCast(t.font.height)) + 1);
+            const h = @max(wings.textHeight(t.font, t.text, n.rect.w - t.indent - 8, true) + t.pad, t.min_h);
             r = .{ .min = h, .pref = h };
         },
         .box => r = padded(l.measureBox(i, .height), in.top, in.bottom),
@@ -1222,4 +1245,34 @@ test "a form's labels share a column, and a wrapping label grows taller as it na
     const line: i32 = @intCast(theme.fonts.normal.height);
     try testing.expect(heights[0] < 2 * line);
     try testing.expect(heights[1] >= 3 * line);
+}
+
+test "a wrapping check box is a row high while its label fits, and taller as it wraps" {
+    const gpa = testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var theme = Theme.init(&lib, .{}) catch return error.SkipZigTest;
+    defer theme.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const text = "Show the pointer's position when Control is pressed and released";
+    const f = theme.fonts.normal;
+    const fh: i32 = @intCast(f.height);
+    const row_h = theme.metrics.row_height;
+    // Wide enough for one line: a row, as a plain check box.
+    const wide_w = check_indent + 8 + wings.textWidth(f, text);
+    var wide: Layout = try .init(arena.allocator(), &theme, .{ .w = wide_w, .h = 500 }, .{ .@"align" = .start });
+    const one = try wide.wrapCheckBox(wide.root, text, .{ .@"align" = .start });
+    wide.solve();
+    try testing.expectEqual(row_h, wide.rect(one).h);
+    // A third as wide: the label, 21 pixels in after the mark and 4 from
+    // each side, takes its wrapped lines and the row's padding.
+    const narrow_w = @divTrunc(wide_w, 3);
+    var narrow: Layout = try .init(arena.allocator(), &theme, .{ .w = narrow_w, .h = 500 }, .{ .@"align" = .start });
+    const many = try narrow.wrapCheckBox(narrow.root, text, .{ .@"align" = .start });
+    narrow.solve();
+    const lines = @divTrunc(wings.textHeight(f, text, narrow_w - 29, true), fh);
+    try testing.expect(lines >= 3);
+    try testing.expectEqual(lines * fh + row_h - fh, narrow.rect(many).h);
+    try testing.expectEqual(narrow_w, narrow.rect(many).w);
 }
