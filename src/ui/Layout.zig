@@ -434,6 +434,7 @@ fn measureWidth(l: *Layout, i: u32) void {
         },
         .form_row => {},
         .either => {
+            std.debug.assert(l.count(i) == 2);
             const a = l.nodes.items[n.first].w;
             const b = l.nodes.items[l.nodes.items[n.first].next].w;
             r = .{ .min = @min(a.min, b.min), .pref = a.pref };
