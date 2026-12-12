@@ -465,7 +465,7 @@ pub fn Ui(comptime Frame: type) type {
                 var p: wings.PopUpButton = .{ .rect = r, .enabled = enabled };
                 defer p.deinit();
                 for (items) |s| p.add(s);
-                p.selected = if (items.len > 0) @intCast(@min(selected.*, items.len - 1)) else -1;
+                p.selected = if (items.len > 0) @min(selected.*, items.len - 1) else null;
                 p.paint(&ui.scr, ui.cv());
             }
             return changed;
@@ -475,9 +475,9 @@ pub fn Ui(comptime Frame: type) type {
             var p: wings.PopUpButton = .{ .rect = .{ .w = m.rect.w, .h = m.rect.h } };
             defer p.deinit();
             for (m.items.items) |s| p.add(s);
-            p.selected = @intCast(m.selected);
+            p.selected = m.selected;
             const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
-            p.paintMenu(&ui.scr, ui.cv().view(r.x, r.y, r.w, r.h), if (m.highlighted) |h| @intCast(h) else -1);
+            p.paintMenu(&ui.scr, ui.cv().view(r.x, r.y, r.w, r.h), m.highlighted);
         }
 
         // ---- text fields ----
@@ -699,7 +699,7 @@ pub fn Ui(comptime Frame: type) type {
         /// starting at `top` (0 to `max_top`). Clicking the trough pages,
         /// dragging the knob scrolls, and an arrow at each end steps.
         pub fn scroller(ui: *Self, wid: Id, r: Rect, top: *usize, max_top: usize, visible: usize, total: usize) void {
-            const p = scrollerParts(r, true, @intCast(top.*), @intCast(visible), @intCast(total));
+            const p = scrollerParts(r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total));
             if (ui.pressOn(wid +% 2, p.less)) top.* -|= 1;
             if (ui.pressOn(wid +% 3, p.more)) top.* = @min(max_top, top.* + 1);
             if (p.knob) |knob| {
@@ -722,7 +722,7 @@ pub fn Ui(comptime Frame: type) type {
                     .more
                 else
                     .none;
-                paintScroller(ui.cv(), r, true, @intCast(top.*), @intCast(visible), @intCast(total), held);
+                paintScroller(ui.cv(), r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total), held);
             }
         }
 
@@ -756,8 +756,8 @@ pub fn Ui(comptime Frame: type) type {
                 const body_h = r.h - tick_h;
                 const ty = r.y + @divTrunc(body_h - track_h, 2);
                 const mid = kx + @divTrunc(knob_w, 2);
-                wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, wings.accent_top, wings.accent_bottom, false);
-                wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .gray(0xf4), wings.white, false);
+                wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, wings.accent_top, wings.accent_bottom, .vertical);
+                wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .gray(0xf4), wings.white, .vertical);
                 wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, wings.outline);
                 var i: i32 = 0;
                 while (i <= 4) : (i += 1) {
@@ -765,8 +765,8 @@ pub fn Ui(comptime Frame: type) type {
                     wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, wings.outline);
                 }
                 const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
-                wings.controlFace(cvs, knob.x, knob.y, knob.w, knob.h, if (ui.active == wid) .pushed else .normal, true);
-                wings.grip(cvs, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, false, 2);
+                wings.controlFace(cvs, knob.x, knob.y, knob.w, knob.h, if (ui.active == wid) .pushed else .normal, .horizontal);
+                wings.grip(cvs, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, .horizontal, 2);
             }
             return changed;
         }
@@ -805,7 +805,7 @@ pub fn Ui(comptime Frame: type) type {
             if (ui.painting) {
                 const cvs = ui.cv();
                 const down = ui.active == wid and r.contains(ui.mx, ui.my);
-                wings.controlFace(cvs, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, false);
+                wings.controlFace(cvs, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
                 if (selected) {
                     wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, wings.focus);
                     wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, wings.focus);
@@ -849,7 +849,8 @@ pub const ScrollerArrow = enum { none, less, more };
 /// `pos`: an arrow at each end, as Haiku puts them, the trough between,
 /// and the knob in it (none when all of it shows). The knob travels the
 /// whole trough; the arrows, knob and trough share their outlines.
-pub fn scrollerParts(r: Rect, vertical: bool, pos: i32, visible: i32, total: i32) ScrollerParts {
+pub fn scrollerParts(r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i32) ScrollerParts {
+    const vertical = axis == .vertical;
     const a = scroller_width - 1;
     var p: ScrollerParts = undefined;
     if (vertical) {
@@ -880,14 +881,15 @@ pub fn scrollerParts(r: Rect, vertical: bool, pos: i32, visible: i32, total: i32
 /// dimmed when there is nothing to scroll; the `pressed` arrow is drawn
 /// pushed in. Each arrow's face reaches a pixel into the trough, so its
 /// edge is the knob's when they meet.
-pub fn paintScroller(cv: font.Canvas, r: Rect, vertical: bool, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
-    const p = scrollerParts(r, vertical, pos, visible, total);
+pub fn paintScroller(cv: font.Canvas, r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
+    const vertical = axis == .vertical;
+    const p = scrollerParts(r, axis, pos, visible, total);
     const trough: Rgb = .gray(0xc8);
-    wings.gradient(cv, r.x, r.y, r.w, r.h, .gray(0xbc), trough, vertical);
+    wings.gradient(cv, r.x, r.y, r.w, r.h, .gray(0xbc), trough, axis.cross());
     wings.rectangle(cv, r.x, r.y, r.w - 1, r.h - 1, wings.outline);
     if (p.knob) |k| {
-        wings.controlFace(cv, k.x, k.y, k.w, k.h, .normal, vertical);
-        if ((if (vertical) k.h else k.w) >= 14) wings.grip(cv, k, vertical, 3);
+        wings.controlFace(cv, k.x, k.y, k.w, k.h, .normal, axis.cross());
+        if ((if (vertical) k.h else k.w) >= 14) wings.grip(cv, k, axis, 3);
     }
     const col = if (p.knob != null) wings.mark else wings.disabled;
     inline for (.{ p.less, p.more }, .{ true, false }) |ar, less| {
@@ -897,7 +899,7 @@ pub fn paintScroller(cv: font.Canvas, r: Rect, vertical: bool, pos: i32, visible
             if (vertical) f.y -= 1 else f.x -= 1;
         }
         const held = pressed == (if (less) ScrollerArrow.less else ScrollerArrow.more);
-        wings.controlFace(cv, f.x, f.y, f.w, f.h, if (held) .pushed else .normal, vertical);
+        wings.controlFace(cv, f.x, f.y, f.w, f.h, if (held) .pushed else .normal, axis.cross());
         const dir: wings.Direction = if (vertical) (if (less) .up else .down) else (if (less) .left else .right);
         wings.arrow(cv, f, dir, 8, col);
     }

@@ -143,7 +143,7 @@ pub fn paintMark(cv: Canvas, m: Button.Mark, x: i32, y: i32, on: bool, pushed: b
     switch (m) {
         .none => {},
         .check => {
-            gradient(cv, x + 1, y + 1, n - 2, n - 2, top, bottom, false);
+            gradient(cv, x + 1, y + 1, n - 2, n - 2, top, bottom, .vertical);
             rectangle(cv, x, y, n - 1, n - 1, edge);
             if (on) checkMark(cv, x, y, n, if (enabled) wings.mark else disabled);
         },

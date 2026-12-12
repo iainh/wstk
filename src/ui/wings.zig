@@ -107,9 +107,22 @@ pub fn rectangle(cv: Canvas, x: i32, y: i32, w: i32, h: i32, col: Rgb) void {
 
 const mix = Rgb.mix;
 
-/// Fills the rectangle with a gradient from `top` to `bottom`, or from
-/// left to right when `across`.
-pub fn gradient(cv: Canvas, x: i32, y: i32, w: i32, h: i32, top: Rgb, bottom: Rgb, across: bool) void {
+/// A direction on the screen: what a gradient runs along, which way a
+/// scroller or a box lays out.
+pub const Axis = enum {
+    horizontal,
+    vertical,
+
+    /// The other axis.
+    pub fn cross(a: Axis) Axis {
+        return if (a == .horizontal) .vertical else .horizontal;
+    }
+};
+
+/// Fills the rectangle with a gradient from `top` to `bottom` running
+/// `along` the axis: down the rectangle, or across it from the left.
+pub fn gradient(cv: Canvas, x: i32, y: i32, w: i32, h: i32, top: Rgb, bottom: Rgb, along: Axis) void {
+    const across = along == .horizontal;
     const n = if (across) w else h;
     var i: i32 = 0;
     while (i < n) : (i += 1) {
@@ -121,12 +134,12 @@ pub fn gradient(cv: Canvas, x: i32, y: i32, w: i32, h: i32, top: Rgb, bottom: Rg
 /// How a control's face is drawn.
 pub const Face = enum { normal, pushed, disabled };
 
-/// A control's face, as Haiku draws buttons: a soft gradient, lighter at
-/// the top (at the left when `across`), in a square one-pixel outline.
-pub fn controlFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face, across: bool) void {
+/// A control's face, as Haiku draws buttons: a soft gradient `along` the
+/// axis, lighter at the top or the left, in a square one-pixel outline.
+pub fn controlFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face, along: Axis) void {
     const g = faceColors(face);
     if (w <= 2 or h <= 2) return fill(cv, x, y, w, h, g[2]);
-    gradient(cv, x + 1, y + 1, w - 2, h - 2, g[0], g[1], across);
+    gradient(cv, x + 1, y + 1, w - 2, h - 2, g[0], g[1], along);
     rectangle(cv, x, y, w - 1, h - 1, g[2]);
 }
 
@@ -142,7 +155,7 @@ fn faceColors(face: Face) [3]Rgb {
 /// A button's face: `controlFace` with slightly rounded corners.
 pub fn buttonFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face) void {
     const k = Corners.save(cv, x, y, w, h);
-    controlFace(cv, x, y, w, h, face, false);
+    controlFace(cv, x, y, w, h, face, .vertical);
     k.round(cv, faceColors(face)[2]);
 }
 
@@ -242,7 +255,8 @@ pub fn disc(cv: Canvas, cx: f32, cy: f32, d: f32, col: Rgb) void {
 
 /// Short grip lines across the middle of a scroller knob or slider thumb:
 /// dark lines with a light one beside each.
-pub fn grip(cv: Canvas, r: Rect, vertical: bool, lines: i32) void {
+pub fn grip(cv: Canvas, r: Rect, axis: Axis, lines: i32) void {
+    const vertical = axis == .vertical;
     // The dark lines, three pixels apart, are centred in `r` both ways;
     // each has its highlight after it.
     const span = 3 * (lines - 1) + 1;
@@ -547,7 +561,8 @@ pub const BoxItem = struct {
 
 /// rearrange: lays out a box's subviews. `out` receives one rect per item,
 /// relative to the box.
-pub fn boxLayout(width: i32, height: i32, border: i32, horizontal: bool, items: []const BoxItem, out: []Rect) void {
+pub fn boxLayout(width: i32, height: i32, border: i32, axis: Axis, items: []const BoxItem, out: []Rect) void {
+    const horizontal = axis == .horizontal;
     var x = border;
     var y = border;
     var w: i32 = 1;
@@ -597,7 +612,7 @@ pub fn boxLayout(width: i32, height: i32, border: i32, horizontal: bool, items: 
 
 test "box layout puts end items from the far edge" {
     var out: [3]Rect = undefined;
-    boxLayout(400, 44, 10, true, &.{
+    boxLayout(400, 44, 10, .horizontal, &.{
         .{ .min_size = 80, .end = true },
         .{ .min_size = 70, .space = 5, .end = true },
         .{ .min_size = 200 },
