@@ -297,13 +297,18 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
             ui.event = .none;
         },
         .key => |k| {
-            if (k.sym == c.XKB_KEY_Escape) ui.closeMenu() else if (k.sym == c.XKB_KEY_Return or k.sym == c.XKB_KEY_KP_Enter) {
-                if (m.highlighted) |i| ui.chosen = .{ .id = m.id, .index = i };
-                ui.closeMenu();
-            } else if (k.sym == c.XKB_KEY_Down or k.sym == c.XKB_KEY_Up) {
-                const n = m.items.items.len;
-                const cur = m.highlighted orelse m.selected;
-                m.highlighted = if (k.sym == c.XKB_KEY_Down) @min(cur + 1, n - 1) else cur -| 1;
+            switch (k.key) {
+                .escape => ui.closeMenu(),
+                .enter => {
+                    if (m.highlighted) |i| ui.chosen = .{ .id = m.id, .index = i };
+                    ui.closeMenu();
+                },
+                .down, .up => {
+                    const n = m.items.items.len;
+                    const cur = m.highlighted orelse m.selected;
+                    m.highlighted = if (k.key == .down) @min(cur + 1, n - 1) else cur -| 1;
+                },
+                else => {},
             }
             ui.changed = true;
             ui.event = .none;
@@ -515,13 +520,13 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect) Allocator.E
     const focused = ui.focus == id;
     if (focused) switch (ui.event) {
         .key => |k| {
-            if (k.sym == c.XKB_KEY_Return or k.sym == c.XKB_KEY_KP_Enter) {
+            if (k.key == .enter) {
                 result = .submitted;
                 ui.event = .none;
-            } else if (k.sym != c.XKB_KEY_Escape and k.sym != c.XKB_KEY_Tab) {
+            } else if (k.key != .escape and k.key != .tab) {
                 const before = t.text.items.len;
                 const before_hash = std.hash.Wyhash.hash(0, t.text.items);
-                switch (try t.key(ui.gpa, k.sym, .{ .shift = k.mods.shift, .ctrl = k.mods.ctrl }, k.utf8)) {
+                switch (try t.key(ui.gpa, k.key, k.mods)) {
                     .handled => ui.event = .none,
                     else => {},
                 }
@@ -619,9 +624,9 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
     if (ui.focus == null and ui.event == .key) {
         // Arrow keys move the selection of the list under the pointer.
         const k = ui.event.key;
-        if (r.contains(ui.pointer) and count > 0 and (k.sym == c.XKB_KEY_Up or k.sym == c.XKB_KEY_Down)) {
+        if (r.contains(ui.pointer) and count > 0 and (k.key == .up or k.key == .down)) {
             const cur = st.selected orelse 0;
-            st.selected = if (k.sym == c.XKB_KEY_Down) @min(cur + 1, count - 1) else cur -| 1;
+            st.selected = if (k.key == .down) @min(cur + 1, count - 1) else cur -| 1;
             if (st.selected.? < st.top) st.top = st.selected.?;
             if (st.selected.? >= st.top + visible) st.top = st.selected.? + 1 - visible;
             res.clicked = true;
@@ -699,11 +704,11 @@ pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, cells: 
         // Arrow keys move the selection of the grid under the pointer.
         const k = ui.event.key;
         const cur = st.selected orelse 0;
-        const next: ?usize = switch (k.sym) {
-            c.XKB_KEY_Left => cur -| 1,
-            c.XKB_KEY_Right => @min(cur + 1, count - 1),
-            c.XKB_KEY_Up => if (cur >= g.cols) cur - g.cols else cur,
-            c.XKB_KEY_Down => if (cur + g.cols < count) cur + g.cols else cur,
+        const next: ?usize = switch (k.key) {
+            .left => cur -| 1,
+            .right => @min(cur + 1, count - 1),
+            .up => if (cur >= g.cols) cur - g.cols else cur,
+            .down => if (cur + g.cols < count) cur + g.cols else cur,
             else => null,
         };
         if (next) |n| {

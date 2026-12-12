@@ -8,6 +8,7 @@
 const std = @import("std");
 const c = @import("c");
 const wings = @import("wings.zig");
+const keys = @import("keys.zig");
 const look = @import("look.zig");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
@@ -35,8 +36,8 @@ pub const Id = enum(u64) {
     }
 };
 
-/// The modifiers held with a key.
-pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false };
+pub const Mods = keys.Mods;
+pub const Key = keys.Key;
 
 pub const Event = union(enum) {
     none,
@@ -44,7 +45,7 @@ pub const Event = union(enum) {
     press: struct { button: u32, time: u32 },
     release: u32,
     scroll: i32,
-    key: struct { sym: u32, mods: Mods, utf8: []const u8 },
+    key: struct { key: Key, mods: Mods = .{} },
 };
 
 pub const Context = @import("Context.zig");

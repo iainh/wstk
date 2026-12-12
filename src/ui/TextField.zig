@@ -5,8 +5,8 @@
 //! wtextfield.c.
 
 const std = @import("std");
-const c = @import("c");
 const wings = @import("wings.zig");
+const keys = @import("keys.zig");
 const Library = @import("../render/font.zig").Library;
 const WMFont = @import("../render/font.zig").WMFont;
 const Allocator = std.mem.Allocator;
@@ -252,7 +252,8 @@ pub fn setCursor(t: *TextField, pos: usize) void {
     t.anchor = t.cursor;
 }
 
-pub const Mods = struct { shift: bool = false, ctrl: bool = false };
+pub const Mods = keys.Mods;
+pub const Key = keys.Key;
 
 /// What a key did. The clipboard keys ask the caller to copy the
 /// selection, cut it (copy, then `replaceSelection("")`) or paste.
@@ -262,12 +263,12 @@ pub const KeyResult = enum { ignored, handled, copy, cut, paste };
 /// movement extends the selection, any other key ends it. WINGs has no
 /// clipboard keys; these are the usual Control-A, C, X and V, and
 /// Control-Insert, Shift-Insert and Shift-Delete.
-pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8) Allocator.Error!KeyResult {
+pub fn key(t: *TextField, gpa: Allocator, k: Key, mods: Mods) Allocator.Error!KeyResult {
     const items = t.text.items;
     const modified = mods.shift or mods.ctrl;
     var keep = false;
-    switch (sym) {
-        c.XKB_KEY_Left, c.XKB_KEY_KP_Left => {
+    switch (k) {
+        .left => {
             if (t.cursor > 0) {
                 var i = t.cursor - charBackward(items, t.cursor);
                 if (mods.ctrl) {
@@ -281,7 +282,7 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
             }
             keep = mods.shift;
         },
-        c.XKB_KEY_Right, c.XKB_KEY_KP_Right => {
+        .right => {
             if (t.cursor < items.len) {
                 var i = t.cursor;
                 if (mods.ctrl) {
@@ -293,13 +294,13 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
             }
             keep = mods.shift;
         },
-        c.XKB_KEY_Home, c.XKB_KEY_KP_Home => {
+        .home => {
             if (mods.ctrl) return .ignored;
             t.cursor = 0;
             t.view_position = 0;
             keep = mods.shift;
         },
-        c.XKB_KEY_End, c.XKB_KEY_KP_End => {
+        .end => {
             if (mods.ctrl) return .ignored;
             if (t.cursor < items.len) {
                 t.cursor = items.len;
@@ -308,7 +309,7 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
             }
             keep = mods.shift;
         },
-        c.XKB_KEY_BackSpace => {
+        .backspace => {
             if (modified) return .ignored;
             const s = t.selection();
             if (s.end > s.start) {
@@ -318,7 +319,7 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
                 t.delete(t.cursor - n, n);
             }
         },
-        c.XKB_KEY_Delete, c.XKB_KEY_KP_Delete => {
+        .delete => {
             if (mods.shift and !mods.ctrl) return if (t.secure) .ignored else .cut;
             if (modified) return .ignored;
             const s = t.selection();
@@ -328,26 +329,29 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
                 t.delete(t.cursor, charForward(items, t.cursor, items.len));
             }
         },
-        c.XKB_KEY_Insert, c.XKB_KEY_KP_Insert => {
+        .insert => {
             if (mods.ctrl and !mods.shift) return if (t.secure) .ignored else .copy;
             if (mods.shift and !mods.ctrl) return .paste;
             return .ignored;
         },
-        else => {
+        .char => |ch| {
             if (mods.ctrl) {
                 if (mods.shift) return .ignored;
-                switch (sym) {
-                    c.XKB_KEY_a, c.XKB_KEY_A => t.select(0, items.len),
-                    c.XKB_KEY_c, c.XKB_KEY_C => return if (t.secure) .ignored else .copy,
-                    c.XKB_KEY_x, c.XKB_KEY_X => return if (t.secure) .ignored else .cut,
-                    c.XKB_KEY_v, c.XKB_KEY_V => return .paste,
+                switch (ch) {
+                    'a', 'A' => t.select(0, items.len),
+                    'c', 'C' => return if (t.secure) .ignored else .copy,
+                    'x', 'X' => return if (t.secure) .ignored else .cut,
+                    'v', 'V' => return .paste,
                     else => return .ignored,
                 }
                 return .handled;
             }
-            if (utf8.len == 0 or utf8[0] < 0x20 or utf8[0] == 0x7f) return .ignored;
-            try t.replaceSelection(gpa, utf8);
+            if (ch < 0x20 or ch == 0x7f) return .ignored;
+            var buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(ch, &buf) catch return .ignored;
+            try t.replaceSelection(gpa, buf[0..n]);
         },
+        else => return .ignored,
     }
     if (!keep) t.anchor = t.cursor;
     return .handled;
@@ -388,22 +392,22 @@ test "Shift with the cursor keys selects, and typing replaces the selection" {
     const t = &tf.t;
     // Two to the left from the end, then on to the start: the anchor
     // stays at the end.
-    _ = try t.key(test_gpa, c.XKB_KEY_Left, shift, "");
-    _ = try t.key(test_gpa, c.XKB_KEY_Left, shift, "");
+    _ = try t.key(test_gpa, .left, shift);
+    _ = try t.key(test_gpa, .left, shift);
     try std.testing.expectEqualStrings("mp", t.selectedText());
-    _ = try t.key(test_gpa, c.XKB_KEY_Home, shift, "");
+    _ = try t.key(test_gpa, .home, shift);
     try std.testing.expectEqualStrings("ls -l /tmp", t.selectedText());
     // Shift-Right from the start shrinks it from the left.
-    _ = try t.key(test_gpa, c.XKB_KEY_Right, shift, "");
+    _ = try t.key(test_gpa, .right, shift);
     try std.testing.expectEqualStrings("s -l /tmp", t.selectedText());
     // An unshifted movement ends it where the cursor went.
-    _ = try t.key(test_gpa, c.XKB_KEY_Right, .{}, "");
+    _ = try t.key(test_gpa, .right, .{});
     try std.testing.expectEqualStrings("", t.selectedText());
     try std.testing.expectEqual(2, t.cursor);
     // Shift-End, then a typed character replaces the selection.
-    _ = try t.key(test_gpa, c.XKB_KEY_End, shift, "");
+    _ = try t.key(test_gpa, .end, shift);
     try std.testing.expectEqualStrings(" -l /tmp", t.selectedText());
-    try std.testing.expectEqual(.handled, try t.key(test_gpa, c.XKB_KEY_x, .{}, "x"));
+    try std.testing.expectEqual(.handled, try t.key(test_gpa, .{ .char = 'x' }, .{}));
     try std.testing.expectEqualStrings("lsx", t.text.items);
     try std.testing.expectEqualStrings("", t.selectedText());
 }
@@ -414,14 +418,14 @@ test "Backspace and Delete remove the selection, not a character beside it" {
     defer tf.deinit();
     const t = &tf.t;
     t.select(4, 2);
-    _ = try t.key(test_gpa, c.XKB_KEY_BackSpace, .{}, "");
+    _ = try t.key(test_gpa, .backspace, .{});
     try std.testing.expectEqualStrings("abef", t.text.items);
     try std.testing.expectEqual(2, t.cursor);
     t.select(1, 3);
-    _ = try t.key(test_gpa, c.XKB_KEY_Delete, .{}, "");
+    _ = try t.key(test_gpa, .delete, .{});
     try std.testing.expectEqualStrings("af", t.text.items);
     try std.testing.expectEqual(1, t.cursor);
-    _ = try t.key(test_gpa, c.XKB_KEY_Delete, .{}, "");
+    _ = try t.key(test_gpa, .delete, .{});
     try std.testing.expectEqualStrings("a", t.text.items);
 }
 
@@ -430,10 +434,10 @@ test "a selection moves over whole UTF-8 characters" {
     try tf.init(1000, "caf\xc3\xa9 \xe2\x82\xac");
     defer tf.deinit();
     const t = &tf.t;
-    _ = try t.key(test_gpa, c.XKB_KEY_Left, shift, "");
+    _ = try t.key(test_gpa, .left, shift);
     try std.testing.expectEqualStrings("\xe2\x82\xac", t.selectedText());
-    _ = try t.key(test_gpa, c.XKB_KEY_Left, shift, "");
-    _ = try t.key(test_gpa, c.XKB_KEY_Left, shift, "");
+    _ = try t.key(test_gpa, .left, shift);
+    _ = try t.key(test_gpa, .left, shift);
     try std.testing.expectEqualStrings("\xc3\xa9 \xe2\x82\xac", t.selectedText());
 }
 
@@ -442,24 +446,24 @@ test "the control keys select all and ask for the clipboard" {
     try tf.init(1000, "one two");
     defer tf.deinit();
     const t = &tf.t;
-    try std.testing.expectEqual(.handled, try t.key(test_gpa, c.XKB_KEY_a, ctrl, ""));
+    try std.testing.expectEqual(.handled, try t.key(test_gpa, .{ .char = 'a' }, ctrl));
     try std.testing.expectEqualStrings("one two", t.selectedText());
-    try std.testing.expectEqual(.copy, try t.key(test_gpa, c.XKB_KEY_c, ctrl, ""));
-    try std.testing.expectEqual(.cut, try t.key(test_gpa, c.XKB_KEY_x, ctrl, ""));
-    try std.testing.expectEqual(.paste, try t.key(test_gpa, c.XKB_KEY_v, ctrl, ""));
-    try std.testing.expectEqual(.copy, try t.key(test_gpa, c.XKB_KEY_Insert, ctrl, ""));
-    try std.testing.expectEqual(.paste, try t.key(test_gpa, c.XKB_KEY_Insert, shift, ""));
-    try std.testing.expectEqual(.cut, try t.key(test_gpa, c.XKB_KEY_Delete, shift, ""));
+    try std.testing.expectEqual(.copy, try t.key(test_gpa, .{ .char = 'c' }, ctrl));
+    try std.testing.expectEqual(.cut, try t.key(test_gpa, .{ .char = 'x' }, ctrl));
+    try std.testing.expectEqual(.paste, try t.key(test_gpa, .{ .char = 'v' }, ctrl));
+    try std.testing.expectEqual(.copy, try t.key(test_gpa, .insert, ctrl));
+    try std.testing.expectEqual(.paste, try t.key(test_gpa, .insert, shift));
+    try std.testing.expectEqual(.cut, try t.key(test_gpa, .delete, shift));
     // Asking leaves the text and the selection alone.
     try std.testing.expectEqualStrings("one two", t.selectedText());
     // Other control keys are not text.
-    try std.testing.expectEqual(.ignored, try t.key(test_gpa, c.XKB_KEY_q, ctrl, "\x11"));
+    try std.testing.expectEqual(.ignored, try t.key(test_gpa, .{ .char = 'q' }, ctrl));
     try std.testing.expectEqualStrings("one two", t.text.items);
     // A secure field's text cannot be copied or cut, only pasted over.
     t.secure = true;
-    for ([_]struct { u32, TextField.Mods }{ .{ c.XKB_KEY_c, ctrl }, .{ c.XKB_KEY_x, ctrl }, .{ c.XKB_KEY_Insert, ctrl }, .{ c.XKB_KEY_Delete, shift } }) |k|
-        try std.testing.expectEqual(.ignored, try t.key(test_gpa, k[0], k[1], ""));
-    try std.testing.expectEqual(.paste, try t.key(test_gpa, c.XKB_KEY_v, ctrl, ""));
+    for ([_]struct { TextField.Key, TextField.Mods }{ .{ .{ .char = 'c' }, ctrl }, .{ .{ .char = 'x' }, ctrl }, .{ .insert, ctrl }, .{ .delete, shift } }) |k|
+        try std.testing.expectEqual(.ignored, try t.key(test_gpa, k[0], k[1]));
+    try std.testing.expectEqual(.paste, try t.key(test_gpa, .{ .char = 'v' }, ctrl));
     try std.testing.expectEqualStrings("one two", t.text.items);
 }
 
@@ -468,13 +472,13 @@ test "Control with Left and Right moves by words as WINGs does" {
     try tf.init(1000, "ab  cd ef");
     defer tf.deinit();
     const t = &tf.t;
-    _ = try t.key(test_gpa, c.XKB_KEY_Left, ctrl, "");
+    _ = try t.key(test_gpa, .left, ctrl);
     // Back past "ef" to the end of the word before it.
     try std.testing.expectEqual(6, t.cursor);
-    _ = try t.key(test_gpa, c.XKB_KEY_Left, ctrl, "");
+    _ = try t.key(test_gpa, .left, ctrl);
     try std.testing.expectEqual(2, t.cursor);
     // From the end of "ab", over the spaces to the start of "cd".
-    _ = try t.key(test_gpa, c.XKB_KEY_Right, .{ .ctrl = true, .shift = true }, "");
+    _ = try t.key(test_gpa, .right, .{ .ctrl = true, .shift = true });
     try std.testing.expectEqual(4, t.cursor);
     try std.testing.expectEqualStrings("  ", t.selectedText());
 }
@@ -513,7 +517,7 @@ test "dragging past the right edge selects to the end and scrolls" {
     try std.testing.expect(t.view_position > 0);
     try std.testing.expectEqualStrings("abcdefghijklmnopqrstuvwxyz0123456789", t.selectedText());
     // Deleting it all brings the view back to the start.
-    _ = try t.key(test_gpa, c.XKB_KEY_BackSpace, .{}, "");
+    _ = try t.key(test_gpa, .backspace, .{});
     try std.testing.expectEqual(0, t.view_position);
     try std.testing.expectEqualStrings("", t.text.items);
 }

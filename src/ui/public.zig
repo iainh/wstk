@@ -14,6 +14,7 @@ const widgets = @import("widgets.zig");
 pub const Context = @import("Context.zig");
 pub const Event = widgets.Event;
 pub const Mods = widgets.Mods;
+pub const Key = widgets.Key;
 pub const Id = widgets.Id;
 pub const look = @import("look.zig");
 pub const TextField = @import("TextField.zig");
