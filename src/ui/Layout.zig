@@ -320,6 +320,27 @@ pub fn solve(l: *Layout) void {
     l.arrangeHeight(r, l.area.y, l.area.h);
 }
 
+/// The tree's preferred width, its insets included: the width it takes
+/// when nothing is squeezed (GTK's natural width, Qt's sizeHint). Needs
+/// no `solve`.
+pub fn preferredWidth(l: *Layout) i32 {
+    const r: u32 = @intFromEnum(l.root);
+    l.measureWidth(r);
+    return l.nodes.items[r].w.pref;
+}
+
+/// The tree's preferred height at the area's width, its insets included,
+/// so wrapping labels and `either`s count as they would be laid out
+/// there: for sizing a window to its contents. The area's height is not
+/// used, and `solve` is not needed before or after.
+pub fn preferredHeight(l: *Layout) i32 {
+    const r: u32 = @intFromEnum(l.root);
+    l.measureWidth(r);
+    l.arrangeWidth(r, l.area.x, l.area.w);
+    l.measureHeight(r);
+    return l.nodes.items[r].h.pref;
+}
+
 /// Where `h` was laid out; empty for an `either`'s unchosen side.
 pub fn rect(l: *const Layout, h: Handle) Rect {
     return l.nodes.items[@intFromEnum(h)].rect;
@@ -1130,6 +1151,35 @@ test "either lays out its second side when the first's minimum does not fit" {
             try testing.expectEqual(Rect{ .x = 0, .y = 28, .w = 150, .h = 20 }, l.rect(b2));
             try testing.expectEqual(@as(i32, 56), l.rect(after).y);
         }
+    }
+}
+
+test "a layout reports its preferred size, its height as laid out at the area's width" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]i32{ 300, 150 }) |width| {
+        _ = arena.reset(.retain_capacity);
+        var l: Layout = try .init(arena.allocator(), &test_theme, .{ .w = width, .h = 0 }, .{ .inset = .{ .px = 5 }, .spacing = .{ .px = 3 } });
+        _ = try l.leaf(l.root, .{ .min = 40, .pref = 120 }, .fixed(20), .{});
+        const inner = try l.column(l.root, .{ .inset = .{ .px = 4 } });
+        _ = try l.leaf(inner, .fixed(30), .fixed(10), .{});
+        // Side by side at 300, one above the other at 150.
+        const e = try l.either(l.root, .{});
+        const beside = try l.row(e, .{});
+        _ = try l.leaf(beside, .fixed(100), .fixed(20), .{});
+        _ = try l.leaf(beside, .fixed(100), .fixed(20), .{});
+        const below = try l.column(e, .{});
+        _ = try l.leaf(below, .fixed(100), .fixed(20), .{});
+        _ = try l.leaf(below, .fixed(100), .fixed(20), .{});
+        // The insets, the first leaf, the inner column and the either,
+        // with the gaps between them.
+        const either_h: i32 = if (width == 300) 20 else 20 + 8 + 20;
+        try testing.expectEqual(5 + 20 + 3 + (4 + 10 + 4) + 3 + either_h + 5, l.preferredHeight());
+        // The either's first side is the wider, 208.
+        try testing.expectEqual(5 + 208 + 5, l.preferredWidth());
+        // Solving after gives the same height.
+        l.solve();
+        try testing.expectEqual(5 + 20 + 3 + 18 + 3 + either_h + 5, l.nodes.items[@intFromEnum(l.root)].h.pref);
     }
 }
 
