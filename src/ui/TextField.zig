@@ -197,8 +197,10 @@ pub fn insert(t: *TextField, gpa: Allocator, text: []const u8) Allocator.Error!v
     }
 }
 
-/// Typed or pasted text: it replaces the selection.
+/// Typed or pasted text: it replaces the selection. When there is no
+/// memory for the text, the selection stays.
 pub fn replaceSelection(t: *TextField, gpa: Allocator, text: []const u8) Allocator.Error!void {
+    try t.text.ensureUnusedCapacity(gpa, text.len);
     const s = t.selection();
     if (s.end > s.start) t.delete(s.start, s.end - s.start);
     try t.insert(gpa, text);
