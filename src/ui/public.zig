@@ -61,6 +61,15 @@ pub const scrollerParts = widgets.scrollerParts;
 pub const paintScroller = widgets.paintScroller;
 pub const Layout = @import("Layout.zig");
 
+// ---- long lists ----
+
+/// Row heights found by offset and offsets by row in O(log n), for a
+/// view of thousands of rows (`Context.beginRows` keeps one).
+pub const Extents = @import("Extents.zig");
+/// Rectangles placed anywhere, found by the area they meet, for a view
+/// of thousands of icons.
+pub const SpatialIndex = @import("SpatialIndex.zig");
+
 test {
     @import("std").testing.refAllDecls(@This());
 }

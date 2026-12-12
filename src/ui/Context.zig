@@ -14,6 +14,7 @@ const widgets = @import("widgets.zig");
 const look = @import("look.zig");
 const Theme = @import("Theme.zig");
 const Layout = @import("Layout.zig");
+const Extents = @import("Extents.zig");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
 const Allocator = std.mem.Allocator;
@@ -734,6 +735,8 @@ pub const ScrollerOptions = struct {
     visible: usize,
     /// How many rows there are.
     total: usize,
+    /// How far an arrow steps.
+    step: usize = 1,
 };
 
 /// A vertical scroller: the knob shows `o.visible` of `o.total` rows,
@@ -744,8 +747,8 @@ pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, o: ScrollerOptions) 
     const total = o.total;
     const max_top = total -| visible;
     const p = scrollerParts(r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total));
-    if (ui.pressOn(id.child(.less), p.less)) top.* -|= 1;
-    if (ui.pressOn(id.child(.more), p.more)) top.* = @min(max_top, top.* + 1);
+    if (ui.pressOn(id.child(.less), p.less)) top.* -|= o.step;
+    if (ui.pressOn(id.child(.more), p.more)) top.* = @min(max_top, top.* + o.step);
     if (p.knob) |knob| {
         const span = p.trough.h - knob.h;
         if (ui.pressOn(id, knob)) ui.press.y = ui.pointer.y - knob.y;
@@ -786,8 +789,7 @@ pub const Scroll = struct {
     visible: usize = 0,
     total: usize = 0,
     step: i32 = 1,
-    saved_canvas: ?font.Canvas = null,
-    saved_event: ?Event = null,
+    held: Held = .{},
 
     pub fn scrolls(s: *const Scroll) bool {
         return s.total > 0;
@@ -817,18 +819,48 @@ pub fn beginScroll(ui: *Context, id: Id, r: Rect, content_h: i32, top: *usize) S
     // The last step stops where the contents end.
     const offset = @min(@as(i32, @intCast(top.*)) * step, content_h - view.h);
     s.content = .{ .x = view.x, .y = view.y - offset, .w = view.w, .h = content_h };
+    s.held = ui.holdOutside(view);
+    return s;
+}
+
+/// What `holdOutside` set aside, for `giveBack`.
+const Held = struct {
+    canvas: ?font.Canvas = null,
+    event: ?Event = null,
+};
+
+/// Until `giveBack`, the pass paints only inside `view`, and a press or
+/// wheel turn outside it does not reach the widgets called meanwhile.
+fn holdOutside(ui: *Context, view: Rect) Held {
+    var h: Held = .{};
     switch (ui.event) {
         .press, .scroll => if (!view.contains(ui.pointer)) {
-            s.saved_event = ui.event;
+            h.event = ui.event;
             ui.event = .none;
         },
         else => {},
     }
     if (ui.surface) |*sf| {
-        s.saved_canvas = sf.canvas;
+        h.canvas = sf.canvas;
         sf.canvas = sf.canvas.within(view);
     }
-    return s;
+    return h;
+}
+
+/// Paints the whole window again, and gives back the event held outside
+/// the view, such as a press on the view's own scroller.
+fn giveBack(ui: *Context, h: Held) void {
+    if (h.canvas) |cv| ui.surface.?.canvas = cv;
+    if (h.event) |e| if (ui.event == .none) {
+        ui.event = e;
+    };
+}
+
+/// How far one turn of the wheel scrolls a view `page` pixels tall:
+/// GTK's step, the page to the power of 2/3, which is more of a small
+/// page than of a large one.
+fn wheelStep(page: i32) i32 {
+    return @intFromFloat(@round(std.math.pow(f32, @floatFromInt(@max(1, page)), 2.0 / 3.0)));
 }
 
 /// Where a scrolling view's contents show: left of its scroller, a
@@ -840,7 +872,7 @@ fn scrollView(r: Rect) Rect {
 /// Ends the view `s`: the wheel over it scrolls it when its contents did
 /// not take the turn, and its scroller is drawn at its right.
 pub fn endScroll(ui: *Context, s: Scroll) void {
-    if (s.saved_canvas) |cv| ui.surface.?.canvas = cv;
+    ui.giveBack(s.held);
     if (s.scrolls()) {
         const max_top = s.total -| s.visible;
         if (ui.event == .scroll and s.rect.contains(ui.pointer)) {
@@ -852,8 +884,178 @@ pub fn endScroll(ui: *Context, s: Scroll) void {
         const sr: Rect = .{ .x = s.rect.x + s.rect.w - scroller_width, .y = s.rect.y, .w = scroller_width, .h = s.rect.h };
         ui.scroller(s.id, sr, s.top, .{ .visible = s.visible, .total = s.total });
     }
-    if (s.saved_event) |e| if (ui.event == .none) {
-        ui.event = e;
+}
+
+// ---- long lists of rows ----
+
+/// The scroll position and row heights of a `beginRows` view, kept by the
+/// caller from pass to pass.
+pub const RowView = struct {
+    extents: Extents,
+    /// The row at the view's top, and how far down that row the view
+    /// starts. As GTK anchors its lists, the position is kept by row, so
+    /// rows above it measured at last do not move what shows.
+    anchor: usize = 0,
+    offset: i32 = 0,
+    /// The width the rows were measured at; another width measures
+    /// them again.
+    width: i32 = -1,
+
+    /// A row shown, and where, in the window's coordinates.
+    pub const Item = struct { index: usize, rect: Rect };
+
+    /// Rows `estimate` tall until they are measured.
+    pub fn init(estimate: i32) RowView {
+        return .{ .extents = .init(estimate) };
+    }
+
+    pub fn deinit(v: *RowView, gpa: Allocator) void {
+        v.extents.deinit(gpa);
+    }
+
+    /// How far down the rows the view's top is, in pixels.
+    pub fn top(v: *const RowView) i32 {
+        return v.extents.offsetOf(v.anchor) + v.offset;
+    }
+
+    /// Scrolls the view's top to `y` pixels down the rows.
+    pub fn scrollTo(v: *RowView, y: i32) void {
+        const t = @max(0, y);
+        v.anchor = v.extents.indexAt(t);
+        v.offset = t - v.extents.offsetOf(v.anchor);
+    }
+
+    /// Scrolls the least that shows row `i` whole in a view `h` tall, or
+    /// its top when it is taller.
+    pub fn reveal(v: *RowView, i: usize, h: i32) void {
+        const y = v.extents.offsetOf(i);
+        const bottom = y + v.extents.height(i);
+        const t = v.top();
+        if (y < t) v.scrollTo(y) else if (bottom > t + h) v.scrollTo(@min(y, bottom - h));
+    }
+
+    /// The rows' heights may have changed, as when their contents did:
+    /// each is measured again when it next shows.
+    pub fn invalidate(v: *RowView) void {
+        v.extents.forget();
+    }
+};
+
+/// Rows all `h` tall, for `beginRows`.
+pub fn fixedRows(h: i32) FixedRows {
+    return .{ .h = h };
+}
+
+pub const FixedRows = struct {
+    h: i32,
+    pub fn rowHeight(f: FixedRows, _: *Context, _: usize, _: i32) i32 {
+        return f.h;
+    }
+};
+
+/// A view of `r` onto `count` rows, of any height, with a scroller at
+/// its right when they do not fit; as GTK's GtkListView and Qt's
+/// QListView, it costs only the rows that show, so it holds thousands.
+/// `heights.rowHeight(ui, i, width)` measures row `i` laid out `width`
+/// wide, the first time it shows. Call the row's widgets in each rect
+/// `next` gives, then `end`:
+///
+///     var rows = try ui.beginRows(id, r, items.len, &page.view, Context.fixedRows(48));
+///     while (rows.next()) |row| drawRow(ui, items[row.index], row.rect);
+///     rows.end();
+///
+/// While it is open the rows paint only inside the view, and presses and
+/// the wheel outside it do not reach them.
+pub fn beginRows(ui: *Context, id: Id, r: Rect, count: usize, state: *RowView, heights: anytype) Allocator.Error!Rows(@TypeOf(heights)) {
+    state.anchor = @min(state.anchor, count);
+    try state.extents.resize(ui.gpa, count);
+    const scrolls = state.extents.total() > r.h;
+    const view = if (scrolls) scrollView(r) else r;
+    if (view.w != state.width) {
+        state.invalidate();
+        state.width = view.w;
+    }
+    state.scrollTo(std.math.clamp(state.top(), 0, @max(0, state.extents.total() - view.h)));
+    return .{
+        .ui = ui,
+        .id = id,
+        .rect = r,
+        .view = view,
+        .state = state,
+        .heights = heights,
+        .count = count,
+        .i = state.anchor,
+        .y = view.y - state.offset,
+        .scrolls = scrolls,
+        .held = ui.holdOutside(view),
+    };
+}
+
+pub fn Rows(comptime Heights: type) type {
+    return struct {
+        ui: *Context,
+        id: Id,
+        /// The whole view, its scroller included.
+        rect: Rect,
+        /// Where the rows show.
+        view: Rect,
+        state: *RowView,
+        heights: Heights,
+        count: usize,
+        /// The next row, and where it starts.
+        i: usize,
+        y: i32,
+        scrolls: bool,
+        held: Held,
+
+        /// The next row that shows, measured if it was not.
+        pub fn next(it: *@This()) ?RowView.Item {
+            const v = it.state;
+            while (it.i < it.count and it.y < it.view.y + it.view.h) {
+                const i = it.i;
+                if (!v.extents.measured(i)) v.extents.set(i, it.heights.rowHeight(it.ui, i, it.view.w));
+                const h = v.extents.height(i);
+                const y = it.y;
+                it.i += 1;
+                it.y += h;
+                if (it.y <= it.view.y) {
+                    // Measured shorter than its estimate, it no longer
+                    // reaches the view: the view starts in the next.
+                    v.anchor = it.i;
+                    v.offset = it.view.y - it.y;
+                    continue;
+                }
+                return .{ .index = i, .rect = .{ .x = it.view.x, .y = y, .w = it.view.w, .h = h } };
+            }
+            return null;
+        }
+
+        /// Ends the view: the wheel over it scrolls it when its rows did
+        /// not take the turn, and its scroller is drawn at its right.
+        pub fn end(it: *@This()) void {
+            const ui = it.ui;
+            const v = it.state;
+            ui.giveBack(it.held);
+            if (!it.scrolls) return;
+            const total = v.extents.total();
+            const max_top = @max(0, total - it.view.h);
+            var top: usize = @intCast(std.math.clamp(v.top(), 0, max_top));
+            const before = top;
+            if (ui.event == .scroll and it.rect.contains(ui.pointer)) {
+                const d = ui.event.scroll * wheelStep(it.view.h);
+                top = @intCast(std.math.clamp(@as(i32, @intCast(top)) + d, 0, max_top));
+                ui.event = .none;
+                ui.changed = true;
+            }
+            const sr: Rect = .{ .x = it.rect.x + it.rect.w - scroller_width, .y = it.rect.y, .w = scroller_width, .h = it.rect.h };
+            ui.scroller(it.id, sr, &top, .{
+                .visible = @intCast(it.view.h),
+                .total = @intCast(total),
+                // A row, as Qt's and Haiku's lists step.
+                .step = @intCast(@max(1, v.extents.estimate)),
+            });
+            if (top != before) v.scrollTo(@intCast(top));
+        }
     };
 }
 
@@ -1001,7 +1203,7 @@ test "a list row's picture reaches the window at the row, inside it" {
     var window: Window = .{};
     var px: [100 * 100 * 4]u8 = @splat(0);
     const surface: Surface = .{ .canvas = .{ .width = 100, .height = 100, .pixels = &px }, .images = .of(Window, &window) };
-    const Rows = struct {
+    const Pictures = struct {
         picture: *raster.Image,
         pub fn drawRow(rows: @This(), cx: *Context, row: Row) void {
             if (row.index == 1) cx.image(rows.picture, .{ .x = 3, .y = 2, .w = row.rect.w, .h = 8 });
@@ -1010,7 +1212,7 @@ test "a list row's picture reaches the window at the row, inside it" {
     var st: ListState = .{};
     ui.begin(.none, surface);
     // Rows 20 high from (12, 12), inside the list's 2-pixel well.
-    _ = ui.list(.of("l", 0), .{ .x = 10, .y = 10, .w = 50, .h = 80 }, 3, &st, Rows{ .picture = img }, .{ .row_height = 20 });
+    _ = ui.list(.of("l", 0), .{ .x = 10, .y = 10, .w = 50, .h = 80 }, 3, &st, Pictures{ .picture = img }, .{ .row_height = 20 });
     ui.end();
     try std.testing.expectEqual(Rect{ .x = 15, .y = 34, .w = 46, .h = 8 }, window.at);
     try std.testing.expectEqual(font.Canvas.Clip{ .x0 = 12, .y0 = 32, .x1 = 58, .y1 = 52 }, window.shown);
@@ -1114,4 +1316,100 @@ test "a scroll view moves its contents up, and keeps presses outside it from the
     try std.testing.expect(ui.active == null);
     ui.endScroll(s);
     try std.testing.expect(ui.event == .press);
+}
+
+test "a press on a scroll view's own scroller steps it" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const r: Rect = .{ .x = 10, .y = 20, .w = 200, .h = 100 };
+    // The scroller's lower arrow, outside the view its contents show in.
+    const arrow: Point = .{ .x = r.x + r.w - 9, .y = r.y + r.h - 5 };
+    const press: Event = .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } };
+    var top: usize = 0;
+    ui.pointer = arrow;
+    ui.begin(press, null);
+    const s = ui.beginScroll(Id.of("v", 0), r, 400, &top);
+    ui.endScroll(s);
+    try std.testing.expectEqual(@as(usize, 1), top);
+
+    // A rows view's arrow steps a row.
+    var view: RowView = .init(10);
+    defer view.deinit(gpa);
+    ui.begin(press, null);
+    var rs = try ui.beginRows(Id.of("r", 0), r, 100, &view, fixedRows(37));
+    while (rs.next()) |_| {}
+    rs.end();
+    try std.testing.expectEqual(37, view.top());
+}
+
+test "a rows view measures only the rows it shows, and keeps its top row when rows above change" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const Heights = struct {
+        calls: usize = 0,
+        tall: bool = false,
+        pub fn rowHeight(h: *@This(), _: *Context, i: usize, _: i32) i32 {
+            h.calls += 1;
+            const base: i32 = if (i % 3 == 0) 30 else 10;
+            return if (h.tall) base + 20 else base;
+        }
+    };
+    const Shown = struct {
+        first: usize,
+        first_y: i32,
+        n: usize,
+    };
+    const pass = struct {
+        fn run(cx: *Context, v: *RowView, hs: *Heights, ev: Event) !Shown {
+            var out: Shown = .{ .first = 0, .first_y = 0, .n = 0 };
+            cx.begin(ev, null);
+            var rs = try cx.beginRows(Id.of("r", 0), .{ .x = 0, .y = 0, .w = 200, .h = 100 }, 10_000, v, hs);
+            while (rs.next()) |row| {
+                if (out.n == 0) {
+                    out.first = row.index;
+                    out.first_y = row.rect.y;
+                }
+                out.n += 1;
+            }
+            rs.end();
+            return out;
+        }
+    }.run;
+    var hs: Heights = .{};
+    var view: RowView = .init(10);
+    defer view.deinit(gpa);
+
+    // Rows 0 to 5 fill the 100 pixels: 30, 10, 10, 30, 10, 10.
+    var s = try pass(&ui, &view, &hs, .none);
+    try std.testing.expectEqual(Shown{ .first = 0, .first_y = 0, .n = 6 }, s);
+    try std.testing.expectEqual(@as(usize, 6), hs.calls);
+
+    // Far down, only the rows shown are measured.
+    view.scrollTo(view.extents.offsetOf(5000) + 4);
+    s = try pass(&ui, &view, &hs, .none);
+    try std.testing.expectEqual(@as(usize, 5000), s.first);
+    try std.testing.expectEqual(@as(i32, -4), s.first_y);
+    try std.testing.expect(hs.calls < 20);
+
+    // Every row grows: the row at the top stays where it was, though
+    // the 5000 rows above it moved its offset.
+    const before = view.top();
+    hs.tall = true;
+    view.invalidate();
+    s = try pass(&ui, &view, &hs, .none);
+    try std.testing.expectEqual(@as(usize, 5000), s.first);
+    try std.testing.expectEqual(@as(i32, -4), s.first_y);
+    try std.testing.expect(view.top() != before);
+
+    // The wheel scrolls by pixels, GTK's step for a 100-pixel page.
+    const t = view.top();
+    ui.pointer = .{ .x = 50, .y = 50 };
+    _ = try pass(&ui, &view, &hs, .{ .scroll = 1 });
+    try std.testing.expectEqual(t + 22, view.top());
 }
