@@ -121,6 +121,9 @@ pub const FieldState = struct {
     focused: bool = false,
     /// The blinking cursor is showing.
     cursor_on: bool = true,
+    /// Shown dimmed while the field is empty and not focused, such as
+    /// "Search".
+    placeholder: ?[]const u8 = null,
 };
 
 /// `field` at its rectangle, in its own font: its text on white from its scroll position,
@@ -137,6 +140,10 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: F
     const tx = t.offset_width + 1;
     const ty = t.offset_width;
     if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
+    if (st.placeholder) |s| if (t.text.items.len == 0 and !st.focused) {
+        const f = v.clipped(tx, 0, w - 2, h);
+        wings.drawString(f, t.font, pal.dark_gray, tx + 4, ty, s);
+    };
     // The selection, from the view's start at most: its text again,
     // on gray (WMDrawImageString with screen->gray).
     const sel = t.selection();

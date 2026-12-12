@@ -199,6 +199,11 @@ pub fn canvas(ui: *const Context) font.Canvas {
     return ui.surface.?.canvas;
 }
 
+/// Whether the text field `id` has the keyboard.
+pub fn focused(ui: *const Context, id: Id) bool {
+    return ui.focus == id;
+}
+
 /// Whether this pass paints.
 pub fn painting(ui: *const Context) bool {
     return ui.surface != null;
@@ -451,8 +456,14 @@ fn paintMenu(ui: *Context, m: *Menu) void {
 
 pub const FieldResult = enum { none, edited, submitted };
 
+pub const FieldOptions = struct {
+    /// Shown dimmed while the field is empty and does not have the
+    /// keyboard, such as "Search".
+    placeholder: ?[]const u8 = null,
+};
+
 /// A text field. Clicking gives it the keyboard; Return submits.
-pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect) Allocator.Error!FieldResult {
+pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOptions) Allocator.Error!FieldResult {
     t.rect = r;
     var result: FieldResult = .none;
     if (ui.pressOn(id, r)) {
@@ -465,8 +476,8 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect) Allocator.E
         ui.changed = true;
     }
     _ = ui.releaseOf(id);
-    const focused = ui.focus == id;
-    if (focused) switch (ui.event) {
+    const has_focus = ui.focus == id;
+    if (has_focus) switch (ui.event) {
         .key => |k| {
             if (k.key == .enter) {
                 result = .submitted;
@@ -484,7 +495,7 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect) Allocator.E
         },
         else => {},
     };
-    if (ui.painting()) look.textField(ui.canvas(), &ui.theme.palette, t, .{ .focused = focused });
+    if (ui.painting()) look.textField(ui.canvas(), &ui.theme.palette, t, .{ .focused = has_focus, .placeholder = o.placeholder });
     return result;
 }
 
@@ -518,6 +529,25 @@ pub const ListResult = struct {
     clicked: bool = false,
     double_clicked: bool = false,
 };
+
+/// A delegate for `list` and `grid` that calls `f(ctx, ui, row)`, for a
+/// page with more than one list: `ui.list(id, r, n, &st,
+/// Context.delegate(page, Page.drawUsed), .{})`.
+pub fn delegate(ctx: anytype, comptime f: anytype) Delegate(@TypeOf(ctx), f) {
+    return .{ .ctx = ctx };
+}
+
+pub fn Delegate(comptime T: type, comptime f: anytype) type {
+    return struct {
+        ctx: T,
+        pub fn drawRow(d: @This(), ui: *Context, row: Row) void {
+            f(d.ctx, ui, row);
+        }
+        pub fn drawCell(d: @This(), ui: *Context, cell: Row) void {
+            f(d.ctx, ui, cell);
+        }
+    };
+}
 
 /// A row of a list or a cell of a grid, for its delegate to paint.
 pub const Row = struct {
