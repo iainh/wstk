@@ -81,7 +81,7 @@ pub const Mark = enum { check, radio };
 pub const mark_size = 14;
 
 pub fn paint(b: *const Button, fonts: *const Fonts, cv: Canvas) void {
-    const v = cv.view(b.rect.x, b.rect.y, b.rect.w, b.rect.h);
+    const v = cv.view(b.rect);
     const w = b.rect.w;
     const h = b.rect.h;
     const st = b.state;

@@ -24,7 +24,7 @@ hidden: bool = false,
 balloon: ?[]const u8 = null,
 
 pub fn paint(f: *const Frame, cv: Canvas) void {
-    const v = cv.view(f.rect.x, f.rect.y, f.rect.w, f.rect.h);
+    const v = cv.view(f.rect);
     const title = f.title orelse "";
     const fnt = f.font orelse {
         drawRelief(v, 0, 0, f.rect.w, f.rect.h, f.relief);

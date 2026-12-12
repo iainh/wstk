@@ -11,6 +11,8 @@ const std = @import("std");
 const c = @import("c");
 const Allocator = std.mem.Allocator;
 pub const Rgb = @import("Color.zig");
+pub const Rect = @import("Rect.zig");
+pub const Point = @import("Point.zig");
 
 /// A plain RGBA image that text is drawn onto: 4 bytes per pixel (R, G, B,
 /// A), rows packed. Colour values are premultiplied, as in an a8r8g8b8 X
@@ -45,16 +47,31 @@ pub const Canvas = struct {
 
     pub const Clip = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
 
-    /// The part of the canvas at the logical rectangle, as a canvas of its
-    /// own: its (0, 0) is the rectangle's corner, and nothing drawn on it
-    /// leaves the rectangle. It shares the pixels and the log, so drawing
-    /// on it needs no copy.
-    pub fn view(cv: Canvas, x: i32, y: i32, w: i32, h: i32) Canvas {
+    /// A direction on the screen: what a gradient runs along, which way a
+    /// scroller or a box lays out.
+    pub const Axis = enum {
+        horizontal,
+        vertical,
+
+        /// The other axis.
+        pub fn cross(a: Axis) Axis {
+            return if (a == .horizontal) .vertical else .horizontal;
+        }
+    };
+
+    /// The part of the canvas at `r`, as a canvas of its own: its (0, 0)
+    /// is `r`'s corner, and nothing drawn on it leaves `r`. It shares the
+    /// pixels and the log, so drawing on it needs no copy.
+    pub fn view(cv: Canvas, r: Rect) Canvas {
+        const x = r.x;
+        const y = r.y;
+        const w = r.w;
+        const h = r.h;
         var v = cv;
         v.origin_x += x;
         v.origin_y += y;
-        const r: Clip = .{ .x0 = v.origin_x, .y0 = v.origin_y, .x1 = v.origin_x + w, .y1 = v.origin_y + h };
-        v.area = if (cv.area) |a| .{ .x0 = @max(a.x0, r.x0), .y0 = @max(a.y0, r.y0), .x1 = @min(a.x1, r.x1), .y1 = @min(a.y1, r.y1) } else r;
+        const on: Clip = .{ .x0 = v.origin_x, .y0 = v.origin_y, .x1 = v.origin_x + w, .y1 = v.origin_y + h };
+        v.area = if (cv.area) |a| .{ .x0 = @max(a.x0, on.x0), .y0 = @max(a.y0, on.y0), .x1 = @min(a.x1, on.x1), .y1 = @min(a.y1, on.y1) } else on;
         if (cv.clip) |k| v.clip = .{ .x0 = k.x0 - x, .y0 = k.y0 - y, .x1 = k.x1 - x, .y1 = k.y1 - y };
         return v.clipped(0, 0, w, h);
     }
@@ -304,8 +321,87 @@ pub const Canvas = struct {
         return r;
     }
 
+    // ---- pixel art: one logical pixel to one pixel, as X draws ----
+
+    /// The pixels the canvas may set, counted from the pixels' corner:
+    /// all of them, or a view's area.
+    fn drawable(cv: Canvas) Clip {
+        var b: Clip = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(cv.width), .y1 = @intCast(cv.height) };
+        if (cv.area) |a| b = .{ .x0 = @max(b.x0, a.x0), .y0 = @max(b.y0, a.y0), .x1 = @min(b.x1, a.x1), .y1 = @min(b.y1, a.y1) };
+        return b;
+    }
+
+    /// Where `p` is in `pixels`, or null when the canvas may not set it.
+    fn offset(cv: Canvas, p: Point) ?usize {
+        const b = cv.drawable();
+        const px = p.x + cv.origin_x;
+        const py = p.y + cv.origin_y;
+        if (px < b.x0 or py < b.y0 or px >= b.x1 or py >= b.y1) return null;
+        return (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+    }
+
+    /// Whether the canvas may set `p`: it is on the pixels, and in a
+    /// view's area.
+    pub fn sets(cv: Canvas, p: Point) bool {
+        return cv.offset(p) != null;
+    }
+
+    /// Sets one pixel; dropped outside the canvas or a view's area.
+    pub fn put(cv: Canvas, p: Point, col: Rgb) void {
+        const o = cv.offset(p) orelse return;
+        cv.pixels[o..][0..4].* = .{ col.r, col.g, col.b, 0xff };
+    }
+
+    /// One pixel; black outside the canvas or a view's area.
+    pub fn get(cv: Canvas, p: Point) Rgb {
+        const o = cv.offset(p) orelse return .gray(0);
+        return .{ .r = cv.pixels[o], .g = cv.pixels[o + 1], .b = cv.pixels[o + 2] };
+    }
+
+    /// Fills `r` with `col`.
+    pub fn fill(cv: Canvas, r: Rect, col: Rgb) void {
+        const b = cv.drawable();
+        const x0 = @max(r.x + cv.origin_x, b.x0) - cv.origin_x;
+        const x1 = @min(r.x + r.w + cv.origin_x, b.x1) - cv.origin_x;
+        var py = @max(r.y + cv.origin_y, b.y0) - cv.origin_y;
+        while (py < @min(r.y + r.h + cv.origin_y, b.y1) - cv.origin_y) : (py += 1) {
+            var px = x0;
+            while (px < x1) : (px += 1) cv.put(.{ .x = px, .y = py }, col);
+        }
+    }
+
+    /// A one-pixel outline just inside `r`.
+    pub fn outline(cv: Canvas, r: Rect, col: Rgb) void {
+        if (r.w <= 0 or r.h <= 0) return;
+        cv.fill(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, col);
+        cv.fill(.{ .x = r.x, .y = r.y + r.h - 1, .w = r.w, .h = 1 }, col);
+        cv.fill(.{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, col);
+        cv.fill(.{ .x = r.x + r.w - 1, .y = r.y, .w = 1, .h = r.h }, col);
+    }
+
+    /// Fills `r` with a gradient from `top` to `bottom` running `along`
+    /// the axis: down the rectangle, or across it from the left.
+    pub fn gradient(cv: Canvas, r: Rect, top: Rgb, bottom: Rgb, along: Axis) void {
+        const across = along == .horizontal;
+        const n = if (across) r.w else r.h;
+        var i: i32 = 0;
+        while (i < n) : (i += 1) {
+            const col = Rgb.mix(top, bottom, i, @max(n - 1, 1));
+            if (across)
+                cv.fill(.{ .x = r.x + i, .y = r.y, .w = 1, .h = r.h }, col)
+            else
+                cv.fill(.{ .x = r.x, .y = r.y + i, .w = r.w, .h = 1 }, col);
+        }
+    }
+
+    /// `s` in `f` with its top left at `p`, clipped as text is. Text
+    /// that cannot be drawn is left out.
+    pub fn text(cv: Canvas, f: *WMFont, p: Point, col: Rgb, s: []const u8) void {
+        f.drawString(cv, .of(col), p.x, p.y, s) catch {};
+    }
+
     /// Fills the logical rectangle with one colour (alpha ignored),
-    /// inside a view's area.
+    /// inside a view's area, at device pixels.
     pub fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: Rgb) void {
         if (cv.moved()) return cv.absolute().fillRect(x + cv.origin_x, y + cv.origin_y, w, h, rgb);
         const a = cv.area orelse Clip{ .x0 = x, .y0 = y, .x1 = x + w, .y1 = y + h };
@@ -325,6 +421,20 @@ pub const Canvas = struct {
         }
     }
 };
+
+test "an outline is drawn inside its rectangle, in a view's coordinates" {
+    var px: [8 * 8 * 4]u8 = @splat(0);
+    const cv: Canvas = .{ .width = 8, .height = 8, .pixels = &px };
+    const v = cv.view(.{ .x = 1, .y = 2, .w = 6, .h = 5 });
+    const red: Rgb = .hex(0xff0000);
+    v.outline(.{ .x = 1, .y = 1, .w = 3, .h = 2 }, red);
+    // On the pixels: columns 2 to 4, rows 3 and 4, all edge.
+    for (0..8) |y| for (0..8) |x| {
+        const on = x >= 2 and x <= 4 and y >= 3 and y <= 4;
+        const p = cv.get(.{ .x = @intCast(x), .y = @intCast(y) });
+        try std.testing.expectEqual(if (on) red else Rgb.gray(0), p);
+    };
+}
 
 /// XRenderColor: 16 bits per channel, premultiplied by alpha.
 pub const Color = struct {

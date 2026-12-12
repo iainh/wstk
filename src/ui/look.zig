@@ -75,6 +75,47 @@ pub fn label(cv: Canvas, theme: *const Theme, r: Rect, text: []const u8, o: Labe
     l.paint(&theme.fonts, cv);
 }
 
+// ---- shapes that controls are made of ----
+
+pub const Relief = wings.Relief;
+pub const Face = wings.Face;
+pub const Axis = Canvas.Axis;
+pub const Direction = wings.Direction;
+
+/// A relief around `r`: raised, sunken, grooved and so on.
+pub fn relief(cv: Canvas, r: Rect, kind: Relief) void {
+    wings.drawRelief(cv, r.x, r.y, r.w, r.h, kind);
+}
+
+/// A control's face, as Haiku draws buttons and scroller knobs: a soft
+/// gradient `along` the axis in a square one-pixel outline.
+pub fn face(cv: Canvas, r: Rect, kind: Face, along: Axis) void {
+    wings.controlFace(cv, r.x, r.y, r.w, r.h, kind, along);
+}
+
+/// A button's face: `face` down the button, with slightly rounded
+/// corners.
+pub fn buttonFace(cv: Canvas, r: Rect, kind: Face) void {
+    wings.buttonFace(cv, r.x, r.y, r.w, r.h, kind);
+}
+
+/// A white well, such as a list's, in an outline with an inner shadow,
+/// or in a focus ring.
+pub fn well(cv: Canvas, r: Rect, focused: bool) void {
+    wings.well(cv, r.x, r.y, r.w, r.h, focused);
+}
+
+/// A solid triangle pointing `dir`, `size` pixels across, centred in `r`.
+pub const arrow = wings.arrow;
+
+/// A check mark filling the square at `r`'s corner, `r.w` across.
+pub fn checkMark(cv: Canvas, r: Rect, col: Rgb) void {
+    wings.checkMark(cv, r.x, r.y, r.w, col);
+}
+
+/// `lines` grip lines across the middle of `r`, such as a slider's thumb.
+pub const grip = wings.grip;
+
 pub const FieldState = struct {
     /// It has the keyboard: drawn with a focus ring and its cursor.
     focused: bool = false,
@@ -86,7 +127,7 @@ pub const FieldState = struct {
 /// the selection on the selection colour, and the cursor when focused.
 pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: FieldState) void {
     const t = field;
-    const v = cv.view(t.rect.x, t.rect.y, t.rect.w, t.rect.h);
+    const v = cv.view(t.rect);
     const w = t.rect.w;
     const h = t.rect.h;
     const corners = wings.Corners.save(v, 0, 0, w, h);

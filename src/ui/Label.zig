@@ -35,7 +35,7 @@ hidden: bool = false,
 /// Paints the label on its background colour, or without one on what
 /// is under it (a panel, or a list's row).
 pub fn paint(l: *const Label, fonts: *const Fonts, cv: Canvas) void {
-    const v = cv.view(l.rect.x, l.rect.y, l.rect.w, l.rect.h);
+    const v = cv.view(l.rect);
     if (l.back) |b| fill(v, 0, 0, l.rect.w, l.rect.h, b);
     placeTextAndImage(v, l.rect.w, l.rect.h, l.wrap, l.text_color, l.font orelse fonts.normal, l.relief != .flat, l.text, l.alignment, l.image, l.image_position, 0);
     drawRelief(v, 0, 0, l.rect.w, l.rect.h, l.relief);

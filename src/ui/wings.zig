@@ -31,50 +31,24 @@ pub const selection_edge = Palette.default.selection_edge;
 pub const accent_top = Palette.default.accent_top;
 pub const accent_bottom = Palette.default.accent_bottom;
 
-pub const Rect = @import("Rect.zig");
-pub const Point = @import("Point.zig");
+pub const Rect = @import("../render/Rect.zig");
+pub const Point = @import("../render/Point.zig");
 
 // ---- primitive drawing (X requests on a window) ----
 
-/// The pixels `cv` may set, counted from the pixels' corner: all of
-/// them, or a view's area.
-fn drawable(cv: Canvas) font.Canvas.Clip {
-    var b: font.Canvas.Clip = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(cv.width), .y1 = @intCast(cv.height) };
-    if (cv.area) |a| b = .{ .x0 = @max(b.x0, a.x0), .y0 = @max(b.y0, a.y0), .x1 = @min(b.x1, a.x1), .y1 = @min(b.y1, a.y1) };
-    return b;
-}
-
-/// Where (x, y) on `cv` is in `cv.pixels`, or null when `cv` may not set it.
-fn offset(cv: Canvas, x: i32, y: i32) ?usize {
-    const b = drawable(cv);
-    const px = x + cv.origin_x;
-    const py = y + cv.origin_y;
-    if (px < b.x0 or py < b.y0 or px >= b.x1 or py >= b.y1) return null;
-    return (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
-}
-
 /// One pixel, dropped outside the canvas or a view's area.
 pub fn put(cv: Canvas, x: i32, y: i32, col: Rgb) void {
-    const o = offset(cv, x, y) orelse return;
-    cv.pixels[o..][0..4].* = .{ col.r, col.g, col.b, 0xff };
+    cv.put(.{ .x = x, .y = y }, col);
 }
 
 /// One pixel; black outside the canvas or a view's area.
 pub fn get(cv: Canvas, x: i32, y: i32) Rgb {
-    const o = offset(cv, x, y) orelse return black;
-    return .{ .r = cv.pixels[o], .g = cv.pixels[o + 1], .b = cv.pixels[o + 2] };
+    return cv.get(.{ .x = x, .y = y });
 }
 
 /// Fills the rectangle with `col`.
 pub fn fill(cv: Canvas, x: i32, y: i32, w: i32, h: i32, col: Rgb) void {
-    const b = drawable(cv);
-    const x0 = @max(x + cv.origin_x, b.x0) - cv.origin_x;
-    const x1 = @min(x + w + cv.origin_x, b.x1) - cv.origin_x;
-    var py = @max(y + cv.origin_y, b.y0) - cv.origin_y;
-    while (py < @min(y + h + cv.origin_y, b.y1) - cv.origin_y) : (py += 1) {
-        var px = x0;
-        while (px < x1) : (px += 1) put(cv, px, py, col);
-    }
+    cv.fill(.{ .x = x, .y = y, .w = w, .h = h }, col);
 }
 
 /// XDrawLine for horizontal and vertical lines: both end points drawn.
@@ -88,36 +62,17 @@ pub fn line(cv: Canvas, x1: i32, y1: i32, x2: i32, y2: i32, col: Rgb) void {
 
 /// XDrawRectangle: the outline of a (w+1) x (h+1) area.
 pub fn rectangle(cv: Canvas, x: i32, y: i32, w: i32, h: i32, col: Rgb) void {
-    line(cv, x, y, x + w, y, col);
-    line(cv, x, y + h, x + w, y + h, col);
-    line(cv, x, y, x, y + h, col);
-    line(cv, x + w, y, x + w, y + h, col);
+    cv.outline(.{ .x = x, .y = y, .w = w + 1, .h = h + 1 }, col);
 }
 
 const mix = Rgb.mix;
 
-/// A direction on the screen: what a gradient runs along, which way a
-/// scroller or a box lays out.
-pub const Axis = enum {
-    horizontal,
-    vertical,
-
-    /// The other axis.
-    pub fn cross(a: Axis) Axis {
-        return if (a == .horizontal) .vertical else .horizontal;
-    }
-};
+pub const Axis = Canvas.Axis;
 
 /// Fills the rectangle with a gradient from `top` to `bottom` running
 /// `along` the axis: down the rectangle, or across it from the left.
 pub fn gradient(cv: Canvas, x: i32, y: i32, w: i32, h: i32, top: Rgb, bottom: Rgb, along: Axis) void {
-    const across = along == .horizontal;
-    const n = if (across) w else h;
-    var i: i32 = 0;
-    while (i < n) : (i += 1) {
-        const col = mix(top, bottom, i, @max(n - 1, 1));
-        if (across) fill(cv, x + i, y, 1, h, col) else fill(cv, x, y + i, w, 1, col);
-    }
+    cv.gradient(.{ .x = x, .y = y, .w = w, .h = h }, top, bottom, along);
 }
 
 /// How a control's face is drawn.
@@ -162,7 +117,7 @@ pub const Corners = struct {
         var k: Corners = .{ .x = x, .y = y, .w = w, .h = h, .under = undefined };
         for (&k.under, 0..) |*u, i| {
             const p = k.corner(i);
-            u.* = if (offset(cv, p[0], p[1]) != null) get(cv, p[0], p[1]) else gray;
+            u.* = if (cv.sets(.{ .x = p[0], .y = p[1] })) get(cv, p[0], p[1]) else gray;
         }
         return k;
     }
@@ -320,7 +275,7 @@ pub fn textWidth(f: *font.WMFont, text: []const u8) i32 {
 /// Draws `text` with its top at y. Text the font cannot draw is left
 /// out, so a paint does not fail for it.
 pub fn drawString(cv: Canvas, f: *font.WMFont, col: Rgb, x: i32, y: i32, text: []const u8) void {
-    f.drawString(cv, .of(col), x, y, text) catch {};
+    cv.text(f, .{ .x = x, .y = y }, col, text);
 }
 
 // ---- wmisc.c ----
@@ -621,7 +576,7 @@ test "a view moves what is drawn on it and keeps it inside its rectangle" {
     var px: [8 * 6 * 4]u8 = @splat(0);
     const cv: Canvas = .{ .width = 8, .height = 6, .pixels = &px };
     // 4 x 3 at (5, 2): its last column is off the canvas's right edge.
-    const v = cv.view(5, 2, 4, 3);
+    const v = cv.view(.{ .x = 5, .y = 2, .w = 4, .h = 3 });
     fill(v, -2, -2, 10, 10, white);
     // A line through the canvas's own drawing, across and past the view.
     v.line(-10, 1.5, 20, 1.5, 1, .square, .{ .r = 1, .g = 2, .b = 3 });

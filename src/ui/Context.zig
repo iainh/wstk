@@ -428,7 +428,7 @@ pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) A
 
 fn paintMenu(ui: *Context, m: *Menu) void {
     const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
-    look.popUpMenu(ui.canvas().view(r.x, r.y, r.w, r.h), &ui.theme, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
+    look.popUpMenu(ui.canvas().view(r), &ui.theme, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
 }
 
 // ---- text fields ----
@@ -573,7 +573,7 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
             const rr: Rect = .{ .x = inner.x, .y = y, .w = inner.w, .h = @min(row_h, inner.y + inner.h - y) };
             const sel = st.selected == i;
             const saved = ui.surface.?.canvas;
-            const row = saved.view(rr.x, rr.y, rr.w, rr.h);
+            const row = saved.view(rr);
             ui.surface.?.canvas = row;
             defer ui.surface.?.canvas = saved;
             wings.fill(row, 0, 0, rr.w, rr.h, if (sel) ui.theme.palette.selection else ui.theme.palette.white);

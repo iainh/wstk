@@ -60,7 +60,7 @@ pub fn paint(p: *const PopUpButton, fonts: *const Fonts, cv: Canvas) void {
 
 /// A pop-up button at `r` showing `choice`, without a PopUpButton.
 pub fn paintButton(fonts: *const Fonts, cv: Canvas, r: Rect, choice: ?[]const u8, enabled: bool) void {
-    const v = cv.view(r.x, r.y, r.w, r.h);
+    const v = cv.view(r);
     const w = r.w;
     const h = r.h;
     buttonFace(v, 0, 0, w, h, if (enabled) .normal else .disabled);
