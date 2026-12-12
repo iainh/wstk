@@ -396,9 +396,9 @@ pub fn Ui(comptime Frame: type) type {
                 if (ui.active == wid and ui.ev == .motion) ui.changed = true;
             }
             if (ui.painting) {
-                var b = wings.Button.command(r, label_text);
-                b.enabled = enabled;
-                b.pushed = ui.active == wid and r.contains(ui.mx, ui.my);
+                var b: wings.Button = .{ .rect = r, .text = label_text };
+                b.state.enabled = enabled;
+                b.state.pressed = ui.active == wid and r.contains(ui.mx, ui.my);
                 b.paint(&ui.scr, ui.cv());
             }
             return clicked;
@@ -413,8 +413,8 @@ pub fn Ui(comptime Frame: type) type {
                 changed = true;
             }
             if (ui.painting) {
-                var b = wings.Button.switchButton(&ui.scr, r, label_text);
-                b.selected = on.*;
+                var b: wings.Button = .{ .rect = r, .text = label_text, .kind = .check };
+                b.state.on = on.*;
                 b.paint(&ui.scr, ui.cv());
             }
             return changed;
@@ -426,8 +426,8 @@ pub fn Ui(comptime Frame: type) type {
             _ = ui.pressOn(wid, r);
             if (ui.releaseOf(wid) and r.contains(ui.mx, ui.my) and !on) chosen = true;
             if (ui.painting) {
-                var b = wings.Button.radio(&ui.scr, r, label_text);
-                b.selected = on or chosen;
+                var b: wings.Button = .{ .rect = r, .text = label_text, .kind = .{ .radio = 0 } };
+                b.state.on = on or chosen;
                 b.paint(&ui.scr, ui.cv());
             }
             return chosen;
