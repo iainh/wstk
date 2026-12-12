@@ -100,6 +100,12 @@ double_click: bool = false,
 /// Set by a widget when its state changed during an event pass in a
 /// way the paint must show.
 changed: bool = false,
+/// The pass only measures (see `beginMeasure`): a page should start
+/// nothing, such as a search for devices, that only showing it starts.
+measuring: bool = false,
+/// The widest minimum and preferred widths of the layouts solved since
+/// the pass began.
+widths: Layout.Range = .{ .max = 0 },
 
 pub const Menu = struct {
     id: Id,
@@ -142,7 +148,9 @@ pub fn deinit(ui: *Context) void {
 /// `solve` it, then call the widgets at its rects. Call it after
 /// `begin`; the next `begin` frees it.
 pub fn layout(ui: *Context, area: Rect, o: Layout.Options) Allocator.Error!Layout {
-    return .init(ui.arena.allocator(), &ui.theme, area, o);
+    var l: Layout = try .init(ui.arena.allocator(), &ui.theme, area, o);
+    l.report = &ui.widths;
+    return l;
 }
 
 /// `s`'s width in `f`, else the system font.
@@ -219,6 +227,8 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     _ = ui.arena.reset(.retain_capacity);
     ui.event = event;
     ui.surface = surface;
+    ui.measuring = false;
+    ui.widths = .{ .max = 0 };
     if (surface) |sf| ui.window_height = @intFromFloat(@as(f32, @floatFromInt(sf.canvas.height)) / sf.canvas.scale);
     ui.double_click = false;
     if (ui.menu) |*m| switch (event) {
@@ -277,6 +287,14 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
 }
 
 /// Ends the pass: drops the pointer capture on a release nobody took.
+/// Starts a pass that handles no event and paints nothing, to learn how
+/// wide its layouts want to be from `widths` after it: as a window sizes
+/// itself to its contents (GTK's natural size).
+pub fn beginMeasure(ui: *Context) void {
+    ui.begin(.none, null);
+    ui.measuring = true;
+}
+
 pub fn end(ui: *Context) void {
     if (ui.event == .release) ui.active = null;
 }
@@ -946,4 +964,27 @@ test "a grid puts cells in whole rows beside its scroller, and a press selects o
     ui.end();
     try std.testing.expect(res.clicked);
     try std.testing.expectEqual(3, st.selected);
+}
+
+test "a measuring pass notes the widest of the layouts it solves" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    ui.beginMeasure();
+    try std.testing.expect(ui.measuring);
+    var a = try ui.layout(.{ .w = 50, .h = 50 }, .{});
+    _ = try a.leaf(a.root, .{ .min = 120, .pref = 200 }, .fixed(10), .{});
+    a.solve();
+    var b = try ui.layout(.{ .w = 50, .h = 50 }, .{});
+    _ = try b.leaf(b.root, .{ .min = 150, .pref = 160 }, .fixed(10), .{});
+    b.solve();
+    ui.end();
+    try std.testing.expectEqual(150, ui.widths.min);
+    try std.testing.expectEqual(200, ui.widths.pref);
+    // The next pass starts again.
+    ui.begin(.none, null);
+    try std.testing.expect(!ui.measuring);
+    try std.testing.expectEqual(0, ui.widths.pref);
 }

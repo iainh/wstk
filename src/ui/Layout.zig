@@ -38,6 +38,10 @@ nodes: std.ArrayList(Node) = .empty,
 /// The column the page is laid out in, filling the area.
 root: Handle,
 area: Rect,
+/// Where `solve` notes the tree's minimum and preferred widths, the
+/// widest of every layout reporting there: how a window learns how wide
+/// its contents want to be (see `Context.beginMeasure`).
+report: ?*Range = null,
 
 /// A node of the tree, for its rectangle once solved.
 pub const Handle = enum(u32) { _ };
@@ -338,6 +342,11 @@ pub fn list(l: *Layout, parent: Handle, rows: i32, o: Options) Allocator.Error!H
 pub fn solve(l: *Layout) void {
     const r: u32 = @intFromEnum(l.root);
     l.measureWidth(r);
+    if (l.report) |w| {
+        const n = l.nodes.items[r].w;
+        w.min = @max(w.min, n.min);
+        w.pref = @max(w.pref, n.pref);
+    }
     l.arrangeWidth(r, l.area.x, l.area.w);
     l.measureHeight(r);
     l.arrangeHeight(r, l.area.y, l.area.h);
