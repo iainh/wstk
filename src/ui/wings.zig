@@ -44,6 +44,7 @@ pub const accent_top: Rgb = .hex(0x92b8ec);
 pub const accent_bottom: Rgb = .hex(0x4680d4);
 
 pub const Rect = @import("Rect.zig");
+pub const Point = @import("Point.zig");
 
 // ---- primitive drawing (X requests on a window) ----
 

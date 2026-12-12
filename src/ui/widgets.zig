@@ -28,6 +28,7 @@ const Allocator = std.mem.Allocator;
 
 pub const Rect = wings.Rect;
 pub const Rgb = wings.Rgb;
+pub const Point = wings.Point;
 
 pub const Id = u64;
 
@@ -59,14 +60,13 @@ pub fn Ui(comptime Frame: type) type {
         ev: Event = .none,
         painting: bool = false,
         frame: ?*Frame = null,
-        mx: i32 = -1,
-        my: i32 = -1,
+        /// Where the pointer is.
+        pointer: Point = .{ .x = -1, .y = -1 },
 
         /// The widget that has the pointer captured since a press, if any,
         /// and where the press was.
         active: ?Id = null,
-        press_x: i32 = 0,
-        press_y: i32 = 0,
+        press: Point = .{},
         /// The text field with the keyboard.
         focus: ?Id = null,
         /// The open pop-up menu, painted over everything at the end of a pass.
@@ -101,8 +101,8 @@ pub fn Ui(comptime Frame: type) type {
                 return .{ .x = m.rect.x, .y = m.rect.y + @as(i32, @intCast(i)) * m.rect.h, .w = m.rect.w, .h = m.rect.h };
             }
 
-            fn itemAt(m: *const Menu, x: i32, y: i32) ?usize {
-                for (0..m.items.items.len) |i| if (m.itemRect(i).contains(x, y)) return i;
+            fn itemAt(m: *const Menu, p: Point) ?usize {
+                for (0..m.items.items.len) |i| if (m.itemRect(i).contains(p)) return i;
                 return null;
             }
         };
@@ -242,7 +242,7 @@ pub fn Ui(comptime Frame: type) type {
         }
 
         pub fn hover(ui: *const Self, r: Rect) bool {
-            return r.contains(ui.mx, ui.my);
+            return r.contains(ui.pointer);
         }
 
         /// Starts a pass for `ev` at the pointer (x, y). The open menu takes
@@ -254,23 +254,23 @@ pub fn Ui(comptime Frame: type) type {
             ui.double_click = false;
             if (ui.menu) |*m| switch (ev) {
                 .motion => {
-                    const h = m.itemAt(ui.mx, ui.my);
+                    const h = m.itemAt(ui.pointer);
                     if (h != m.highlighted) ui.changed = true;
                     m.highlighted = h;
                     ui.ev = .none;
                 },
                 .press => {
-                    if (m.itemAt(ui.mx, ui.my)) |i| {
+                    if (m.itemAt(ui.pointer)) |i| {
                         ui.chosen = .{ .id = m.id, .index = i };
                     }
                     ui.closeMenu();
                     ui.ev = .none;
                 },
                 .release => {
-                    if (m.itemAt(ui.mx, ui.my)) |i| {
+                    if (m.itemAt(ui.pointer)) |i| {
                         ui.chosen = .{ .id = m.id, .index = i };
                         ui.closeMenu();
-                    } else if (m.dragging and !m.rect.contains(ui.mx, ui.my)) {
+                    } else if (m.dragging and !m.rect.contains(ui.pointer)) {
                         // Released off the menu after pressing the button:
                         // the menu stays open for a click, as WINGs does when
                         // the release is on the button itself.
@@ -309,13 +309,13 @@ pub fn Ui(comptime Frame: type) type {
 
         /// Paints the open menu, which lies over everything (the window's
         /// overlay), and returns its rectangle.
-        pub fn overlay(ui: *Self, frame: *Frame) ?[4]i32 {
+        pub fn overlay(ui: *Self, frame: *Frame) ?Rect {
             if (ui.menu == null) return null;
             const m = &ui.menu.?;
             ui.frame = frame;
             ui.painting = true;
             ui.paintMenu(m);
-            return .{ m.rect.x, m.rect.y, m.rect.w, m.rect.h * @as(i32, @intCast(m.items.items.len)) };
+            return .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
         }
 
         fn closeMenu(ui: *Self) void {
@@ -331,11 +331,10 @@ pub fn Ui(comptime Frame: type) type {
                 .press => |p| p,
                 else => return false,
             };
-            if (p.button != c.BTN_LEFT or !r.contains(ui.mx, ui.my)) return false;
+            if (p.button != c.BTN_LEFT or !r.contains(ui.pointer)) return false;
             ui.ev = .none;
             ui.active = wid;
-            ui.press_x = ui.mx;
-            ui.press_y = ui.my;
+            ui.press = ui.pointer;
             ui.double_click = ui.last_click_id == wid and p.time -% ui.last_click_time < 400;
             ui.last_click_id = wid;
             ui.last_click_time = p.time;
@@ -399,13 +398,13 @@ pub fn Ui(comptime Frame: type) type {
             var clicked = false;
             if (enabled) {
                 _ = ui.pressOn(wid, r);
-                if (ui.releaseOf(wid)) clicked = r.contains(ui.mx, ui.my);
+                if (ui.releaseOf(wid)) clicked = r.contains(ui.pointer);
                 if (ui.active == wid and ui.ev == .motion) ui.changed = true;
             }
             if (ui.painting) {
                 var b: wings.Button = .{ .rect = r, .text = label_text };
                 b.state.enabled = enabled;
-                b.state.pressed = ui.active == wid and r.contains(ui.mx, ui.my);
+                b.state.pressed = ui.active == wid and r.contains(ui.pointer);
                 b.paint(&ui.scr, ui.cv());
             }
             return clicked;
@@ -415,7 +414,7 @@ pub fn Ui(comptime Frame: type) type {
         pub fn checkBox(ui: *Self, wid: Id, r: Rect, label_text: []const u8, on: *bool) bool {
             var changed = false;
             _ = ui.pressOn(wid, r);
-            if (ui.releaseOf(wid) and r.contains(ui.mx, ui.my)) {
+            if (ui.releaseOf(wid) and r.contains(ui.pointer)) {
                 on.* = !on.*;
                 changed = true;
             }
@@ -431,7 +430,7 @@ pub fn Ui(comptime Frame: type) type {
         pub fn radio(ui: *Self, wid: Id, r: Rect, label_text: []const u8, on: bool) bool {
             var chosen = false;
             _ = ui.pressOn(wid, r);
-            if (ui.releaseOf(wid) and r.contains(ui.mx, ui.my) and !on) chosen = true;
+            if (ui.releaseOf(wid) and r.contains(ui.pointer) and !on) chosen = true;
             if (ui.painting) {
                 var b: wings.Button = .{ .rect = r, .text = label_text, .kind = .{ .radio = 0 } };
                 b.state.on = on or chosen;
@@ -492,11 +491,11 @@ pub fn Ui(comptime Frame: type) type {
             var result: FieldResult = .none;
             if (ui.pressOn(wid, r)) {
                 ui.focus = wid;
-                t.press(ui.mx - r.x);
+                t.press(ui.pointer.x - r.x);
                 if (ui.double_click) t.selectClicks(2);
             }
             if (ui.active == wid and ui.ev == .motion) {
-                t.drag(ui.mx - r.x);
+                t.drag(ui.pointer.x - r.x);
                 ui.changed = true;
             }
             _ = ui.releaseOf(wid);
@@ -573,7 +572,7 @@ pub fn Ui(comptime Frame: type) type {
                 const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
                 ui.scroller(wid +% 1, sr, &st.top, max_top, visible, count);
             }
-            if (ui.ev == .scroll and r.contains(ui.mx, ui.my)) {
+            if (ui.ev == .scroll and r.contains(ui.pointer)) {
                 const s = ui.ev.scroll * 3;
                 st.top = if (s < 0) st.top -| @as(usize, @intCast(-s)) else @min(max_top, st.top + @as(usize, @intCast(s)));
                 ui.ev = .none;
@@ -581,7 +580,7 @@ pub fn Ui(comptime Frame: type) type {
             }
             st.top = @min(st.top, max_top);
             if (ui.pressOn(wid, inner)) {
-                const row = st.top + @as(usize, @intCast(@divTrunc(ui.my - inner.y, row_h)));
+                const row = st.top + @as(usize, @intCast(@divTrunc(ui.pointer.y - inner.y, row_h)));
                 if (row < count) {
                     st.selected = row;
                     res.clicked = true;
@@ -592,7 +591,7 @@ pub fn Ui(comptime Frame: type) type {
             if (ui.focus == null and ui.ev == .key) {
                 // Arrow keys move the selection of the list under the pointer.
                 const k = ui.ev.key;
-                if (r.contains(ui.mx, ui.my) and count > 0 and (k.sym == c.XKB_KEY_Up or k.sym == c.XKB_KEY_Down)) {
+                if (r.contains(ui.pointer) and count > 0 and (k.sym == c.XKB_KEY_Up or k.sym == c.XKB_KEY_Down)) {
                     const cur = st.selected orelse 0;
                     st.selected = if (k.sym == c.XKB_KEY_Down) @min(cur + 1, count - 1) else cur -| 1;
                     if (st.selected.? < st.top) st.top = st.selected.?;
@@ -645,7 +644,7 @@ pub fn Ui(comptime Frame: type) type {
                 const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
                 ui.scroller(wid +% 1, sr, &st.top, max_top, visible, g.rows);
             }
-            if (ui.ev == .scroll and r.contains(ui.mx, ui.my)) {
+            if (ui.ev == .scroll and r.contains(ui.pointer)) {
                 const s = ui.ev.scroll;
                 st.top = if (s < 0) st.top -| @as(usize, @intCast(-s)) else @min(max_top, st.top + @as(usize, @intCast(s)));
                 ui.ev = .none;
@@ -654,8 +653,8 @@ pub fn Ui(comptime Frame: type) type {
             st.top = @min(st.top, max_top);
             const shown: Rect = .{ .x = inner.x, .y = inner.y, .w = pitch * cols, .h = @as(i32, @intCast(visible)) * cell_h };
             if (ui.pressOn(wid, shown)) {
-                const col: usize = @intCast(@divTrunc(ui.mx - inner.x, pitch));
-                const i = (st.top + @as(usize, @intCast(@divTrunc(ui.my - inner.y, cell_h)))) * g.cols + col;
+                const col: usize = @intCast(@divTrunc(ui.pointer.x - inner.x, pitch));
+                const i = (st.top + @as(usize, @intCast(@divTrunc(ui.pointer.y - inner.y, cell_h)))) * g.cols + col;
                 if (i < count) {
                     st.selected = i;
                     res.clicked = true;
@@ -663,7 +662,7 @@ pub fn Ui(comptime Frame: type) type {
                 }
             }
             _ = ui.releaseOf(wid);
-            if (ui.focus == null and ui.ev == .key and r.contains(ui.mx, ui.my) and count > 0) {
+            if (ui.focus == null and ui.ev == .key and r.contains(ui.pointer) and count > 0) {
                 // Arrow keys move the selection of the grid under the pointer.
                 const k = ui.ev.key;
                 const cur = st.selected orelse 0;
@@ -706,21 +705,21 @@ pub fn Ui(comptime Frame: type) type {
             if (ui.pressOn(wid +% 3, p.more)) top.* = @min(max_top, top.* + 1);
             if (p.knob) |knob| {
                 const span = p.trough.h - knob.h;
-                if (ui.pressOn(wid, knob)) ui.press_y = ui.my - knob.y;
+                if (ui.pressOn(wid, knob)) ui.press.y = ui.pointer.y - knob.y;
                 if (ui.pressOn(wid +% 4, p.trough)) {
-                    top.* = if (ui.my < knob.y) top.* -| visible else @min(max_top, top.* + visible);
+                    top.* = if (ui.pointer.y < knob.y) top.* -| visible else @min(max_top, top.* + visible);
                 }
                 if (ui.active == wid and ui.ev == .motion and span > 0) {
-                    const pos = std.math.clamp(ui.my - ui.press_y - p.trough.y, 0, span);
+                    const pos = std.math.clamp(ui.pointer.y - ui.press.y - p.trough.y, 0, span);
                     top.* = @intCast(@divTrunc(pos * @as(i32, @intCast(max_top)) + @divTrunc(span, 2), span));
                     ui.changed = true;
                 }
             }
             inline for (.{ wid, wid +% 2, wid +% 3, wid +% 4 }) |w| _ = ui.releaseOf(w);
             if (ui.painting) {
-                const held: ScrollerArrow = if (ui.active == wid +% 2 and p.less.contains(ui.mx, ui.my))
+                const held: ScrollerArrow = if (ui.active == wid +% 2 and p.less.contains(ui.pointer))
                     .less
-                else if (ui.active == wid +% 3 and p.more.contains(ui.mx, ui.my))
+                else if (ui.active == wid +% 3 and p.more.contains(ui.pointer))
                     .more
                 else
                     .none;
@@ -742,7 +741,7 @@ pub fn Ui(comptime Frame: type) type {
                 changed = ui.slideTo(r, span, knob_w, value, min, max);
             }
             if (ui.active == wid and ui.ev == .motion) changed = ui.slideTo(r, span, knob_w, value, min, max);
-            if (ui.ev == .scroll and r.contains(ui.mx, ui.my)) {
+            if (ui.ev == .scroll and r.contains(ui.pointer)) {
                 const step = (max - min) / 50;
                 value.* = std.math.clamp(value.* - @as(f32, @floatFromInt(ui.ev.scroll)) * step, min, max);
                 ui.ev = .none;
@@ -790,7 +789,7 @@ pub fn Ui(comptime Frame: type) type {
         const track_h = 7;
 
         fn slideTo(ui: *Self, r: Rect, span: i32, knob_w: i32, value: *f32, min: f32, max: f32) bool {
-            const pos = std.math.clamp(ui.mx - r.x - 2 - @divTrunc(knob_w, 2), 0, span);
+            const pos = std.math.clamp(ui.pointer.x - r.x - 2 - @divTrunc(knob_w, 2), 0, span);
             const v = min + (max - min) * @as(f32, @floatFromInt(pos)) / @as(f32, @floatFromInt(@max(span, 1)));
             if (v == value.*) return false;
             value.* = v;
@@ -803,10 +802,10 @@ pub fn Ui(comptime Frame: type) type {
         /// focus colour while `selected`. Returns true when clicked.
         pub fn colorWell(ui: *Self, wid: Id, r: Rect, col: Rgb, selected: bool) bool {
             _ = ui.pressOn(wid, r);
-            const clicked = ui.releaseOf(wid) and r.contains(ui.mx, ui.my);
+            const clicked = ui.releaseOf(wid) and r.contains(ui.pointer);
             if (ui.painting) {
                 const cvs = ui.cv();
-                const down = ui.active == wid and r.contains(ui.mx, ui.my);
+                const down = ui.active == wid and r.contains(ui.pointer);
                 wings.controlFace(cvs, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
                 if (selected) {
                     wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, wings.focus);
@@ -822,9 +821,9 @@ pub fn Ui(comptime Frame: type) type {
         /// A press on `r` that a page handles itself (such as the display
         /// arrangement): returns the press position, and captures the pointer
         /// for `wid` until the release.
-        pub fn pressIn(ui: *Self, wid: Id, r: Rect) ?[2]i32 {
+        pub fn pressIn(ui: *Self, wid: Id, r: Rect) ?Point {
             if (!ui.pressOn(wid, r)) return null;
-            return .{ ui.mx, ui.my };
+            return ui.pointer;
         }
 
         /// Whether `wid` holds the pointer and it moved in this pass.
