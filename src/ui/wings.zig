@@ -9,7 +9,7 @@
 const std = @import("std");
 const font = @import("../render/font.zig");
 
-const gpa = @import("../alloc.zig").gpa;
+const Allocator = std.mem.Allocator;
 pub const Canvas = font.Canvas;
 
 /// The colour widgets draw in; the canvas's own.
@@ -281,11 +281,12 @@ pub fn grip(cv: Canvas, r: Rect, axis: Axis, lines: i32) void {
 /// twice; `Canvas.view` copies nothing and suits painters that draw only
 /// through the canvas, but not ones that index its pixels themselves.
 pub const Sub = struct {
+    gpa: Allocator,
     parent: Canvas,
     r: Rect,
     cv: Canvas,
 
-    pub fn begin(parent: Canvas, r: Rect) !Sub {
+    pub fn begin(gpa: Allocator, parent: Canvas, r: Rect) Allocator.Error!Sub {
         const w: u32 = @intCast(@max(r.w, 1));
         const h: u32 = @intCast(@max(r.h, 1));
         const px = try gpa.alloc(u8, @as(usize, w) * h * 4);
@@ -302,11 +303,11 @@ pub const Sub = struct {
                 put(cv, x, y, get(parent, r.x + x, r.y + y));
             }
         }
-        return .{ .parent = parent, .r = r, .cv = cv };
+        return .{ .gpa = gpa, .parent = parent, .r = r, .cv = cv };
     }
 
     pub fn commit(s: Sub) void {
-        defer gpa.free(s.cv.pixels);
+        defer s.gpa.free(s.cv.pixels);
         if (s.r.w <= 0 or s.r.h <= 0) return;
         var y: i32 = 0;
         while (y < s.r.h) : (y += 1) {
@@ -322,10 +323,13 @@ pub const Pixmap = @import("Pixmap.zig");
 pub const FontConfig = @import("FontConfig.zig");
 pub const Screen = @import("Screen.zig");
 
+/// The pen advance of `text` in `f`; 0 when the font cannot measure it.
 pub fn textWidth(f: *font.WMFont, text: []const u8) i32 {
     return f.widthOfString(text) catch 0;
 }
 
+/// Draws `text` with its top at y. Text the font cannot draw is left
+/// out, so a paint does not fail for it.
 pub fn drawString(cv: Canvas, f: *font.WMFont, col: Rgb, x: i32, y: i32, text: []const u8) void {
     f.drawString(cv, .of(col), x, y, text) catch {};
 }

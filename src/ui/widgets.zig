@@ -24,7 +24,7 @@ const wings = @import("wings.zig");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
 
-const gpa = @import("../alloc.zig").gpa;
+const Allocator = std.mem.Allocator;
 
 pub const Rect = wings.Rect;
 pub const Rgb = wings.Rgb;
@@ -47,6 +47,8 @@ pub fn Ui(comptime Frame: type) type {
     return struct {
         const Self = @This();
 
+        /// For the open menu's items.
+        gpa: Allocator,
         scr: wings.Screen,
         /// Bold system fonts for titles: the page title and the sidebar.
         title_font: *font.WMFont,
@@ -90,7 +92,7 @@ pub fn Ui(comptime Frame: type) type {
             /// chooses it, as in WINGs.
             dragging: bool = true,
 
-            fn deinit(m: *Menu) void {
+            fn deinit(m: *Menu, gpa: Allocator) void {
                 for (m.items.items) |s| gpa.free(s);
                 m.items.deinit(gpa);
             }
@@ -113,24 +115,33 @@ pub fn Ui(comptime Frame: type) type {
         /// larger and small print two pixels smaller (18 and 10 at
         /// WINGs' default 12), so all of them follow the system font's
         /// size.
-        pub fn init(lib: *font.Library, config: wings.FontConfig) !Self {
+        pub fn init(gpa: Allocator, lib: *font.Library, config: wings.FontConfig) !Self {
             var scr = try wings.Screen.init(lib, config);
             errdefer scr.deinit();
             const size = config.default_font_size;
             const title_font = try scr.boldSystemFontOfSize(size + 6);
             errdefer title_font.release();
             return .{
+                .gpa = gpa,
                 .scr = scr,
                 .title_font = title_font,
                 .small_font = try scr.systemFontOfSize(@max(9, size - 2)),
             };
         }
 
+        pub fn deinit(ui: *Self) void {
+            if (ui.menu) |*m| m.deinit(ui.gpa);
+            ui.scr.deinit();
+            ui.title_font.release();
+            ui.small_font.release();
+            ui.* = undefined;
+        }
+
         /// Changes the fonts to `config`'s, as `init` makes them, keeping
         /// the rest. The old fonts are released: text fields made with
         /// them need `scr.normal_font` again (see `TextField.setFont`).
         pub fn setFonts(ui: *Self, lib: *font.Library, config: wings.FontConfig) !void {
-            const new = try init(lib, config);
+            const new = try init(ui.gpa, lib, config);
             ui.scr.deinit();
             ui.title_font.release();
             ui.small_font.release();
@@ -225,10 +236,6 @@ pub fn Ui(comptime Frame: type) type {
             return @intCast(f.height);
         }
 
-        /// A Ui on `scr`, whose fonts it shares.
-        pub fn shared(scr: wings.Screen, title_font: *font.WMFont, small_font: *font.WMFont) Self {
-            return .{ .scr = scr, .title_font = title_font, .small_font = small_font };
-        }
 
         pub fn cv(ui: *const Self) font.Canvas {
             return ui.frame.?.cv;
@@ -312,7 +319,7 @@ pub fn Ui(comptime Frame: type) type {
         }
 
         fn closeMenu(ui: *Self) void {
-            if (ui.menu) |*m| m.deinit();
+            if (ui.menu) |*m| m.deinit(ui.gpa);
             ui.menu = null;
             ui.changed = true;
         }
@@ -434,7 +441,7 @@ pub fn Ui(comptime Frame: type) type {
         }
 
         /// A pop-up button over `items`. Returns true when `selected` changed.
-        pub fn popUp(ui: *Self, wid: Id, r: Rect, items: []const []const u8, selected: *usize, enabled: bool) bool {
+        pub fn popUp(ui: *Self, wid: Id, r: Rect, items: []const []const u8, selected: *usize, enabled: bool) Allocator.Error!bool {
             var changed = false;
             if (ui.chosen) |ch| if (ch.id == wid) {
                 ui.chosen = null;
@@ -457,27 +464,22 @@ pub fn Ui(comptime Frame: type) type {
                 const wh: i32 = if (ui.frame) |f| @intCast(f.cv.height) else 10000;
                 if (m.rect.y + total > wh) m.rect.y = wh - total;
                 if (m.rect.y < 0) m.rect.y = 0;
-                for (items) |s| m.items.append(gpa, gpa.dupe(u8, s) catch "") catch {};
-                if (ui.menu) |*old| old.deinit();
+                errdefer m.deinit(ui.gpa);
+                try m.items.ensureTotalCapacity(ui.gpa, items.len);
+                for (items) |s| m.items.appendAssumeCapacity(try ui.gpa.dupe(u8, s));
+                if (ui.menu) |*old| old.deinit(ui.gpa);
                 ui.menu = m;
             }
             if (ui.painting) {
-                var p: wings.PopUpButton = .{ .rect = r, .enabled = enabled };
-                defer p.deinit();
-                for (items) |s| p.add(s);
-                p.selected = if (items.len > 0) @min(selected.*, items.len - 1) else null;
-                p.paint(&ui.scr, ui.cv());
+                const choice = if (items.len > 0) items[@min(selected.*, items.len - 1)] else null;
+                wings.PopUpButton.paintButton(&ui.scr, ui.cv(), r, choice, enabled);
             }
             return changed;
         }
 
         fn paintMenu(ui: *Self, m: *Menu) void {
-            var p: wings.PopUpButton = .{ .rect = .{ .w = m.rect.w, .h = m.rect.h } };
-            defer p.deinit();
-            for (m.items.items) |s| p.add(s);
-            p.selected = m.selected;
             const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
-            p.paintMenu(&ui.scr, ui.cv().view(r.x, r.y, r.w, r.h), m.highlighted);
+            wings.PopUpButton.paintItems(&ui.scr, ui.cv().view(r.x, r.y, r.w, r.h), m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
         }
 
         // ---- text fields ----
@@ -485,7 +487,7 @@ pub fn Ui(comptime Frame: type) type {
         pub const FieldResult = enum { none, edited, submitted };
 
         /// A text field. Clicking gives it the keyboard; Return submits.
-        pub fn textField(ui: *Self, wid: Id, t: *wings.TextField, r: Rect) FieldResult {
+        pub fn textField(ui: *Self, wid: Id, t: *wings.TextField, r: Rect) Allocator.Error!FieldResult {
             t.rect = r;
             var result: FieldResult = .none;
             if (ui.pressOn(wid, r)) {
@@ -507,7 +509,7 @@ pub fn Ui(comptime Frame: type) type {
                     } else if (k.sym != c.XKB_KEY_Escape and k.sym != c.XKB_KEY_Tab) {
                         const before = t.text.items.len;
                         const before_hash = std.hash.Wyhash.hash(0, t.text.items);
-                        switch (t.key(k.sym, .{ .shift = k.mods.shift, .ctrl = k.mods.ctrl }, k.utf8)) {
+                        switch (try t.key(ui.gpa, k.sym, .{ .shift = k.mods.shift, .ctrl = k.mods.ctrl }, k.utf8)) {
                             .handled => ui.ev = .none,
                             else => {},
                         }
@@ -555,7 +557,7 @@ pub fn Ui(comptime Frame: type) type {
         /// A WMList of `count` rows, each `row_h` high, with a scroller on
         /// the left when they do not fit, as WINGs puts it. `drawRow(ctx, ui,
         /// index, rect, selected)` paints a row's contents on its background.
-        pub fn list(ui: *Self, wid: Id, r: Rect, count: usize, row_h: i32, st: *ListState, ctx: anytype, comptime drawRow: anytype) ListResult {
+        pub fn list(ui: *Self, wid: Id, r: Rect, count: usize, row_h: i32, st: *ListState, ctx: anytype, comptime drawRow: anytype) Allocator.Error!ListResult {
             var res: ListResult = .{};
             const visible: usize = @intCast(@max(1, @divTrunc(r.h - 4, row_h)));
             const scrolls = count > visible;
@@ -608,7 +610,7 @@ pub fn Ui(comptime Frame: type) type {
                     const sel = st.selected == i;
                     // A copy, not a view: the frame's `image` may set the
                     // row's pixels itself, unaware of a view's origin.
-                    const s = wings.Sub.begin(ui.cv(), rr) catch continue;
+                    const s = try wings.Sub.begin(ui.gpa, ui.cv(), rr);
                     const saved = ui.frame.?.cv;
                     ui.frame.?.cv = s.cv;
                     wings.fill(s.cv, 0, 0, rr.w, rr.h, if (sel) wings.selection_back else wings.white);

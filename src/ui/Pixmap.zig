@@ -2,7 +2,7 @@
 
 const raster = @import("../render/raster.zig");
 const wings = @import("wings.zig");
-const gpa = @import("../alloc.zig").gpa;
+const Allocator = @import("std").mem.Allocator;
 const Canvas = wings.Canvas;
 const Rgb = wings.Rgb;
 const put = wings.put;
@@ -14,7 +14,7 @@ height: u32,
 rgb: []Rgb,
 mask: ?[]bool = null,
 
-pub fn deinit(p: *Pixmap) void {
+pub fn deinit(p: *Pixmap, gpa: Allocator) void {
     gpa.free(p.rgb);
     if (p.mask) |m| gpa.free(m);
     p.* = undefined;
@@ -23,7 +23,7 @@ pub fn deinit(p: *Pixmap) void {
 /// WMCreatePixmapFromRImage: the image's colours (an RGBA image's
 /// colour channels as they are) and, for RGBA images, a mask of the
 /// pixels whose alpha is above `threshold`.
-pub fn fromImage(img: *const raster.Image, threshold: u8) !Pixmap {
+pub fn fromImage(gpa: Allocator, img: *const raster.Image, threshold: u8) Allocator.Error!Pixmap {
     const n = @as(usize, img.width) * img.height;
     const px = try gpa.alloc(Rgb, n);
     errdefer gpa.free(px);
@@ -41,11 +41,11 @@ pub fn fromImage(img: *const raster.Image, threshold: u8) !Pixmap {
 
 /// WMCreateBlendedPixmapFromRImage: the image combined with `col`
 /// (RCombineImageWithColor) and masked where alpha > 0.
-pub fn blended(img: *const raster.Image, col: Rgb) !Pixmap {
+pub fn blended(gpa: Allocator, img: *const raster.Image, col: Rgb) !Pixmap {
     const copy = try raster.cloneImage(img);
     defer copy.release();
     raster.combineImageWithColor(copy, raster.Color.rgb(col.r, col.g, col.b));
-    const p = try fromImage(copy, 0);
+    const p = try fromImage(gpa, copy, 0);
     // RCombineImageWithColor keeps the alpha channel: the mask comes
     // from the original image.
     if (p.mask) |m| {
