@@ -10,8 +10,8 @@ const Ctx = common.Ctx;
 const PropList = common.PropList;
 const str = common.str;
 
-/// The style options.
-const options = [_][]const u8{
+/// The style options; setstyle clears the ones a style leaves out.
+pub const options = [_][]const u8{
     "TitleJustify",            "ClipTitleFont",            "WindowTitleFont",  "MenuTitleFont",
     "MenuTextFont",            "IconTitleFont",            "LargeDisplayFont", "HighlightColor",
     "HighlightTextColor",      "ClipTitleColor",           "CClipTitleColor",  "FTitleColor",

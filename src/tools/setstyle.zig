@@ -1,11 +1,14 @@
 //! waystep-setstyle (util/setstyle.c): merges a style file or a theme
 //! pack (a directory with a `style` file, such as Foo.themed) into the
 //! user's WindowMaker domain. A running waystep sees the file change and
-//! applies it, as Window Maker does on the Reconfigure message.
+//! applies it, as Window Maker does on the Reconfigure message. Style
+//! options the style leaves out are removed first, so they return to
+//! their defaults instead of keeping an earlier style's values.
 
 const std = @import("std");
 const common = @import("common.zig");
 const fontconv = @import("fontconv.zig");
+const getstyle = @import("getstyle.zig");
 const Ctx = common.Ctx;
 const PropList = common.PropList;
 const str = common.str;
@@ -282,6 +285,15 @@ pub fn run(ctx: *Ctx, args: []const []const u8) !u8 {
         ctx.print("{s}: could not load WindowMaker configuration file \"{s}\".\n", .{ ctx.prog, path });
         return 1;
     }
+    // Unlike Window Maker, a style option the style leaves out goes back to
+    // its default, so an earlier style's border colours and the like do not
+    // stay behind. Ignored options keep the user's value.
+    for (getstyle.options) |name| {
+        if (style.getStr(name) != null) continue;
+        if (ignore_fonts and isOneOf(name, &font_options)) continue;
+        if (isOneOf(name, ignore.items)) continue;
+        prop.removeStr(name);
+    }
     try prop.merge(style, true);
     return if (ctx.write(prop, path)) 0 else 1;
 }
@@ -317,6 +329,36 @@ test "a style merges into the user's WindowMaker domain, filling in what old sty
         \\  WindowTitleFont = "helvetica:bold:pixelsize=12";
         \\  IconSize = 64;
         \\  MenuTextFont = "Sans:pixelsize=10";
+        \\}
+        \\
+    );
+}
+
+test "style options a style leaves out return to their defaults, unless ignored" {
+    var t: common.TestHome = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.putDir(".config/waystep");
+    try t.put(".config/waystep/WindowMaker", "{ IconSize = 64; }");
+    try t.put("grey.style",
+        \\{ FrameBorderColor = "#b6b6b3"; FrameFocusedBorderColor = "#b6b6b3";
+        \\  MenuTextFont = Cantarell; MenuStyle = flat; }
+    );
+    try t.put("plain.style", "{ FTitleColor = white; }");
+    const grey = try t.sub("@H@/grey.style");
+    defer testing.allocator.free(grey);
+    const plain = try t.sub("@H@/plain.style");
+    defer testing.allocator.free(plain);
+    try testing.expectEqual(0, try run(&t.ctx, &.{grey}));
+    try testing.expectEqual(0, try run(&t.ctx, &.{ "--no-fonts", "--ignore", "framefocusedbordercolor", plain }));
+    try t.expectFile(".config/waystep/WindowMaker",
+        \\{
+        \\  FTitleColor = white;
+        \\  MenuStyle = normal;
+        \\  IconTitleColor = white;
+        \\  FrameFocusedBorderColor = "#b6b6b3";
+        \\  IconSize = 64;
+        \\  MenuTextFont = Cantarell;
         \\}
         \\
     );
