@@ -400,8 +400,13 @@ pub fn image(ui: *Context, img: *raster.Image, r: Rect) void {
 
 // ---- buttons ----
 
+pub const ButtonOptions = struct {
+    enabled: bool = true,
+};
+
 /// A command button. Returns true when it is clicked.
-pub fn button(ui: *Context, id: Id, r: Rect, label_text: []const u8, enabled: bool) bool {
+pub fn button(ui: *Context, id: Id, r: Rect, label_text: []const u8, o: ButtonOptions) bool {
+    const enabled = o.enabled;
     var clicked = false;
     if (enabled) {
         _ = ui.pressOn(id, r);
@@ -439,8 +444,16 @@ pub fn radio(ui: *Context, id: Id, r: Rect, label_text: []const u8, on: bool) bo
     return chosen;
 }
 
-/// A pop-up button over `items`. Returns true when `selected` changed.
-pub fn popUp(ui: *Context, id: Id, r: Rect, items: []const []const u8, selected: *usize, enabled: bool) Allocator.Error!bool {
+pub const PopUpOptions = struct {
+    items: []const []const u8 = &.{},
+    enabled: bool = true,
+};
+
+/// A pop-up button over `o.items`. Returns true when `selected`
+/// changed.
+pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) Allocator.Error!bool {
+    const items = o.items;
+    const enabled = o.enabled;
     var changed = false;
     if (ui.chosen) |ch| if (ch.id == id) {
         ui.chosen = null;
@@ -553,10 +566,25 @@ pub const ListResult = struct {
     double_clicked: bool = false,
 };
 
-/// A WMList of `count` rows, each `row_h` high, with a scroller on
-/// the left when they do not fit, as WINGs puts it. `drawRow(ctx, ui,
-/// index, rect, selected)` paints a row's contents on its background.
-pub fn list(ui: *Context, id: Id, r: Rect, count: usize, row_h: i32, st: *ListState, ctx: anytype, comptime drawRow: anytype) Allocator.Error!ListResult {
+/// A row of a list or a cell of a grid, for its delegate to paint.
+pub const Row = struct {
+    index: usize,
+    /// In the row's own coordinates for a list, so `x` and `y` are 0;
+    /// in the window's for a grid.
+    rect: Rect,
+    selected: bool,
+};
+
+pub const ListOptions = struct {
+    /// Each row's height; null for `rowHeight()`.
+    row_height: ?i32 = null,
+};
+
+/// A list of `count` rows with a scroller on the left when they do
+/// not fit. `rows.drawRow(ui, row)` paints a row's contents on its
+/// background, clipped to the row.
+pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: anytype, o: ListOptions) ListResult {
+    const row_h = o.row_height orelse ui.rowHeight();
     var res: ListResult = .{};
     const visible: usize = @intCast(@max(1, @divTrunc(r.h - 4, row_h)));
     const scrolls = count > visible;
@@ -570,7 +598,7 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, row_h: i32, st: *ListSt
     if (scrolls) {
         // On the list's outline, sharing it.
         const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
-        ui.scroller(id.child(.scroller), sr, &st.top, max_top, visible, count);
+        ui.scroller(id.child(.scroller), sr, &st.top, .{ .visible = visible, .total = count });
     }
     if (ui.event == .scroll and r.contains(ui.pointer)) {
         const s = ui.event.scroll * 3;
@@ -612,18 +640,26 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, row_h: i32, st: *ListSt
             ui.surface.?.canvas = row;
             defer ui.surface.?.canvas = saved;
             wings.fill(row, 0, 0, rr.w, rr.h, if (sel) wings.selection_back else wings.white);
-            drawRow(ctx, ui, i, Rect{ .w = rr.w, .h = row_h }, sel);
+            rows.drawRow(ui, .{ .index = i, .rect = .{ .w = rr.w, .h = row_h }, .selected = sel });
         }
     }
     return res;
 }
 
-/// A grid of `count` cells of at least `cell_w` x `cell_h`, as many
-/// to a row as fit, in a sunken frame that scrolls by rows with a
-/// scroller on the left, as `list` does. `st.top` is the first row
-/// shown and `st.selected` a cell. Only whole rows show; `drawCell(ctx,
-/// ui, index, rect, selected)` paints a cell, which keeps to its rect.
-pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, cell_w: i32, cell_h: i32, st: *ListState, ctx: anytype, comptime drawCell: anytype) ListResult {
+pub const GridOptions = struct {
+    /// The smallest size of a cell; cells widen to fill each row.
+    cell_width: i32,
+    cell_height: i32,
+};
+
+/// A grid of `count` cells, as many to a row as fit, in a sunken
+/// frame that scrolls by rows with a scroller on the left, as `list`
+/// does. `st.top` is the first row shown and `st.selected` a cell.
+/// Only whole rows show; `cells.drawCell(ui, cell)` paints a cell,
+/// which keeps to its rect.
+pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, cells: anytype, o: GridOptions) ListResult {
+    const cell_w = o.cell_width;
+    const cell_h = o.cell_height;
     var res: ListResult = .{};
     const g = gridShape(r, count, cell_w, cell_h);
     const visible = g.visible;
@@ -639,7 +675,7 @@ pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, cell_w: i32, cell_h: i3
     if (g.scrolls) {
         // On the list's outline, sharing it.
         const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
-        ui.scroller(id.child(.scroller), sr, &st.top, max_top, visible, g.rows);
+        ui.scroller(id.child(.scroller), sr, &st.top, .{ .visible = visible, .total = g.rows });
     }
     if (ui.event == .scroll and r.contains(ui.pointer)) {
         const s = ui.event.scroll;
@@ -687,16 +723,26 @@ pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, cell_w: i32, cell_h: i3
             const cr: Rect = .{ .x = inner.x + col * pitch, .y = inner.y + row * cell_h, .w = pitch, .h = cell_h };
             const sel = st.selected == i;
             if (sel) ui.fill(cr, wings.selection_back);
-            drawCell(ctx, ui, i, cr, sel);
+            cells.drawCell(ui, .{ .index = i, .rect = cr, .selected = sel });
         }
     }
     return res;
 }
 
-/// A vertical scroller: the knob shows `visible` of `total` rows,
-/// starting at `top` (0 to `max_top`). Clicking the trough pages,
-/// dragging the knob scrolls, and an arrow at each end steps.
-pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, max_top: usize, visible: usize, total: usize) void {
+pub const ScrollerOptions = struct {
+    /// How many rows show at once.
+    visible: usize,
+    /// How many rows there are.
+    total: usize,
+};
+
+/// A vertical scroller: the knob shows `o.visible` of `o.total` rows,
+/// starting at `top`. Clicking the trough pages, dragging the knob
+/// scrolls, and an arrow at each end steps.
+pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, o: ScrollerOptions) void {
+    const visible = o.visible;
+    const total = o.total;
+    const max_top = total -| visible;
     const p = scrollerParts(r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total));
     if (ui.pressOn(id.child(.less), p.less)) top.* -|= 1;
     if (ui.pressOn(id.child(.more), p.more)) top.* = @min(max_top, top.* + 1);
@@ -726,11 +772,18 @@ pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, max_top: usize, visi
 
 // ---- sliders ----
 
-/// A horizontal slider from `min` to `max`, as Haiku draws one: a
+pub const SliderOptions = struct {
+    min: f32 = 0,
+    max: f32 = 1,
+};
+
+/// A horizontal slider from `o.min` to `o.max`, as Haiku draws one: a
 /// slim track filled up to the thumb, with tick marks under it.
 /// Returns true while `value` changes; `dragEnds` tells whether a
 /// drag just ended.
-pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
+pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool {
+    const min = o.min;
+    const max = o.max;
     const knob_w: i32 = 12;
     const span = r.w - 4 - knob_w;
     var changed = false;
@@ -771,9 +824,9 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, min: f32, max: f32) bo
 
 /// A slider for a setting: returns true when `value` should be saved,
 /// when a drag ends or the wheel turns it, not on every step of a drag.
-pub fn settingSlider(ui: *Context, id: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
+pub fn settingSlider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool {
     const ends = ui.dragEnds(id);
-    const moved = ui.slider(id, r, value, min, max);
+    const moved = ui.slider(id, r, value, o);
     return ends or (moved and ui.active != id);
 }
 
@@ -795,9 +848,14 @@ fn slideTo(ui: *Context, r: Rect, span: i32, knob_w: i32, value: *f32, min: f32,
 
 // ---- colour wells ----
 
-/// A WMColorWell: a button with the colour in a box, ringed in the
-/// focus colour while `selected`. Returns true when clicked.
-pub fn colorWell(ui: *Context, id: Id, r: Rect, col: Rgb, selected: bool) bool {
+pub const ColorWellOptions = struct {
+    /// Rings the well in the focus colour.
+    selected: bool = false,
+};
+
+/// A button with the colour in a box. Returns true when clicked.
+pub fn colorWell(ui: *Context, id: Id, r: Rect, col: Rgb, o: ColorWellOptions) bool {
+    const selected = o.selected;
     _ = ui.pressOn(id, r);
     const clicked = ui.releaseOf(id) and r.contains(ui.pointer);
     if (ui.painting()) {
@@ -855,14 +913,15 @@ test "a list row's picture reaches the window at the row, inside it" {
     var px: [100 * 100 * 4]u8 = @splat(0);
     const surface: Surface = .{ .canvas = .{ .width = 100, .height = 100, .pixels = &px }, .images = .of(Window, &window) };
     const Rows = struct {
-        fn draw(picture: *raster.Image, cx: *Context, i: usize, r: Rect, _: bool) void {
-            if (i == 1) cx.image(picture, .{ .x = 3, .y = 2, .w = r.w, .h = 8 });
+        picture: *raster.Image,
+        pub fn drawRow(rows: @This(), cx: *Context, row: Row) void {
+            if (row.index == 1) cx.image(rows.picture, .{ .x = 3, .y = 2, .w = row.rect.w, .h = 8 });
         }
     };
     var st: ListState = .{};
     ui.begin(.none, surface);
     // Rows 20 high from (12, 12), inside the list's 2-pixel well.
-    _ = try ui.list(.of("l", 0), .{ .x = 10, .y = 10, .w = 50, .h = 80 }, 3, 20, &st, img, Rows.draw);
+    _ = ui.list(.of("l", 0), .{ .x = 10, .y = 10, .w = 50, .h = 80 }, 3, &st, Rows{ .picture = img }, .{ .row_height = 20 });
     ui.end();
     try std.testing.expectEqual(Rect{ .x = 15, .y = 34, .w = 46, .h = 8 }, window.at);
     try std.testing.expectEqual(font.Canvas.Clip{ .x0 = 12, .y0 = 32, .x1 = 58, .y1 = 52 }, window.shown);
