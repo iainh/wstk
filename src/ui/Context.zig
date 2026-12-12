@@ -103,9 +103,8 @@ changed: bool = false,
 /// The pass only measures (see `beginMeasure`): a page should start
 /// nothing, such as a search for devices, that only showing it starts.
 measuring: bool = false,
-/// The widest minimum and preferred widths of the layouts solved since
-/// the pass began.
-widths: Layout.Range = .{ .max = 0 },
+/// The largest sizes of the layouts solved since the pass began.
+measured: Layout.Measured = .{},
 
 pub const Menu = struct {
     id: Id,
@@ -149,7 +148,7 @@ pub fn deinit(ui: *Context) void {
 /// `begin`; the next `begin` frees it.
 pub fn layout(ui: *Context, area: Rect, o: Layout.Options) Allocator.Error!Layout {
     var l: Layout = try .init(ui.arena.allocator(), &ui.theme, area, o);
-    l.report = &ui.widths;
+    l.report = &ui.measured;
     return l;
 }
 
@@ -228,7 +227,7 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     ui.event = event;
     ui.surface = surface;
     ui.measuring = false;
-    ui.widths = .{ .max = 0 };
+    ui.measured = .{};
     if (surface) |sf| ui.window_height = @intFromFloat(@as(f32, @floatFromInt(sf.canvas.height)) / sf.canvas.scale);
     ui.double_click = false;
     if (ui.menu) |*m| switch (event) {
@@ -288,7 +287,7 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
 
 /// Ends the pass: drops the pointer capture on a release nobody took.
 /// Starts a pass that handles no event and paints nothing, to learn how
-/// wide its layouts want to be from `widths` after it: as a window sizes
+/// large its layouts want to be from `measured` after it: as a window sizes
 /// itself to its contents (GTK's natural size).
 pub fn beginMeasure(ui: *Context) void {
     ui.begin(.none, null);
@@ -431,7 +430,7 @@ pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) A
     const items = o.items;
     const enabled = o.enabled;
     var changed = false;
-    if (ui.chosen) |ch| if (ch.id == id) {
+    if (!ui.measuring) if (ui.chosen) |ch| if (ch.id == id) {
         ui.chosen = null;
         if (ch.index < items.len and ch.index != selected.*) {
             selected.* = ch.index;
@@ -771,6 +770,93 @@ pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, o: ScrollerOptions) 
     }
 }
 
+// ---- scroll views ----
+
+/// A scroll view in progress, from `beginScroll` to `endScroll`.
+pub const Scroll = struct {
+    id: Id,
+    /// The whole view, its scroller included.
+    rect: Rect,
+    /// Where to lay the contents out: as tall as they asked for, moved up
+    /// by the scroll position, in the view's part left of the scroller.
+    /// The view's own rect when the contents fit.
+    content: Rect,
+    top: *usize,
+    /// In steps of `step` pixels.
+    visible: usize = 0,
+    total: usize = 0,
+    step: i32 = 1,
+    saved_canvas: ?font.Canvas = null,
+    saved_event: ?Event = null,
+
+    pub fn scrolls(s: *const Scroll) bool {
+        return s.total > 0;
+    }
+};
+
+/// Begins a view of `r` onto contents `content_h` tall, scrolled to
+/// `top` (in rows of the theme's row height), as Qt's QScrollArea and
+/// GTK's GtkScrolledWindow show a page taller than their window. Lay
+/// the contents out in `content` of the result and call the widgets
+/// there, then call `endScroll`. While it is open the contents paint
+/// only inside the view, and presses and the wheel outside it do not
+/// reach them. When the contents fit, `content` is `r` and nothing
+/// scrolls.
+pub fn beginScroll(ui: *Context, id: Id, r: Rect, content_h: i32, top: *usize) Scroll {
+    var s: Scroll = .{ .id = id, .rect = r, .content = r, .top = top };
+    if (content_h <= r.h) {
+        top.* = 0;
+        return s;
+    }
+    const step = ui.theme.metrics.row_height;
+    s.step = step;
+    s.total = @intCast(@divTrunc(content_h + step - 1, step));
+    s.visible = @intCast(@max(1, @divTrunc(r.h, step)));
+    top.* = @min(top.*, s.total -| s.visible);
+    const view = scrollView(r);
+    // The last step stops where the contents end.
+    const offset = @min(@as(i32, @intCast(top.*)) * step, content_h - view.h);
+    s.content = .{ .x = view.x, .y = view.y - offset, .w = view.w, .h = content_h };
+    switch (ui.event) {
+        .press, .scroll => if (!view.contains(ui.pointer)) {
+            s.saved_event = ui.event;
+            ui.event = .none;
+        },
+        else => {},
+    }
+    if (ui.surface) |*sf| {
+        s.saved_canvas = sf.canvas;
+        sf.canvas = sf.canvas.within(view);
+    }
+    return s;
+}
+
+/// Where a scrolling view's contents show: left of its scroller, a
+/// little apart from it.
+fn scrollView(r: Rect) Rect {
+    return .{ .x = r.x, .y = r.y, .w = r.w - scroller_width - 4, .h = r.h };
+}
+
+/// Ends the view `s`: the wheel over it scrolls it when its contents did
+/// not take the turn, and its scroller is drawn at its right.
+pub fn endScroll(ui: *Context, s: Scroll) void {
+    if (s.saved_canvas) |cv| ui.surface.?.canvas = cv;
+    if (s.scrolls()) {
+        const max_top = s.total -| s.visible;
+        if (ui.event == .scroll and s.rect.contains(ui.pointer)) {
+            const n = ui.event.scroll * 3;
+            s.top.* = if (n < 0) s.top.* -| @as(usize, @intCast(-n)) else @min(max_top, s.top.* + @as(usize, @intCast(n)));
+            ui.event = .none;
+            ui.changed = true;
+        }
+        const sr: Rect = .{ .x = s.rect.x + s.rect.w - scroller_width, .y = s.rect.y, .w = scroller_width, .h = s.rect.h };
+        ui.scroller(s.id, sr, s.top, .{ .visible = s.visible, .total = s.total });
+    }
+    if (s.saved_event) |e| if (ui.event == .none) {
+        ui.event = e;
+    };
+}
+
 // ---- sliders ----
 
 pub const SliderOptions = struct {
@@ -981,10 +1067,51 @@ test "a measuring pass notes the widest of the layouts it solves" {
     _ = try b.leaf(b.root, .{ .min = 150, .pref = 160 }, .fixed(10), .{});
     b.solve();
     ui.end();
-    try std.testing.expectEqual(150, ui.widths.min);
-    try std.testing.expectEqual(200, ui.widths.pref);
+    try std.testing.expectEqual(150, ui.measured.width.min);
+    try std.testing.expectEqual(200, ui.measured.width.pref);
     // The next pass starts again.
     ui.begin(.none, null);
     try std.testing.expect(!ui.measuring);
-    try std.testing.expectEqual(0, ui.widths.pref);
+    try std.testing.expectEqual(0, ui.measured.width.pref);
+}
+
+test "a scroll view moves its contents up, and keeps presses outside it from them" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const step = ui.theme.metrics.row_height;
+    const r: Rect = .{ .x = 10, .y = 20, .w = 200, .h = 100 };
+    var top: usize = 0;
+
+    // Contents that fit are laid out in the view itself.
+    ui.begin(.none, null);
+    var s = ui.beginScroll(Id.of("v", 0), r, 80, &top);
+    try std.testing.expectEqual(r, s.content);
+    ui.endScroll(s);
+
+    // Taller ones scroll by rows; the wheel turns them.
+    ui.pointer = .{ .x = 50, .y = 50 };
+    ui.begin(.{ .scroll = 1 }, null);
+    s = ui.beginScroll(Id.of("v", 0), r, 400, &top);
+    try std.testing.expectEqual(@as(i32, 20), s.content.y);
+    try std.testing.expectEqual(@as(i32, 400), s.content.h);
+    try std.testing.expect(s.content.w < r.w - scroller_width);
+    ui.endScroll(s);
+    try std.testing.expectEqual(@as(usize, 3), top);
+    ui.begin(.none, null);
+    s = ui.beginScroll(Id.of("v", 0), r, 400, &top);
+    try std.testing.expectEqual(20 - 3 * step, s.content.y);
+    ui.endScroll(s);
+
+    // A press above the view does not reach a button scrolled up there,
+    // and is given back after the view.
+    ui.pointer = .{ .x = 50, .y = 10 };
+    ui.begin(.{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, null);
+    s = ui.beginScroll(Id.of("v", 0), r, 400, &top);
+    _ = ui.button(Id.of("b", 0), .{ .x = 10, .y = s.content.y, .w = 100, .h = step }, "Hidden", .{});
+    try std.testing.expect(ui.active == null);
+    ui.endScroll(s);
+    try std.testing.expect(ui.event == .press);
 }

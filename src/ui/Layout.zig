@@ -38,10 +38,10 @@ nodes: std.ArrayList(Node) = .empty,
 /// The column the page is laid out in, filling the area.
 root: Handle,
 area: Rect,
-/// Where `solve` notes the tree's minimum and preferred widths, the
-/// widest of every layout reporting there: how a window learns how wide
-/// its contents want to be (see `Context.beginMeasure`).
-report: ?*Range = null,
+/// Where `solve` notes the tree's sizes, the largest of every layout
+/// reporting there: how a window learns how large its contents want to
+/// be (see `Context.beginMeasure`).
+report: ?*Measured = null,
 
 /// A node of the tree, for its rectangle once solved.
 pub const Handle = enum(u32) { _ };
@@ -94,6 +94,18 @@ pub const Options = struct {
 
 pub const Span = struct { columns: u16 = 1, rows: u16 = 1 };
 pub const Cell = struct { column: u16, row: u16 };
+
+/// The minimum and preferred sizes of what was measured: the height at
+/// the width the layout was given, so wrapped text counts.
+pub const Measured = struct {
+    width: Range = .{ .max = 0 },
+    height: Range = .{ .max = 0 },
+
+    fn note(m: *Measured, w: Range, h: Range) void {
+        m.width = .{ .min = @max(m.width.min, w.min), .pref = @max(m.width.pref, w.pref), .max = 0 };
+        m.height = .{ .min = @max(m.height.min, h.min), .pref = @max(m.height.pref, h.pref), .max = 0 };
+    }
+};
 
 /// The sizes an item can take along one axis.
 pub const Range = struct {
@@ -342,13 +354,9 @@ pub fn list(l: *Layout, parent: Handle, rows: i32, o: Options) Allocator.Error!H
 pub fn solve(l: *Layout) void {
     const r: u32 = @intFromEnum(l.root);
     l.measureWidth(r);
-    if (l.report) |w| {
-        const n = l.nodes.items[r].w;
-        w.min = @max(w.min, n.min);
-        w.pref = @max(w.pref, n.pref);
-    }
     l.arrangeWidth(r, l.area.x, l.area.w);
     l.measureHeight(r);
+    if (l.report) |m| m.note(l.nodes.items[r].w, l.nodes.items[r].h);
     l.arrangeHeight(r, l.area.y, l.area.h);
 }
 

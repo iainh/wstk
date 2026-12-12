@@ -76,6 +76,16 @@ pub const Canvas = struct {
         return v.clipped(0, 0, w, h);
     }
 
+    /// The canvas drawing only inside `r`, in the same coordinates: its
+    /// pixels, text and pictures all stop at `r`'s edges, as a scrolled
+    /// view's contents do.
+    pub fn within(cv: Canvas, r: Rect) Canvas {
+        var v = cv;
+        const on: Clip = .{ .x0 = cv.origin_x + r.x, .y0 = cv.origin_y + r.y, .x1 = cv.origin_x + r.x + r.w, .y1 = cv.origin_y + r.y + r.h };
+        v.area = if (cv.area) |a| .{ .x0 = @max(a.x0, on.x0), .y0 = @max(a.y0, on.y0), .x1 = @min(a.x1, on.x1), .y1 = @min(a.y1, on.y1) } else on;
+        return v.clipped(r.x, r.y, r.x + r.w, r.y + r.h);
+    }
+
     fn originF(cv: Canvas) [2]f32 {
         return .{ @floatFromInt(cv.origin_x), @floatFromInt(cv.origin_y) };
     }
