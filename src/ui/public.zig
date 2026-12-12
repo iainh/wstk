@@ -12,6 +12,7 @@ const widgets = @import("widgets.zig");
 // ---- the immediate-mode widgets ----
 
 pub const Context = @import("Context.zig");
+pub const Paint = @import("Paint.zig");
 pub const Event = widgets.Event;
 pub const Mods = widgets.Mods;
 pub const Key = widgets.Key;
