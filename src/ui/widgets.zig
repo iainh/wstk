@@ -560,7 +560,7 @@ pub fn Ui(comptime Frame: type) type {
             const visible: usize = @intCast(@max(1, @divTrunc(r.h - 4, row_h)));
             const scrolls = count > visible;
             const sw: i32 = if (scrolls) scroller_width - 1 else 0;
-            const inner: Rect = .{ .x = r.x + 2 + sw, .y = r.y + 2, .w = r.w - 4 - sw, .h = r.h - 4 };
+            const inner = r.inset(2).cutLeft(sw);
             const max_top = count -| visible;
             if (ui.painting) {
                 ui.fill(r, wings.white);
@@ -630,7 +630,7 @@ pub fn Ui(comptime Frame: type) type {
             const g = gridShape(r, count, cell_w, cell_h);
             const visible = g.visible;
             const sw: i32 = if (g.scrolls) scroller_width - 1 else 0;
-            const inner: Rect = .{ .x = r.x + 2 + sw, .y = r.y + 2, .w = r.w - 4 - sw, .h = r.h - 4 };
+            const inner = r.inset(2).cutLeft(sw);
             const cols: i32 = @intCast(g.cols);
             const pitch = @divTrunc(inner.w, cols);
             const max_top = g.rows -| visible;
@@ -810,9 +810,9 @@ pub fn Ui(comptime Frame: type) type {
                     wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, wings.focus);
                     wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, wings.focus);
                 }
-                const inset: i32 = 5;
-                wings.fill(cvs, r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset, col);
-                wings.rectangle(cvs, r.x + inset, r.y + inset, r.w - 2 * inset - 1, r.h - 2 * inset - 1, wings.outline);
+                const swatch = r.inset(5);
+                wings.fill(cvs, swatch.x, swatch.y, swatch.w, swatch.h, col);
+                wings.rectangle(cvs, swatch.x, swatch.y, swatch.w - 1, swatch.h - 1, wings.outline);
             }
             return clicked;
         }
