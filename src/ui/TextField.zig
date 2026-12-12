@@ -1,7 +1,7 @@
 //! WMTextField: single-line editing, left aligned, bordered and beveled.
 //! The selection runs from `anchor` to `cursor` (WINGs' selection.position
 //! and selection.count, with the cursor at position + count); it is empty
-//! when they are equal.
+//! when they are equal. `look.textField` draws it.
 
 const std = @import("std");
 const c = @import("c");
@@ -10,18 +10,10 @@ const Library = @import("../render/font.zig").Library;
 const WMFont = @import("../render/font.zig").WMFont;
 const Allocator = std.mem.Allocator;
 const Canvas = wings.Canvas;
-const Corners = wings.Corners;
 const Rect = wings.Rect;
-const black = wings.black;
-const drawString = wings.drawString;
-const fill = wings.fill;
-const focus = wings.focus;
 const get = wings.get;
-const outline = wings.outline;
-const put = wings.put;
 const selection_back = wings.selection_back;
 const textWidth = wings.textWidth;
-const well = wings.well;
 const white = wings.white;
 
 const TextField = @This();
@@ -35,8 +27,6 @@ view_position: usize = 0,
 /// offsetWidth, computed from the default height at creation and
 /// again on resize.
 offset_width: i32 = 1,
-focused: bool = false,
-cursor_on: bool = true,
 hidden: bool = false,
 /// WMSetTextFieldSecure: each character is drawn as an asterisk, and
 /// the text cannot be copied or cut.
@@ -120,14 +110,16 @@ fn usableWidth(t: *const TextField) i32 {
     return t.rect.w - 2 * t.offset_width;
 }
 
-fn widthFrom(t: *const TextField, start: usize, end: usize) i32 {
+/// The width of the text from `start` to `end`, as it is drawn.
+pub fn widthFrom(t: *const TextField, start: usize, end: usize) i32 {
     var buf: [256]u8 = undefined;
     return textWidth(t.font, t.shown(start, end, &buf));
 }
 
 /// The text from `start` to `end` as drawn: in a secure field, an
 /// asterisk for each character (at most `buf.len`).
-fn shown(t: *const TextField, start: usize, end: usize, buf: *[256]u8) []const u8 {
+/// The text from `start` to `end` as it is drawn: asterisks when secure.
+pub fn shown(t: *const TextField, start: usize, end: usize, buf: *[256]u8) []const u8 {
     const s = t.text.items[start..end];
     if (!t.secure) return s;
     var n: usize = 0;
@@ -358,40 +350,6 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
     return .handled;
 }
 
-/// paintTextField, then paintCursor when the cursor is showing.
-pub fn paint(t: *const TextField, cv: Canvas) void {
-    const v = cv.view(t.rect.x, t.rect.y, t.rect.w, t.rect.h);
-    const w = t.rect.w;
-    const h = t.rect.h;
-    const corners = Corners.save(v, 0, 0, w, h);
-    fill(v, 0, 0, w, h, white);
-    var buf: [256]u8 = undefined;
-    const visible = t.shown(t.view_position, t.text.items.len, &buf);
-    const tx = t.offset_width + 1;
-    const ty = t.offset_width;
-    if (visible.len > 0) drawString(v, t.font, black, tx, ty, visible);
-    // The selection, from the view's start at most: its text again,
-    // on gray (WMDrawImageString with screen->gray).
-    const sel = t.selection();
-    const start = @max(sel.start, t.view_position);
-    if (sel.end > start) {
-        const rx = tx + t.widthFrom(t.view_position, start);
-        fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), selection_back);
-        drawString(v, t.font, black, rx, ty, t.shown(start, sel.end, &buf));
-    }
-    well(v, 0, 0, w, h, t.focused);
-    corners.round(v, if (t.focused) focus else outline);
-    if (t.focused and t.cursor_on) {
-        // XOR with white.
-        const cx = t.widthFrom(t.view_position, t.cursor) + t.offset_width + 1;
-        var y = t.offset_width;
-        while (y <= h - t.offset_width - 1) : (y += 1) {
-            if (cx < 0 or cx >= w or y < 0 or y >= h) continue;
-            const p = get(v, cx, y);
-            put(v, cx, y, .{ .r = p.r ^ 0xff, .g = p.g ^ 0xff, .b = p.b ^ 0xff });
-        }
-    }
-}
 
 const test_gpa = std.testing.allocator;
 
@@ -577,7 +535,7 @@ test "the selection is drawn on the selection colour and the rest on white" {
     const px = try test_gpa.alloc(u8, 200 * 20 * 4);
     defer test_gpa.free(px);
     const cv: Canvas = .{ .width = 200, .height = 20, .pixels = px };
-    t.paint(cv);
+    @import("look.zig").textField(cv, t, .{});
     // The bottom row of the text, where neither word has ink.
     const y = t.offset_width + @as(i32, @intCast(t.font.height)) - 1;
     const tx = t.offset_width + 1;

@@ -24,7 +24,6 @@ const gray = wings.gray;
 const outline = wings.outline;
 const placeTextAndImage = wings.placeTextAndImage;
 const rectangle = wings.rectangle;
-const selection_back = wings.selection_back;
 const white = wings.white;
 
 const Button = @This();

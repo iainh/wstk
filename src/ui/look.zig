@@ -1,0 +1,122 @@
+//! How the toolkit's controls look, drawn from values a caller passes in,
+//! keeping nothing between calls. The immediate-mode widgets paint with
+//! these, and so can a program's own widget that holds a control inside
+//! it, such as a button in a list's row.
+
+const std = @import("std");
+const wings = @import("wings.zig");
+const Button = @import("Button.zig");
+const Frame = @import("Frame.zig");
+const Label = @import("Label.zig");
+const PopUpButton = @import("PopUpButton.zig");
+const TextField = @import("TextField.zig");
+const Canvas = wings.Canvas;
+const Rect = wings.Rect;
+const Rgb = wings.Rgb;
+const Screen = wings.Screen;
+const WMFont = @import("../render/font.zig").WMFont;
+
+/// A control's state: on (a check box or radio button), pressed by the
+/// pointer, enabled, and the default button that Return presses.
+pub const State = Button.State;
+
+/// A command button showing `text`.
+pub fn button(cv: Canvas, scr: *const Screen, r: Rect, state: State, text: []const u8) void {
+    const b: Button = .{ .rect = r, .text = text, .state = state };
+    b.paint(scr, cv);
+}
+
+/// A check box with `text` after it.
+pub fn checkBox(cv: Canvas, scr: *const Screen, r: Rect, state: State, text: []const u8) void {
+    const b: Button = .{ .rect = r, .text = text, .kind = .check, .state = state };
+    b.paint(scr, cv);
+}
+
+/// A radio button with `text` after it.
+pub fn radio(cv: Canvas, scr: *const Screen, r: Rect, state: State, text: []const u8) void {
+    const b: Button = .{ .rect = r, .text = text, .kind = .{ .radio = 0 }, .state = state };
+    b.paint(scr, cv);
+}
+
+/// A pop-up button showing `choice`, with its arrow.
+pub fn popUp(cv: Canvas, scr: *const Screen, r: Rect, state: State, choice: ?[]const u8) void {
+    PopUpButton.paintButton(scr, cv, r, choice, state.enabled);
+}
+
+/// A pop-up button's open menu of `items` (titles), on a canvas of the
+/// menu's size: `w` wide and `item_h` high for each item, a check mark
+/// beside `selected` and `highlighted` lit.
+pub fn popUpMenu(cv: Canvas, scr: *const Screen, w: i32, item_h: i32, items: []const []const u8, selected: ?usize, highlighted: ?usize) void {
+    PopUpButton.paintItems(scr, cv, w, item_h, items, selected, highlighted);
+}
+
+/// An etched frame around a group of controls, with its title, if any,
+/// at the top left in the bold system font.
+pub fn frame(cv: Canvas, scr: *const Screen, r: Rect, title: ?[]const u8) void {
+    const f: Frame = .{ .rect = r, .title = title, .font = scr.bold_font };
+    f.paint(cv);
+}
+
+pub const LabelOptions = struct {
+    /// Else the system font.
+    font: ?*WMFont = null,
+    alignment: wings.Alignment = .left,
+    color: Rgb = wings.black,
+    wrap: bool = false,
+    /// Else drawn on what is under the label.
+    back: ?Rgb = null,
+};
+
+/// Text in `r`, 4 pixels in from each side and centred top to bottom.
+pub fn label(cv: Canvas, scr: *const Screen, r: Rect, text: []const u8, o: LabelOptions) void {
+    const l: Label = .{ .rect = r, .text = text, .font = o.font, .alignment = o.alignment, .text_color = o.color, .wrap = o.wrap, .back = o.back };
+    l.paint(scr, cv);
+}
+
+pub const FieldState = struct {
+    /// It has the keyboard: drawn with a focus ring and its cursor.
+    focused: bool = false,
+    /// The blinking cursor is showing.
+    cursor_on: bool = true,
+};
+
+/// `field` at its rectangle: its text on white from its scroll position,
+/// the selection on the selection colour, and the cursor when focused.
+pub fn textField(cv: Canvas, field: *const TextField, st: FieldState) void {
+    const t = field;
+    const v = cv.view(t.rect.x, t.rect.y, t.rect.w, t.rect.h);
+    const w = t.rect.w;
+    const h = t.rect.h;
+    const corners = wings.Corners.save(v, 0, 0, w, h);
+    wings.fill(v, 0, 0, w, h, wings.white);
+    var buf: [256]u8 = undefined;
+    const visible = t.shown(t.view_position, t.text.items.len, &buf);
+    const tx = t.offset_width + 1;
+    const ty = t.offset_width;
+    if (visible.len > 0) wings.drawString(v, t.font, wings.black, tx, ty, visible);
+    // The selection, from the view's start at most: its text again,
+    // on gray (WMDrawImageString with screen->gray).
+    const sel = t.selection();
+    const start = @max(sel.start, t.view_position);
+    if (sel.end > start) {
+        const rx = tx + t.widthFrom(t.view_position, start);
+        wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), wings.selection_back);
+        wings.drawString(v, t.font, wings.black, rx, ty, t.shown(start, sel.end, &buf));
+    }
+    wings.well(v, 0, 0, w, h, st.focused);
+    corners.round(v, if (st.focused) wings.focus else wings.outline);
+    if (st.focused and st.cursor_on) {
+        // XOR with white.
+        const cx = t.widthFrom(t.view_position, t.cursor) + t.offset_width + 1;
+        var y = t.offset_width;
+        while (y <= h - t.offset_width - 1) : (y += 1) {
+            if (cx < 0 or cx >= w or y < 0 or y >= h) continue;
+            const p = wings.get(v, cx, y);
+            wings.put(v, cx, y, .{ .r = p.r ^ 0xff, .g = p.g ^ 0xff, .b = p.b ^ 0xff });
+        }
+    }
+}
+
+test {
+    std.testing.refAllDecls(@This());
+}

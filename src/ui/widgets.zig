@@ -21,6 +21,7 @@
 const std = @import("std");
 const c = @import("c");
 const wings = @import("wings.zig");
+const look = @import("look.zig");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
 
@@ -354,25 +355,17 @@ pub fn Ui(comptime Frame: type) type {
 
         // ---- static widgets ----
 
-        pub const LabelOpts = struct {
-            font: ?*font.WMFont = null,
-            alignment: wings.Alignment = .left,
-            color: Rgb = wings.black,
-            wrap: bool = false,
-            back: ?Rgb = null,
-        };
+        pub const LabelOpts = look.LabelOptions;
 
         pub fn label(ui: *Self, r: Rect, s: []const u8, o: LabelOpts) void {
             if (!ui.painting) return;
-            const l: wings.Label = .{ .rect = r, .text = s, .font = o.font, .alignment = o.alignment, .text_color = o.color, .wrap = o.wrap, .back = o.back };
-            l.paint(&ui.scr, ui.cv());
+            look.label(ui.cv(), &ui.scr, r, s, o);
         }
 
         /// A groove frame with an optional title, as WPrefs groups options.
         pub fn frameBox(ui: *Self, r: Rect, title: ?[]const u8) void {
             if (!ui.painting) return;
-            const f: wings.Frame = .{ .rect = r, .title = title, .font = ui.scr.bold_font };
-            f.paint(ui.cv());
+            look.frame(ui.cv(), &ui.scr, r, title);
         }
 
         pub fn fill(ui: *Self, r: Rect, col: Rgb) void {
@@ -402,10 +395,7 @@ pub fn Ui(comptime Frame: type) type {
                 if (ui.active == wid and ui.ev == .motion) ui.changed = true;
             }
             if (ui.painting) {
-                var b: wings.Button = .{ .rect = r, .text = label_text };
-                b.state.enabled = enabled;
-                b.state.pressed = ui.active == wid and r.contains(ui.pointer);
-                b.paint(&ui.scr, ui.cv());
+                look.button(ui.cv(), &ui.scr, r, .{ .enabled = enabled, .pressed = ui.active == wid and r.contains(ui.pointer) }, label_text);
             }
             return clicked;
         }
@@ -419,9 +409,7 @@ pub fn Ui(comptime Frame: type) type {
                 changed = true;
             }
             if (ui.painting) {
-                var b: wings.Button = .{ .rect = r, .text = label_text, .kind = .check };
-                b.state.on = on.*;
-                b.paint(&ui.scr, ui.cv());
+                look.checkBox(ui.cv(), &ui.scr, r, .{ .on = on.* }, label_text);
             }
             return changed;
         }
@@ -432,9 +420,7 @@ pub fn Ui(comptime Frame: type) type {
             _ = ui.pressOn(wid, r);
             if (ui.releaseOf(wid) and r.contains(ui.pointer) and !on) chosen = true;
             if (ui.painting) {
-                var b: wings.Button = .{ .rect = r, .text = label_text, .kind = .{ .radio = 0 } };
-                b.state.on = on or chosen;
-                b.paint(&ui.scr, ui.cv());
+                look.radio(ui.cv(), &ui.scr, r, .{ .on = on or chosen }, label_text);
             }
             return chosen;
         }
@@ -471,14 +457,14 @@ pub fn Ui(comptime Frame: type) type {
             }
             if (ui.painting) {
                 const choice = if (items.len > 0) items[@min(selected.*, items.len - 1)] else null;
-                wings.PopUpButton.paintButton(&ui.scr, ui.cv(), r, choice, enabled);
+                look.popUp(ui.cv(), &ui.scr, r, .{ .enabled = enabled }, choice);
             }
             return changed;
         }
 
         fn paintMenu(ui: *Self, m: *Menu) void {
             const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
-            wings.PopUpButton.paintItems(&ui.scr, ui.cv().view(r.x, r.y, r.w, r.h), m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
+            look.popUpMenu(ui.cv().view(r.x, r.y, r.w, r.h), &ui.scr, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
         }
 
         // ---- text fields ----
@@ -499,8 +485,8 @@ pub fn Ui(comptime Frame: type) type {
                 ui.changed = true;
             }
             _ = ui.releaseOf(wid);
-            t.focused = ui.focus == wid;
-            if (t.focused) switch (ui.ev) {
+            const focused = ui.focus == wid;
+            if (focused) switch (ui.ev) {
                 .key => |k| {
                     if (k.sym == c.XKB_KEY_Return or k.sym == c.XKB_KEY_KP_Enter) {
                         result = .submitted;
@@ -518,7 +504,7 @@ pub fn Ui(comptime Frame: type) type {
                 },
                 else => {},
             };
-            if (ui.painting) t.paint(ui.cv());
+            if (ui.painting) look.textField(ui.cv(), t, .{ .focused = focused });
             return result;
         }
 
