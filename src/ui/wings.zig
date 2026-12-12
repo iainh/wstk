@@ -15,33 +15,21 @@ pub const Canvas = font.Canvas;
 /// The colour widgets draw in; the canvas's own.
 pub const Rgb = font.Rgb;
 
-/// The screen colours, in place of WINGs' WMWhiteColor, WMBlackColor,
-/// WMGrayColor and WMDarkGrayColor: Haiku's light neutral panel gray,
-/// with a mid gray for dimmed text and the outer edge of reliefs.
-pub const white: Rgb = .gray(0xff);
-pub const black: Rgb = .gray(0);
-pub const gray: Rgb = .gray(0xd8);
-pub const dark_gray: Rgb = .gray(0x80);
-
-/// The inner shade of reliefs and the etched lines of group frames.
-pub const shade: Rgb = .gray(0xb0);
-/// The one-pixel outline of controls (buttons, fields, check boxes).
-pub const outline: Rgb = .gray(0x8c);
-/// The text of disabled controls.
-pub const disabled: Rgb = .gray(0x9c);
-/// The marks in controls: check marks, arrows, grips.
-pub const mark: Rgb = .gray(0x30);
-/// Keyboard focus and the default button's ring (Haiku's navigation
-/// colour).
-pub const focus: Rgb = .hex(0x224cd6);
-/// The background of selected rows, cells and items.
-pub const selection_back: Rgb = .hex(0xc4d6ef);
-/// The edge of a selected item drawn as a highlight box.
-pub const selection_edge: Rgb = .hex(0x8aa6d0);
-/// The fill of a slider's track and a chosen radio button's dot: the top
-/// and bottom of its gradient.
-pub const accent_top: Rgb = .hex(0x92b8ec);
-pub const accent_bottom: Rgb = .hex(0x4680d4);
+/// The colours of the default palette, for the compositor's panels.
+pub const Palette = @import("Palette.zig");
+pub const white = Palette.default.white;
+pub const black = Palette.default.black;
+pub const gray = Palette.default.gray;
+pub const dark_gray = Palette.default.dark_gray;
+pub const shade = Palette.default.shade;
+pub const outline = Palette.default.outline;
+pub const disabled = Palette.default.disabled;
+pub const mark = Palette.default.mark;
+pub const focus = Palette.default.focus;
+pub const selection_back = Palette.default.selection;
+pub const selection_edge = Palette.default.selection_edge;
+pub const accent_top = Palette.default.accent_top;
+pub const accent_bottom = Palette.default.accent_bottom;
 
 pub const Rect = @import("Rect.zig");
 pub const Point = @import("Point.zig");
@@ -551,9 +539,8 @@ pub const paintMark = Button.paintMark;
 pub const TextField = @import("TextField.zig");
 pub const PopUpButton = @import("PopUpButton.zig");
 
-/// A menu's background and the band behind the item under the pointer.
-pub const menu_back: Rgb = .gray(0xec);
-pub const menu_highlight: Rgb = .gray(0xbc);
+pub const menu_back = Palette.default.menu;
+pub const menu_highlight = Palette.default.menu_highlight;
 /// Where a menu item's text starts, after room for a check mark.
 pub const menu_indent = 22;
 

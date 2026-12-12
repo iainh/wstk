@@ -542,7 +542,7 @@ test "the selection is drawn on the selection colour and the rest on white" {
     const px = try test_gpa.alloc(u8, 200 * 20 * 4);
     defer test_gpa.free(px);
     const cv: Canvas = .{ .width = 200, .height = 20, .pixels = px };
-    @import("look.zig").textField(cv, t, .{});
+    @import("look.zig").textField(cv, &.default, t, .{});
     // The bottom row of the text, where neither word has ink.
     const y = t.offset_width + @as(i32, @intCast(t.font.height)) - 1;
     const tx = t.offset_width + 1;

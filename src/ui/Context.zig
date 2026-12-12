@@ -12,6 +12,7 @@ const c = @import("c");
 const wings = @import("wings.zig");
 const widgets = @import("widgets.zig");
 const look = @import("look.zig");
+const Theme = @import("Theme.zig");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
 const Allocator = std.mem.Allocator;
@@ -65,10 +66,8 @@ pub const Images = struct {
 
 /// For the open menu's items.
 gpa: Allocator,
-fonts: wings.Fonts,
-/// Bold system fonts for titles: the page title and the sidebar.
-title_font: *font.WMFont,
-small_font: *font.WMFont,
+/// The fonts, sizes and colours the widgets draw with.
+theme: Theme,
 
 /// The pass: its event (`.none` once a widget took it), and where it
 /// paints, if it does.
@@ -121,84 +120,20 @@ pub const Menu = struct {
     }
 };
 
-/// A Context with its own fonts: the system font, a title six pixels
-/// larger and small print two pixels smaller (18 and 10 at
-/// WINGs' default 12), so all of them follow the system font's
-/// size.
+/// A Context with `config`'s fonts in the default palette.
 pub fn init(gpa: Allocator, lib: *font.Library, config: wings.FontConfig) !Context {
-    var fonts = try wings.Fonts.init(lib, config);
-    errdefer fonts.deinit();
-    const size = config.default_font_size;
-    const title_font = try fonts.boldOfSize(size + 6);
-    errdefer title_font.release();
-    return .{
-        .gpa = gpa,
-        .fonts = fonts,
-        .title_font = title_font,
-        .small_font = try fonts.ofSize(@max(9, size - 2)),
-    };
+    return .{ .gpa = gpa, .theme = try .init(lib, config) };
 }
 
 pub fn deinit(ui: *Context) void {
     if (ui.menu) |*m| m.deinit(ui.gpa);
-    ui.fonts.deinit();
-    ui.title_font.release();
-    ui.small_font.release();
+    ui.theme.deinit();
     ui.* = undefined;
-}
-
-/// Changes the fonts to `config`'s, as `init` makes them, keeping
-/// the rest. The old fonts are released: text fields made with
-/// them need `fonts.normal` again (see `TextField.setFont`).
-pub fn setFonts(ui: *Context, lib: *font.Library, config: wings.FontConfig) !void {
-    const new = try init(ui.gpa, lib, config);
-    ui.fonts.deinit();
-    ui.title_font.release();
-    ui.small_font.release();
-    ui.fonts = new.fonts;
-    ui.title_font = new.title_font;
-    ui.small_font = new.small_font;
-}
-
-// ---- sizes from the fonts ----
-//
-// As GTK and Qt size widgets by their text: each is the size the
-// pages were laid out with for a 15-pixel font (10 points), and
-// larger for a larger one.
-
-/// A line of text in the system font.
-pub fn lineHeight(ui: *const Context) i32 {
-    return @max(16, fontHeight(ui.fonts.normal) + 1);
-}
-
-/// A line of small print.
-pub fn smallHeight(ui: *const Context) i32 {
-    return @max(14, fontHeight(ui.small_font) + 1);
-}
-
-/// A list row, check box or radio button.
-pub fn rowHeight(ui: *const Context) i32 {
-    return @max(20, fontHeight(ui.fonts.normal) + 5);
-}
-
-/// A text field or pop-up button.
-pub fn fieldHeight(ui: *const Context) i32 {
-    return @max(22, fontHeight(ui.fonts.normal) + 7);
-}
-
-/// A command button.
-pub fn buttonHeight(ui: *const Context) i32 {
-    return @max(24, fontHeight(ui.fonts.normal) + 9);
-}
-
-/// From a `frameBox`'s top to its first row, below its title.
-pub fn frameTop(ui: *const Context) i32 {
-    return @max(22, fontHeight(ui.fonts.bold) + 7);
 }
 
 /// `s`'s width in `f`, else the system font.
 pub fn textWidth(ui: *const Context, f: ?*font.WMFont, s: []const u8) i32 {
-    return wings.textWidth(f orelse ui.fonts.normal, s);
+    return wings.textWidth(f orelse ui.theme.fonts.normal, s);
 }
 
 /// The width of a `label` showing `s` in `f`, else the system
@@ -239,12 +174,9 @@ pub fn popUpWidth(ui: *const Context, items: []const []const u8, min: i32) i32 {
 /// The height a wrapping `label` `w` wide needs for `s` in `f`,
 /// else the system font.
 pub fn wrapHeight(ui: *const Context, f: ?*font.WMFont, w: i32, s: []const u8) i32 {
-    return wings.textHeight(f orelse ui.fonts.normal, s, w - 8, true);
+    return wings.textHeight(f orelse ui.theme.fonts.normal, s, w - 8, true);
 }
 
-fn fontHeight(f: *font.WMFont) i32 {
-    return @intCast(f.height);
-}
 
 
 /// The canvas a painting pass draws on: the surface's, or a list row's
@@ -378,13 +310,13 @@ pub const LabelOpts = look.LabelOptions;
 
 pub fn label(ui: *Context, r: Rect, s: []const u8, o: LabelOpts) void {
     if (!ui.painting()) return;
-    look.label(ui.canvas(), &ui.fonts, r, s, o);
+    look.label(ui.canvas(), &ui.theme, r, s, o);
 }
 
 /// A groove frame with an optional title, as WPrefs groups options.
 pub fn frameBox(ui: *Context, r: Rect, title: ?[]const u8) void {
     if (!ui.painting()) return;
-    look.frame(ui.canvas(), &ui.fonts, r, title);
+    look.frame(ui.canvas(), &ui.theme, r, title);
 }
 
 pub fn fill(ui: *Context, r: Rect, col: Rgb) void {
@@ -419,7 +351,7 @@ pub fn button(ui: *Context, id: Id, r: Rect, label_text: []const u8, o: ButtonOp
         if (ui.active == id and ui.event == .motion) ui.changed = true;
     }
     if (ui.painting()) {
-        look.button(ui.canvas(), &ui.fonts, r, .{ .enabled = enabled, .pressed = ui.active == id and r.contains(ui.pointer) }, label_text);
+        look.button(ui.canvas(), &ui.theme, r, .{ .enabled = enabled, .pressed = ui.active == id and r.contains(ui.pointer) }, label_text);
     }
     return clicked;
 }
@@ -433,7 +365,7 @@ pub fn checkBox(ui: *Context, id: Id, r: Rect, label_text: []const u8, on: *bool
         changed = true;
     }
     if (ui.painting()) {
-        look.checkBox(ui.canvas(), &ui.fonts, r, .{ .on = on.* }, label_text);
+        look.checkBox(ui.canvas(), &ui.theme, r, .{ .on = on.* }, label_text);
     }
     return changed;
 }
@@ -444,7 +376,7 @@ pub fn radio(ui: *Context, id: Id, r: Rect, label_text: []const u8, on: bool) bo
     _ = ui.pressOn(id, r);
     if (ui.releaseOf(id) and r.contains(ui.pointer) and !on) chosen = true;
     if (ui.painting()) {
-        look.radio(ui.canvas(), &ui.fonts, r, .{ .on = on or chosen }, label_text);
+        look.radio(ui.canvas(), &ui.theme, r, .{ .on = on or chosen }, label_text);
     }
     return chosen;
 }
@@ -489,14 +421,14 @@ pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) A
     }
     if (ui.painting()) {
         const choice = if (items.len > 0) items[@min(selected.*, items.len - 1)] else null;
-        look.popUp(ui.canvas(), &ui.fonts, r, .{ .enabled = enabled }, choice);
+        look.popUp(ui.canvas(), &ui.theme, r, .{ .enabled = enabled }, choice);
     }
     return changed;
 }
 
 fn paintMenu(ui: *Context, m: *Menu) void {
     const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
-    look.popUpMenu(ui.canvas().view(r.x, r.y, r.w, r.h), &ui.fonts, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
+    look.popUpMenu(ui.canvas().view(r.x, r.y, r.w, r.h), &ui.theme, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
 }
 
 // ---- text fields ----
@@ -536,7 +468,7 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect) Allocator.E
         },
         else => {},
     };
-    if (ui.painting()) look.textField(ui.canvas(), t, .{ .focused = focused });
+    if (ui.painting()) look.textField(ui.canvas(), &ui.theme.palette, t, .{ .focused = focused });
     return result;
 }
 
@@ -581,7 +513,7 @@ pub const Row = struct {
 };
 
 pub const ListOptions = struct {
-    /// Each row's height; null for `rowHeight()`.
+    /// Each row's height; null for the theme's row height.
     row_height: ?i32 = null,
 };
 
@@ -589,7 +521,7 @@ pub const ListOptions = struct {
 /// not fit. `rows.drawRow(ui, row)` paints a row's contents on its
 /// background, clipped to the row.
 pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: anytype, o: ListOptions) ListResult {
-    const row_h = o.row_height orelse ui.rowHeight();
+    const row_h = o.row_height orelse ui.theme.metrics.row_height;
     var res: ListResult = .{};
     const visible: usize = @intCast(@max(1, @divTrunc(r.h - 4, row_h)));
     const scrolls = count > visible;
@@ -597,7 +529,7 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
     const inner = r.inset(2).cutLeft(sw);
     const max_top = count -| visible;
     if (ui.painting()) {
-        ui.fill(r, wings.white);
+        ui.fill(r, ui.theme.palette.white);
         wings.well(ui.canvas(), r.x, r.y, r.w, r.h, false);
     }
     if (scrolls) {
@@ -644,7 +576,7 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
             const row = saved.view(rr.x, rr.y, rr.w, rr.h);
             ui.surface.?.canvas = row;
             defer ui.surface.?.canvas = saved;
-            wings.fill(row, 0, 0, rr.w, rr.h, if (sel) wings.selection_back else wings.white);
+            wings.fill(row, 0, 0, rr.w, rr.h, if (sel) ui.theme.palette.selection else ui.theme.palette.white);
             rows.drawRow(ui, .{ .index = i, .rect = .{ .w = rr.w, .h = row_h }, .selected = sel });
         }
     }
@@ -674,7 +606,7 @@ pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, cells: 
     const pitch = @divTrunc(inner.w, cols);
     const max_top = g.rows -| visible;
     if (ui.painting()) {
-        ui.fill(r, wings.white);
+        ui.fill(r, ui.theme.palette.white);
         wings.well(ui.canvas(), r.x, r.y, r.w, r.h, false);
     }
     if (g.scrolls) {
@@ -727,7 +659,7 @@ pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, cells: 
             const col: i32 = @intCast(i % g.cols);
             const cr: Rect = .{ .x = inner.x + col * pitch, .y = inner.y + row * cell_h, .w = pitch, .h = cell_h };
             const sel = st.selected == i;
-            if (sel) ui.fill(cr, wings.selection_back);
+            if (sel) ui.fill(cr, ui.theme.palette.selection);
             cells.drawCell(ui, .{ .index = i, .rect = cr, .selected = sel });
         }
     }
@@ -805,6 +737,7 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool
     if (changed) ui.changed = true;
     if (ui.painting()) {
         const cvs = ui.canvas();
+        const pal = ui.theme.palette;
         const t = if (max > min) (value.* - min) / (max - min) else 0;
         const kx = r.x + 2 + @as(i32, @intFromFloat(@round(t * @as(f32, @floatFromInt(span)))));
         // The thumb and track leave room for the ticks below them.
@@ -812,13 +745,13 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool
         const body_h = r.h - tick_h;
         const ty = r.y + @divTrunc(body_h - track_h, 2);
         const mid = kx + @divTrunc(knob_w, 2);
-        wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, wings.accent_top, wings.accent_bottom, .vertical);
-        wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .gray(0xf4), wings.white, .vertical);
-        wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, wings.outline);
+        wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, pal.accent_top, pal.accent_bottom, .vertical);
+        wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .gray(0xf4), pal.white, .vertical);
+        wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, pal.outline);
         var i: i32 = 0;
         while (i <= 4) : (i += 1) {
             const x = r.x + 2 + @divTrunc(knob_w, 2) + @divTrunc(span * i, 4);
-            wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, wings.outline);
+            wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, pal.outline);
         }
         const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
         wings.controlFace(cvs, knob.x, knob.y, knob.w, knob.h, if (ui.active == id) .pushed else .normal, .horizontal);
@@ -865,15 +798,16 @@ pub fn colorWell(ui: *Context, id: Id, r: Rect, col: Rgb, o: ColorWellOptions) b
     const clicked = ui.releaseOf(id) and r.contains(ui.pointer);
     if (ui.painting()) {
         const cvs = ui.canvas();
+        const pal = ui.theme.palette;
         const down = ui.active == id and r.contains(ui.pointer);
         wings.controlFace(cvs, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
         if (selected) {
-            wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, wings.focus);
-            wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, wings.focus);
+            wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, pal.focus);
+            wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, pal.focus);
         }
         const swatch = r.inset(5);
         wings.fill(cvs, swatch.x, swatch.y, swatch.w, swatch.h, col);
-        wings.rectangle(cvs, swatch.x, swatch.y, swatch.w - 1, swatch.h - 1, wings.outline);
+        wings.rectangle(cvs, swatch.x, swatch.y, swatch.w - 1, swatch.h - 1, pal.outline);
     }
     return clicked;
 }

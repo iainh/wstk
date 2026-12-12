@@ -13,7 +13,8 @@ const TextField = @import("TextField.zig");
 const Canvas = wings.Canvas;
 const Rect = wings.Rect;
 const Rgb = wings.Rgb;
-const Fonts = wings.Fonts;
+const Theme = @import("Theme.zig");
+const Palette = Theme.Palette;
 const WMFont = @import("../render/font.zig").WMFont;
 
 /// A control's state: on (a check box or radio button), pressed by the
@@ -21,39 +22,39 @@ const WMFont = @import("../render/font.zig").WMFont;
 pub const State = Button.State;
 
 /// A command button showing `text`.
-pub fn button(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, text: []const u8) void {
+pub fn button(cv: Canvas, theme: *const Theme, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .state = state };
-    b.paint(fonts, cv);
+    b.paint(&theme.fonts, cv);
 }
 
 /// A check box with `text` after it.
-pub fn checkBox(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, text: []const u8) void {
+pub fn checkBox(cv: Canvas, theme: *const Theme, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .kind = .check, .state = state };
-    b.paint(fonts, cv);
+    b.paint(&theme.fonts, cv);
 }
 
 /// A radio button with `text` after it.
-pub fn radio(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, text: []const u8) void {
+pub fn radio(cv: Canvas, theme: *const Theme, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .kind = .{ .radio = 0 }, .state = state };
-    b.paint(fonts, cv);
+    b.paint(&theme.fonts, cv);
 }
 
 /// A pop-up button showing `choice`, with its arrow.
-pub fn popUp(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, choice: ?[]const u8) void {
-    PopUpButton.paintButton(fonts, cv, r, choice, state.enabled);
+pub fn popUp(cv: Canvas, theme: *const Theme, r: Rect, state: State, choice: ?[]const u8) void {
+    PopUpButton.paintButton(&theme.fonts, cv, r, choice, state.enabled);
 }
 
 /// A pop-up button's open menu of `items` (titles), on a canvas of the
 /// menu's size: `w` wide and `item_h` high for each item, a check mark
 /// beside `selected` and `highlighted` lit.
-pub fn popUpMenu(cv: Canvas, fonts: *const Fonts, w: i32, item_h: i32, items: []const []const u8, selected: ?usize, highlighted: ?usize) void {
-    PopUpButton.paintItems(fonts, cv, w, item_h, items, selected, highlighted);
+pub fn popUpMenu(cv: Canvas, theme: *const Theme, w: i32, item_h: i32, items: []const []const u8, selected: ?usize, highlighted: ?usize) void {
+    PopUpButton.paintItems(&theme.fonts, cv, w, item_h, items, selected, highlighted);
 }
 
 /// An etched frame around a group of controls, with its title, if any,
 /// at the top left in the bold system font.
-pub fn frame(cv: Canvas, fonts: *const Fonts, r: Rect, title: ?[]const u8) void {
-    const f: Frame = .{ .rect = r, .title = title, .font = fonts.bold };
+pub fn frame(cv: Canvas, theme: *const Theme, r: Rect, title: ?[]const u8) void {
+    const f: Frame = .{ .rect = r, .title = title, .font = theme.fonts.bold };
     f.paint(cv);
 }
 
@@ -61,16 +62,17 @@ pub const LabelOptions = struct {
     /// Else the system font.
     font: ?*WMFont = null,
     alignment: wings.Alignment = .left,
-    color: Rgb = wings.black,
+    /// Else the palette's black.
+    color: ?Rgb = null,
     wrap: bool = false,
     /// Else drawn on what is under the label.
     back: ?Rgb = null,
 };
 
 /// Text in `r`, 4 pixels in from each side and centred top to bottom.
-pub fn label(cv: Canvas, fonts: *const Fonts, r: Rect, text: []const u8, o: LabelOptions) void {
-    const l: Label = .{ .rect = r, .text = text, .font = o.font, .alignment = o.alignment, .text_color = o.color, .wrap = o.wrap, .back = o.back };
-    l.paint(fonts, cv);
+pub fn label(cv: Canvas, theme: *const Theme, r: Rect, text: []const u8, o: LabelOptions) void {
+    const l: Label = .{ .rect = r, .text = text, .font = o.font, .alignment = o.alignment, .text_color = o.color orelse theme.palette.black, .wrap = o.wrap, .back = o.back };
+    l.paint(&theme.fonts, cv);
 }
 
 pub const FieldState = struct {
@@ -80,31 +82,31 @@ pub const FieldState = struct {
     cursor_on: bool = true,
 };
 
-/// `field` at its rectangle: its text on white from its scroll position,
+/// `field` at its rectangle, in its own font: its text on white from its scroll position,
 /// the selection on the selection colour, and the cursor when focused.
-pub fn textField(cv: Canvas, field: *const TextField, st: FieldState) void {
+pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: FieldState) void {
     const t = field;
     const v = cv.view(t.rect.x, t.rect.y, t.rect.w, t.rect.h);
     const w = t.rect.w;
     const h = t.rect.h;
     const corners = wings.Corners.save(v, 0, 0, w, h);
-    wings.fill(v, 0, 0, w, h, wings.white);
+    wings.fill(v, 0, 0, w, h, pal.white);
     var buf: [256]u8 = undefined;
     const visible = t.shown(t.view_position, t.text.items.len, &buf);
     const tx = t.offset_width + 1;
     const ty = t.offset_width;
-    if (visible.len > 0) wings.drawString(v, t.font, wings.black, tx, ty, visible);
+    if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
     // The selection, from the view's start at most: its text again,
     // on gray (WMDrawImageString with screen->gray).
     const sel = t.selection();
     const start = @max(sel.start, t.view_position);
     if (sel.end > start) {
         const rx = tx + t.widthFrom(t.view_position, start);
-        wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), wings.selection_back);
-        wings.drawString(v, t.font, wings.black, rx, ty, t.shown(start, sel.end, &buf));
+        wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), pal.selection);
+        wings.drawString(v, t.font, pal.black, rx, ty, t.shown(start, sel.end, &buf));
     }
     wings.well(v, 0, 0, w, h, st.focused);
-    corners.round(v, if (st.focused) wings.focus else wings.outline);
+    corners.round(v, if (st.focused) pal.focus else pal.outline);
     if (st.focused and st.cursor_on) {
         // XOR with white.
         const cx = t.widthFrom(t.view_position, t.cursor) + t.offset_width + 1;
