@@ -469,11 +469,12 @@ fn chainLength(l: *Layout, first: u32) u32 {
     return n;
 }
 
-/// `r` with the node's own minimum and maximum applied.
+/// `r` with the node's own minimum and maximum applied. A minimum given
+/// without a maximum widens a fixed-size control, such as a button, to it.
 fn constrain(r: Range, min: ?i32, max: ?i32) Range {
     var out = r;
     if (min) |v| out.min = v;
-    if (max) |v| out.max = v;
+    if (max) |v| out.max = v else out.max = @max(out.max, out.min);
     out.min = @min(out.min, out.max);
     out.pref = std.math.clamp(out.pref, out.min, out.max);
     return out;
@@ -1011,6 +1012,19 @@ test "homogeneous gives every item of a row the same size, that of the largest" 
     try testing.expectEqual(@as(i32, 200), l.rect(own).w);
     try testing.expectEqual(Rect{ .x = 140, .y = 20, .w = 60, .h = 20 }, l.rect(o[2]));
     try testing.expectEqual(Rect{ .x = 205, .y = 40, .w = 40, .h = 20 }, l.rect(small));
+}
+
+test "a minimum widens a fixed-size item, and a maximum given with it still caps it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var l: Layout = try .init(arena.allocator(), &test_theme, .{ .w = 300, .h = 100 }, .{});
+    const wide = try l.leaf(l.root, .fixed(40), .fixed(20), .{ .min_width = 100, .@"align" = .start });
+    const capped = try l.leaf(l.root, .fixed(40), .fixed(20), .{ .min_width = 100, .max_width = 60, .@"align" = .start });
+    const tall = try l.leaf(l.root, .fixed(40), .fixed(20), .{ .min_height = 30 });
+    l.solve();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 100, .h = 20 }, l.rect(wide));
+    try testing.expectEqual(@as(i32, 60), l.rect(capped).w);
+    try testing.expectEqual(@as(i32, 30), l.rect(tall).h);
 }
 
 test "a grid sizes columns by their cells, widening spanned ones and stretching expanding ones" {
