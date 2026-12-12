@@ -234,6 +234,11 @@ pub const Theme = struct {
             t.button_kill.strokes = &pixmaps.pred_kill_strokes;
             t.button_iconify.strokes = &pixmaps.pred_iconify_strokes;
             t.button_iconify.square_caps = true;
+        } else {
+            t.button_close.shapes = &pixmaps.next_close_shapes;
+            t.button_broken_close.shapes = &pixmaps.next_broken_close_shapes;
+            t.button_kill.shapes = &pixmaps.next_kill_shapes;
+            t.button_iconify.shapes = &pixmaps.next_iconify_shapes;
         }
     }
 

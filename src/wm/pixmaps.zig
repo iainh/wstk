@@ -3,6 +3,27 @@
 
 const std = @import("std");
 const raster = @import("../render/raster.zig");
+const Canvas = @import("../render/font.zig").Canvas;
+
+/// A part of a Pixmap's picture: a rectangle (x0, y0, x1, y1), or a
+/// round-ended line (x0, y0, x1, y1, width), in the pixmap's pixels.
+pub const Shape = union(enum) {
+    rect: struct { box: [4]f32, ramp: Canvas.Ramp },
+    line: struct { l: [5]f32, rgb: [3]u8 },
+
+    /// Draws the shape with its top-left corner at (x, y).
+    pub fn draw(s: Shape, cv: Canvas, x: f32, y: f32) void {
+        switch (s) {
+            .rect => |r| {
+                var ramp = r.ramp;
+                ramp.s0 += x + y;
+                ramp.s1 += x + y;
+                cv.rect(x + r.box[0], y + r.box[1], x + r.box[2], y + r.box[3], ramp);
+            },
+            .line => |n| cv.line(x + n.l[0], y + n.l[1], x + n.l[2], y + n.l[3], n.l[4], .round, n.rgb),
+        }
+    }
+};
 
 /// An X bitmap: rows of ceil(width / 8) bytes, least significant bit first.
 pub const Xbm = struct {
@@ -26,6 +47,9 @@ pub const Pixmap = struct {
     strokes: ?[]const [5]f32 = null,
     /// The strokes end square instead of round.
     square_caps: bool = false,
+    /// The picture in its own colours as shapes in its pixels, for scaled
+    /// chrome, when it is shaded rather than one colour through the mask.
+    shapes: ?[]const Shape = null,
 
     /// wPixmapCreateFromXPMData: RGetImageFromXPMData, then
     /// RConvertImageMask with threshold 128 (a pixel is drawn when its
@@ -111,6 +135,57 @@ pub const pred_broken_close_strokes = [_][5]f32{ .{ 1, 1, 2.5, 2.5, 2 }, .{ 9, 1
 /// and the sides of the box.
 pub const pred_iconify_strokes = [_][5]f32{ .{ 1.5, 1.5, 8.5, 1.5, 3 }, .{ 0.5, 9.5, 9.5, 9.5, 1 }, .{ 0.5, 3.5, 0.5, 8.5, 1 }, .{ 9.5, 3.5, 9.5, 8.5, 1 } };
 pub const pred_kill_strokes = [_][5]f32{ .{ 1, 1, 1, 1, 2 }, .{ 9, 1, 9, 1, 2 }, .{ 1, 9, 1, 9, 2 }, .{ 9, 9, 9, 9, 2 }, .{ 4, 4, 6, 6, 2 }, .{ 6, 4, 4, 6, 2 } };
+
+/// next_close, next_broken_close, next_kill and next_iconify as
+/// Pixmap.shapes: a tile lit from the top left with a dark glyph.
+fn grey(v: u8) [3]u8 {
+    return .{ v, v, v };
+}
+fn box(x0: f32, y0: f32, x1: f32, y1: f32, v: u8) Shape {
+    return .{ .rect = .{ .box = .{ x0, y0, x1, y1 }, .ramp = .flat(grey(v)) } };
+}
+fn stroke(x0: f32, y0: f32, x1: f32, y1: f32) Shape {
+    return .{ .line = .{ .l = .{ x0, y0, x1, y1, 1.05 }, .rgb = grey(0x18) } };
+}
+/// The tile: light, darkening past the middle towards the bottom right,
+/// with a light top and left edge and a dark right and bottom edge.
+const next_tile = [_]Shape{
+    .{ .rect = .{ .box = .{ 0, 0, 10, 10 }, .ramp = .{ .rgb0 = grey(0xf8), .rgb1 = grey(0x70), .s0 = 9, .s1 = 16 } } },
+    box(0, 0, 9, 1, 0xfa),
+    box(0, 0, 1, 9, 0xfa),
+    box(9, 1, 10, 10, 0x84),
+    box(1, 9, 10, 10, 0x8c),
+    box(9, 0, 10, 1, 0xb0),
+    box(0, 9, 1, 10, 0xb0),
+};
+/// The four ends of an X, as in the kill and broken close buttons.
+const next_x_ends = [_]Shape{
+    stroke(1.6, 1.6, 2.6, 2.6),
+    stroke(8.4, 1.6, 7.4, 2.6),
+    stroke(1.6, 8.4, 2.6, 7.4),
+    stroke(8.4, 8.4, 7.4, 7.4),
+};
+pub const next_close_shapes = next_tile ++ [_]Shape{ stroke(1.5, 1.5, 8.5, 8.5), stroke(8.5, 1.5, 1.5, 8.5) };
+pub const next_kill_shapes = next_tile ++ next_x_ends ++ [_]Shape{box(4, 4, 6, 6, 0x18)};
+/// A flat tile in shadow with only the ends of the X.
+pub const next_broken_close_shapes = [_]Shape{
+    box(0, 0, 10, 10, 0xe0),
+    box(9, 0, 10, 10, 0x7d),
+    box(0, 9, 10, 10, 0x7d),
+} ++ next_x_ends;
+/// A miniaturized window: its striped body under a black bar and right
+/// side, lit along the right.
+pub const next_iconify_shapes = next_tile ++ [_]Shape{
+    box(0, 3, 6, 4, 0x9c),
+    box(0, 5, 5, 6, 0xb8),
+    box(0, 6, 5, 7, 0x77),
+    box(0, 7, 5, 8, 0xe2),
+    box(0, 8, 5, 9, 0x9c),
+    box(0, 9, 5, 10, 0x7a),
+    box(6, 3, 7, 9, 0xea),
+    box(0, 4, 6, 5, 0x10),
+    box(5, 4, 6, 10, 0x08),
+};
 
 pub const pred_close = [_][]const u8{
     "10 10 3 1",

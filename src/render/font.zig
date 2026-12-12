@@ -170,6 +170,68 @@ pub const Canvas = struct {
         }
     }
 
+    /// A colour that runs diagonally: rgb0 where x + y <= s0, rgb1 where
+    /// x + y >= s1 (logical coordinates), blended between. One colour
+    /// when s1 <= s0.
+    pub const Ramp = struct {
+        rgb0: [3]u8,
+        rgb1: [3]u8,
+        s0: f32 = 0,
+        s1: f32 = 0,
+
+        pub fn flat(rgb: [3]u8) Ramp {
+            return .{ .rgb0 = rgb, .rgb1 = rgb };
+        }
+
+        fn at(r: Ramp, s: f32) [3]u8 {
+            if (r.s1 <= r.s0) return r.rgb0;
+            const t = std.math.clamp((s - r.s0) / (r.s1 - r.s0), 0, 1);
+            var o: [3]u8 = undefined;
+            for (&o, r.rgb0, r.rgb1) |*v, a, b|
+                v.* = @intFromFloat(@round(@as(f32, @floatFromInt(a)) * (1 - t) + @as(f32, @floatFromInt(b)) * t));
+            return o;
+        }
+    };
+
+    /// The logical rectangle from (x0, y0) to (x1, y1), filled with `ramp`
+    /// and antialiased where its edges cross device pixels, drawn at
+    /// device pixels as `line` is.
+    pub fn rect(cv: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, ramp: Ramp) void {
+        if (cv.log) |l| {
+            const lx: f32 = @floatFromInt(cv.log_x);
+            const ly: f32 = @floatFromInt(cv.log_y);
+            var r = ramp;
+            r.s0 += lx + ly;
+            r.s1 += lx + ly;
+            l.ops.append(l.gpa, .{ .rect = .{ .x0 = x0 + lx, .y0 = y0 + ly, .x1 = x1 + lx, .y1 = y1 + ly, .ramp = r, .clip = cv.logClip() } }) catch {};
+            return;
+        }
+        const s = cv.scale;
+        const dx0 = x0 * s;
+        const dy0 = y0 * s;
+        const dx1 = x1 * s;
+        const dy1 = y1 * s;
+        const b = cv.bounds();
+        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(dx0))));
+        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(dy0))));
+        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(dx1))));
+        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(dy1))));
+        var py = py0;
+        while (py < py1) : (py += 1) {
+            const fy: f32 = @floatFromInt(py);
+            const cov_y = @min(fy + 1, dy1) - @max(fy, dy0);
+            var px = px0;
+            while (px < px1) : (px += 1) {
+                const fx: f32 = @floatFromInt(px);
+                const a = cov_y * (@min(fx + 1, dx1) - @max(fx, dx0));
+                if (a <= 0) continue;
+                const rgb = ramp.at((fx + fy + 1) / s);
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+                over(cv.pixels[off..][0..4], .{ rgb[0], rgb[1], rgb[2], 0xff }, @splat(@intFromFloat(@round(@min(a, 1) * 255))));
+            }
+        }
+    }
+
     /// The canvas with text and lines clipped to the logical rectangle as well.
     pub fn clipped(cv: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) Canvas {
         var r = cv;
@@ -409,6 +471,7 @@ pub const DeviceLog = struct {
         text: struct { font: *WMFont, color: Color, x: i32, y: i32, text: []u8, clip: ?Canvas.Clip },
         line: struct { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Canvas.Cap, rgb: [3]u8, clip: ?Canvas.Clip },
         triangle: struct { p: [3][2]f32, rgb: [3]u8, clip: ?Canvas.Clip },
+        rect: struct { x0: f32, y0: f32, x1: f32, y1: f32, ramp: Canvas.Ramp, clip: ?Canvas.Clip },
     };
 
     fn addText(l: *DeviceLog, f: *WMFont, color: Color, x: i32, y: i32, text: []const u8, clip: ?Canvas.Clip) Error!void {
@@ -438,6 +501,13 @@ pub const DeviceLog = struct {
                 for (&q) |*v| v.* = .{ v[0] + fx, v[1] + fy };
                 dst.triangle(q, n.rgb);
             },
+            .rect => |n| {
+                const dst = if (n.clip) |k| plain.clipped(k.x0 + dx, k.y0 + dy, k.x1 + dx, k.y1 + dy) else plain;
+                var r = n.ramp;
+                r.s0 += fx + fy;
+                r.s1 += fx + fy;
+                dst.rect(n.x0 + fx, n.y0 + fy, n.x1 + fx, n.y1 + fy, r);
+            },
         };
     }
 
@@ -447,7 +517,7 @@ pub const DeviceLog = struct {
                 l.gpa.free(t.text);
                 t.font.release();
             },
-            .line, .triangle => {},
+            .line, .triangle, .rect => {},
         };
         l.ops.deinit(l.gpa);
     }
