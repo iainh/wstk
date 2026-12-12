@@ -614,7 +614,7 @@ pub const options = [_]Option{
     .{ .key = "ScreenLock", .default = "YES", .kind = .boolean },
     .{ .key = "ScreenLockDelay", .default = "0", .kind = .int },
     .{ .key = "LockOnSuspend", .default = "YES", .kind = .boolean },
-    .{ .key = "LockCommand", .default = "\"swaylock -f\"", .kind = .proplist },
+    .{ .key = "LockCommand", .default = "\"waystep-lock -f\"", .kind = .proplist },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
