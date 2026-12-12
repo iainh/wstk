@@ -1,6 +1,6 @@
 //! The libraries WayStep's own client programs build on, such as the
-//! control centre: the WINGs widgets and the immediate-mode widgets built
-//! on them, text and raster images, the defaults domains, Window Maker's
+//! control centre: the user interface toolkit (`ui`), text and raster
+//! images, the defaults domains, Window Maker's
 //! textures and themes, and the configuration tools' code. None of it
 //! links wlroots.
 //!
@@ -10,8 +10,7 @@
 //! libjpeg, libpulse and render/raster/codec.h) and "build_options" (with
 //! at least `leak_check`), and compiles render/raster/codec.c.
 
-pub const wings = @import("ui/wings.zig");
-pub const widgets = @import("ui/widgets.zig");
+pub const ui = @import("ui/public.zig");
 pub const font = @import("render/font.zig");
 pub const raster = @import("render/raster.zig");
 pub const proplist = @import("config/proplist.zig");
