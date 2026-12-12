@@ -1,5 +1,6 @@
-//! Lays a page out in rows, columns, forms and groups, so its controls
-//! follow the font and the window's size without arithmetic in the page.
+//! Lays a page out in rows, columns, grids, forms, groups and stacks, so
+//! its controls follow the font and the window's size without arithmetic
+//! in the page.
 //!
 //! A page builds the tree on every pass, calls `solve`, then calls its
 //! widgets at `rect(handle)`. Each item has a minimum, preferred and
@@ -11,6 +12,13 @@
 //! its final width needs (GTK's height for width). Spacing and insets are
 //! named by role and come from the theme, as Haiku's be_control_look
 //! gives them.
+//!
+//! A grid sizes its columns and rows as a row sizes its items: each
+//! column is as wide as its widest cell, cells spanning several columns
+//! widen them evenly when they need more, and a column takes room left
+//! over when one of its cells stretches or expands. `homogeneous` makes
+//! a row's items, or a grid's columns and rows, all the same size, as
+//! GTK's boxes and grids do.
 
 const std = @import("std");
 const font = @import("../render/font.zig");
@@ -69,7 +77,18 @@ pub const Options = struct {
     /// Containers only: around their contents; else none, or `.wide`
     /// for a group.
     inset: ?Gap = null,
+    /// Rows, columns and grids only: gives every item, or every column
+    /// and row of a grid, the same size, that of the largest.
+    homogeneous: bool = false,
+    /// In a grid only: how many columns and rows the item covers.
+    span: Span = .{},
+    /// In a grid only: the cell the item starts in. Else the first free
+    /// cell after the last item placed, left to right and down.
+    at: ?Cell = null,
 };
+
+pub const Span = struct { columns: u16 = 1, rows: u16 = 1 };
+pub const Cell = struct { column: u16, row: u16 };
 
 /// The sizes an item can take along one axis.
 pub const Range = struct {
@@ -98,6 +117,9 @@ const Node = struct {
     rect: Rect = .{},
     /// What a row or column gave the node along its axis.
     size: i32 = 0,
+    /// Where a grid placed the node: its first column and row, and how
+    /// many of each it covers.
+    cell: struct { column: u32 = 0, row: u32 = 0, columns: u32 = 1, rows: u32 = 1 } = .{},
 };
 
 const Kind = union(enum) {
@@ -105,8 +127,23 @@ const Kind = union(enum) {
     form: struct { label_w: i32 = 0, trailing_w: i32 = 0 },
     form_row,
     either: struct { chosen: u1 = 0 },
+    grid: Grid,
+    stack,
     leaf,
     wrap: struct { font: *font.WMFont, text: []const u8 },
+};
+
+/// A grid's columns and rows are nodes outside the tree, which `distribute`
+/// sizes as it does a row's items. The columns are `columns` nodes from
+/// `first_column`; the rows are added as items reach them.
+const Grid = struct {
+    columns: u32,
+    first_column: u32,
+    rows: std.ArrayList(u32) = .empty,
+    /// Which cells are covered, a row at a time.
+    taken: std.ArrayList(bool) = .empty,
+    /// The cell the next item without `at` starts looking from.
+    cursor: u32 = 0,
 };
 
 /// A layout of `area`, its root a column with `o`. Its nodes live in
@@ -134,6 +171,27 @@ pub fn column(l: *Layout, parent: Handle, o: Options) Allocator.Error!Handle {
 /// rect.
 pub fn group(l: *Layout, parent: Handle, o: Options) Allocator.Error!Handle {
     return l.add(parent, .{ .box = .{ .axis = .vertical, .group = true } }, o);
+}
+
+/// Items in `columns` columns, as many rows as they fill. Items take the
+/// next free cell unless they say where with `at`, and cover more than
+/// one cell with `span`.
+pub fn grid(l: *Layout, parent: Handle, columns: u16, o: Options) Allocator.Error!Handle {
+    std.debug.assert(columns > 0);
+    const g = try l.add(parent, .{ .grid = .{ .columns = columns, .first_column = undefined } }, o);
+    const first = try l.addTrack();
+    for (1..columns) |_| {
+        const t = try l.addTrack();
+        l.nodes.items[t - 1].next = t;
+    }
+    l.node(g).kind.grid.first_column = first;
+    return g;
+}
+
+/// Items on top of one another in the same rectangle, such as a note
+/// over an empty list. Each is aligned both ways by its `align`.
+pub fn stack(l: *Layout, parent: Handle, o: Options) Allocator.Error!Handle {
+    return l.add(parent, .stack, o);
 }
 
 /// Rows of a label and a field, the labels in one column as wide as the
@@ -280,8 +338,57 @@ fn add(l: *Layout, parent: ?Handle, kind: Kind, o: Options) Allocator.Error!Hand
         const pn = l.node(p);
         if (pn.last == none) pn.first = i else l.nodes.items[pn.last].next = i;
         pn.last = i;
+        if (pn.kind == .grid) try l.placeCell(@intFromEnum(p), i, o);
     }
     return @enumFromInt(i);
+}
+
+/// A grid's column or row, outside the tree.
+fn addTrack(l: *Layout) Allocator.Error!u32 {
+    return @intFromEnum(try l.add(null, .leaf, .{}));
+}
+
+/// Puts item `ci` of grid `gi` in its cells.
+fn placeCell(l: *Layout, gi: u32, ci: u32, o: Options) Allocator.Error!void {
+    const columns = l.nodes.items[gi].kind.grid.columns;
+    const span_c = @min(@max(o.span.columns, 1), columns);
+    const span_r: u32 = @max(o.span.rows, 1);
+    var left: u32 = undefined;
+    var top: u32 = undefined;
+    if (o.at) |at| {
+        left = @min(at.column, columns - span_c);
+        top = at.row;
+    } else {
+        var at = l.nodes.items[gi].kind.grid.cursor;
+        while (true) : (at += 1) {
+            left = at % columns;
+            top = at / columns;
+            if (left + span_c <= columns and l.cellsFree(gi, left, top, span_c, span_r)) break;
+        }
+        l.nodes.items[gi].kind.grid.cursor = at + span_c;
+    }
+    // Adding rows adds nodes, so the grid is looked up again after.
+    while (l.nodes.items[gi].kind.grid.rows.items.len < top + span_r) {
+        const t = try l.addTrack();
+        const g = &l.nodes.items[gi].kind.grid;
+        if (g.rows.getLastOrNull()) |prev| l.nodes.items[prev].next = t;
+        try g.rows.append(l.gpa, t);
+        try g.taken.appendNTimes(l.gpa, false, columns);
+    }
+    const g = &l.nodes.items[gi].kind.grid;
+    for (top..top + span_r) |r| for (left..left + span_c) |c| {
+        g.taken.items[r * columns + c] = true;
+    };
+    l.nodes.items[ci].cell = .{ .column = left, .row = top, .columns = span_c, .rows = span_r };
+}
+
+fn cellsFree(l: *Layout, gi: u32, left: u32, top: u32, cols: u32, rows: u32) bool {
+    const g = &l.nodes.items[gi].kind.grid;
+    for (top..top + rows) |r| for (left..left + cols) |c| {
+        const k = r * g.columns + c;
+        if (k < g.taken.items.len and g.taken.items[k]) return false;
+    };
+    return true;
 }
 
 fn node(l: *Layout, h: Handle) *Node {
@@ -342,11 +449,20 @@ const Children = struct {
 };
 
 fn children(l: *Layout, i: u32) Children {
-    return .{ .nodes = l.nodes.items, .at = l.nodes.items[i].first };
+    return l.chain(l.nodes.items[i].first);
+}
+
+/// Node `first` and the nodes after it.
+fn chain(l: *Layout, first: u32) Children {
+    return .{ .nodes = l.nodes.items, .at = first };
 }
 
 fn count(l: *Layout, i: u32) u32 {
-    var it = l.children(i);
+    return l.chainLength(l.nodes.items[i].first);
+}
+
+fn chainLength(l: *Layout, first: u32) u32 {
+    var it = l.chain(first);
     var n: u32 = 0;
     while (it.next()) |_| n += 1;
     return n;
@@ -379,24 +495,153 @@ fn measureBox(l: *Layout, i: u32, comptime d: Dim) Range {
     const n = &l.nodes.items[i];
     const along = (n.kind.box.axis == .horizontal) == (d == .width);
     const sp = l.spacing(n);
-    var r: Range = .{};
-    var first = true;
+    if (!along) return l.largest(i, d);
+    const n_items: i32 = @intCast(l.count(i));
+    if (n_items == 0) return .{};
+    if (n.o.homogeneous) {
+        const big = l.largest(i, d);
+        return .{ .min = sum(big.min * n_items, sp * (n_items - 1)), .pref = sum(big.pref * n_items, sp * (n_items - 1)) };
+    }
+    var r: Range = .{ .min = sp * (n_items - 1), .pref = sp * (n_items - 1) };
     var it = l.children(i);
     while (it.next()) |ci| {
         const cr = range(&l.nodes.items[ci], d).*;
-        if (along) {
-            const g: i32 = if (first) 0 else sp;
-            r.min = sum(r.min, cr.min + g);
-            r.pref = sum(r.pref, cr.pref + g);
-        } else {
-            r.min = @max(r.min, cr.min);
-            r.pref = @max(r.pref, cr.pref);
-        }
-        first = false;
+        r.min = sum(r.min, cr.min);
+        r.pref = sum(r.pref, cr.pref);
     }
     // A container grows as far as it is let (its default maximum); its
     // items keep to their own maximums inside it.
     return r;
+}
+
+/// The largest minimum and preferred size of node `i`'s children along
+/// `d`: a row's height, or a stack's size.
+fn largest(l: *Layout, i: u32, comptime d: Dim) Range {
+    var r: Range = .{};
+    var it = l.children(i);
+    while (it.next()) |ci| {
+        const cr = range(&l.nodes.items[ci], d).*;
+        r.min = @max(r.min, cr.min);
+        r.pref = @max(r.pref, cr.pref);
+    }
+    return r;
+}
+
+/// A grid's `k`th column (`d` width) or row (`d` height).
+fn track(l: *Layout, g: *const Grid, k: u32, comptime d: Dim) *Node {
+    return &l.nodes.items[if (d == .width) g.first_column + k else g.rows.items[k]];
+}
+
+fn trackCount(g: *const Grid, comptime d: Dim) u32 {
+    return if (d == .width) g.columns else @intCast(g.rows.items.len);
+}
+
+fn firstTrack(g: *const Grid, comptime d: Dim) u32 {
+    return if (d == .width) g.first_column else if (g.rows.items.len > 0) g.rows.items[0] else none;
+}
+
+fn start(n: *const Node, comptime d: Dim) u32 {
+    return if (d == .width) n.cell.column else n.cell.row;
+}
+
+fn spanOf(n: *const Node, comptime d: Dim) u32 {
+    return if (d == .width) n.cell.columns else n.cell.rows;
+}
+
+/// Sizes grid `i`'s columns or rows from its items along `d`, and
+/// returns the grid's sizes.
+fn measureGrid(l: *Layout, i: u32, comptime d: Dim) Range {
+    const n = &l.nodes.items[i];
+    const g = &n.kind.grid;
+    const sp = l.spacing(n);
+    const tracks = trackCount(g, d);
+    if (tracks == 0) return .{};
+    for (0..tracks) |k| {
+        const t = l.track(g, @intCast(k), d);
+        range(t, d).* = .{};
+        t.o.stretch = 0;
+    }
+    // Items in one column or row first, then the ones spanning several
+    // widen theirs evenly when they need more.
+    for ([_]bool{ false, true }) |spanning| {
+        var it = l.children(i);
+        while (it.next()) |ci| {
+            const c = &l.nodes.items[ci];
+            const span = spanOf(c, d);
+            if ((span > 1) != spanning) continue;
+            const cr = range(c, d).*;
+            const s0 = start(c, d);
+            const gaps = sp * @as(i32, @intCast(span - 1));
+            var have: Range = .{ .min = gaps, .pref = gaps };
+            var stretches = false;
+            for (s0..s0 + span) |k| {
+                const t = l.track(g, @intCast(k), d);
+                have.min += range(t, d).min;
+                have.pref += range(t, d).pref;
+                stretches = stretches or t.o.stretch > 0;
+            }
+            const each: i32 = @intCast(span);
+            const more_min = @max(0, cr.min - have.min);
+            const more_pref = @max(0, cr.pref - have.pref);
+            for (s0..s0 + span, 0..) |k, j| {
+                const t = l.track(g, @intCast(k), d);
+                const tr = range(t, d);
+                const extra: i32 = if (j == 0) 1 else 0;
+                tr.min += @divTrunc(more_min, each) + extra * @rem(more_min, each);
+                tr.pref = @max(tr.min, tr.pref + @divTrunc(more_pref, each) + extra * @rem(more_pref, each));
+                if (span == 1 or !stretches) t.o.stretch = @intCast(@max(t.o.stretch, @min(weight(c), std.math.maxInt(u16))));
+            }
+        }
+    }
+    var r: Range = .{ .min = sp * @as(i32, @intCast(tracks - 1)), .pref = sp * @as(i32, @intCast(tracks - 1)) };
+    var big: Range = .{};
+    for (0..tracks) |k| {
+        const tr = range(l.track(g, @intCast(k), d), d).*;
+        big = .{ .min = @max(big.min, tr.min), .pref = @max(big.pref, tr.pref) };
+        r.min = sum(r.min, tr.min);
+        r.pref = sum(r.pref, tr.pref);
+    }
+    if (!n.o.homogeneous) return r;
+    const tn: i32 = @intCast(tracks);
+    for (0..tracks) |k| range(l.track(g, @intCast(k), d), d).* = .{ .min = big.min, .pref = big.pref };
+    return .{ .min = sum(big.min * tn, sp * (tn - 1)), .pref = sum(big.pref * tn, sp * (tn - 1)) };
+}
+
+/// Lays grid `i`'s columns or rows out along `d` in `at`..`at + len`,
+/// then its items in the cells they cover.
+fn arrangeGrid(l: *Layout, i: u32, at: i32, len: i32, comptime d: Dim) void {
+    const n = &l.nodes.items[i];
+    const g = &n.kind.grid;
+    const sp = l.spacing(n);
+    const tracks = trackCount(g, d);
+    if (tracks == 0) return;
+    if (n.o.homogeneous) l.equal(firstTrack(g, d), len, sp) else l.distribute(firstTrack(g, d), len, sp, d);
+    var pos = at;
+    for (0..tracks) |k| {
+        const t = l.track(g, @intCast(k), d);
+        if (d == .width) t.rect.x = pos else t.rect.y = pos;
+        pos += t.size + sp;
+    }
+    var it = l.children(i);
+    while (it.next()) |ci| {
+        const c = &l.nodes.items[ci];
+        const first = l.track(g, start(c, d), d);
+        const last = l.track(g, start(c, d) + spanOf(c, d) - 1, d);
+        const from = if (d == .width) first.rect.x else first.rect.y;
+        const to = (if (d == .width) last.rect.x else last.rect.y) + last.size;
+        const p = place(range(c, d).*, c.o.@"align", from, to - from);
+        l.arrange(ci, p.at, p.size, d);
+    }
+}
+
+/// Lays a stack's children out along `d`, each aligned in all of it.
+fn arrangeStack(l: *Layout, i: u32, at: i32, len: i32, comptime d: Dim) void {
+    var it = l.children(i);
+    while (it.next()) |ci| {
+        const c = &l.nodes.items[ci];
+        const p = place(range(c, d).*, c.o.@"align", at, len);
+        l.arrange(ci, p.at, p.size, d);
+    }
 }
 
 fn padded(r: Range, before: i32, after: i32) Range {
@@ -412,6 +657,8 @@ fn measureWidth(l: *Layout, i: u32) void {
     switch (n.kind) {
         .leaf, .wrap => {},
         .box => r = padded(l.measureBox(i, .width), in.left, in.right),
+        .grid => r = padded(l.measureGrid(i, .width), in.left, in.right),
+        .stack => r = padded(l.largest(i, .width), in.left, in.right),
         .form => |*f| {
             f.* = .{};
             var field_r: Range = .{};
@@ -461,6 +708,8 @@ fn measureHeight(l: *Layout, i: u32) void {
             r = .{ .min = h, .pref = h };
         },
         .box => r = padded(l.measureBox(i, .height), in.top, in.bottom),
+        .grid => r = padded(l.measureGrid(i, .height), in.top, in.bottom),
+        .stack => r = padded(l.largest(i, .height), in.top, in.bottom),
         .form_row => {
             r = .{};
             var cells = l.children(i);
@@ -508,18 +757,18 @@ fn weight(n: *const Node) i64 {
     return if (n.o.stretch > 0) n.o.stretch else if (n.o.expand) 1 else 0;
 }
 
-/// Shares `total` between node `i`'s children along `d`, gaps of `sp`
-/// between them, into each child's `size`: preferred sizes, then the
-/// room left by weight up to each maximum, or shrunk towards the
-/// minimums when there is too little.
-fn distribute(l: *Layout, i: u32, total: i32, sp: i32, comptime d: Dim) void {
+/// Shares `total` between node `first` and the nodes after it along `d`,
+/// gaps of `sp` between them, into each node's `size`: preferred sizes,
+/// then the room left by weight up to each maximum, or shrunk towards
+/// the minimums when there is too little.
+fn distribute(l: *Layout, first: u32, total: i32, sp: i32, comptime d: Dim) void {
     const nodes = l.nodes.items;
-    const n = l.count(i);
+    const n = l.chainLength(first);
     if (n == 0) return;
     const avail = total - sp * @as(i32, @intCast(n - 1));
     var sum_min: i64 = 0;
     var sum_pref: i64 = 0;
-    var it = l.children(i);
+    var it = l.chain(first);
     while (it.next()) |ci| {
         const r = range(&nodes[ci], d).*;
         sum_min += r.min;
@@ -530,13 +779,13 @@ fn distribute(l: *Layout, i: u32, total: i32, sp: i32, comptime d: Dim) void {
         var extra: i64 = avail - sum_pref;
         while (extra > 0) {
             var total_w: i64 = 0;
-            it = l.children(i);
+            it = l.chain(first);
             while (it.next()) |ci| {
                 if (nodes[ci].size < range(&nodes[ci], d).max) total_w += weight(&nodes[ci]);
             }
             if (total_w == 0) break;
             var given: i64 = 0;
-            it = l.children(i);
+            it = l.chain(first);
             while (it.next()) |ci| {
                 const c = &nodes[ci];
                 const room: i64 = range(c, d).max - c.size;
@@ -554,14 +803,14 @@ fn distribute(l: *Layout, i: u32, total: i32, sp: i32, comptime d: Dim) void {
     } else if (avail > sum_min) {
         var deficit: i64 = sum_pref - avail;
         const shrinkable = sum_pref - sum_min;
-        it = l.children(i);
+        it = l.chain(first);
         while (it.next()) |ci| {
             const r = range(&nodes[ci], d).*;
             const cut = @divTrunc((sum_pref - avail) * (r.pref - r.min), shrinkable);
             nodes[ci].size -= @intCast(cut);
             deficit -= cut;
         }
-        it = l.children(i);
+        it = l.chain(first);
         while (it.next()) |ci| {
             if (deficit == 0) break;
             if (nodes[ci].size > range(&nodes[ci], d).min) {
@@ -570,8 +819,22 @@ fn distribute(l: *Layout, i: u32, total: i32, sp: i32, comptime d: Dim) void {
             }
         }
     } else {
-        it = l.children(i);
+        it = l.chain(first);
         while (it.next()) |ci| nodes[ci].size = range(&nodes[ci], d).min;
+    }
+}
+
+/// Shares `total` equally between node `first` and the nodes after it,
+/// gaps of `sp` between them, the pixels left over one each to the first.
+fn equal(l: *Layout, first: u32, total: i32, sp: i32) void {
+    const n: i32 = @intCast(l.chainLength(first));
+    if (n == 0) return;
+    const avail = @max(0, total - sp * (n - 1));
+    var left = @rem(avail, n);
+    var it = l.chain(first);
+    while (it.next()) |ci| {
+        l.nodes.items[ci].size = @divTrunc(avail, n) + @intFromBool(left > 0);
+        left -= 1;
     }
 }
 
@@ -580,12 +843,19 @@ fn arrangeBox(l: *Layout, i: u32, at: i32, len: i32, comptime d: Dim) void {
     const n = &l.nodes.items[i];
     const along = (n.kind.box.axis == .horizontal) == (d == .width);
     const sp = l.spacing(n);
-    if (along) l.distribute(i, len, sp, d);
+    const same = along and n.o.homogeneous;
+    if (same) l.equal(n.first, len, sp) else if (along) l.distribute(n.first, len, sp, d);
     var pos = at;
     var it = l.children(i);
     while (it.next()) |ci| {
         const c = &l.nodes.items[ci];
-        if (along) {
+        if (same) {
+            // An equal share each, the item placed in it as it is
+            // across the row.
+            const p = place(range(c, d).*, c.o.@"align", pos, c.size);
+            l.arrange(ci, p.at, p.size, d);
+            pos += c.size + sp;
+        } else if (along) {
             l.arrange(ci, pos, c.size, d);
             pos += c.size + sp;
         } else {
@@ -609,6 +879,8 @@ fn arrangeWidth(l: *Layout, i: u32, x: i32, w: i32) void {
     switch (n.kind) {
         .leaf, .wrap, .form_row => {},
         .box => l.arrangeBox(i, ix, iw, .width),
+        .grid => l.arrangeGrid(i, ix, iw, .width),
+        .stack => l.arrangeStack(i, ix, iw, .width),
         .form => |f| {
             const half = l.gap(.half);
             const trailing_w = if (f.trailing_w > 0) half + f.trailing_w else 0;
@@ -649,6 +921,8 @@ fn arrangeHeight(l: *Layout, i: u32, y: i32, h: i32) void {
     switch (n.kind) {
         .leaf, .wrap => {},
         .box => l.arrangeBox(i, iy, ih, .height),
+        .grid => l.arrangeGrid(i, iy, ih, .height),
+        .stack => l.arrangeStack(i, iy, ih, .height),
         .form_row => {
             var cells = l.children(i);
             while (cells.next()) |ci| {
@@ -711,6 +985,89 @@ test "a row too narrow shrinks its items towards their minimums by how much they
     // 40 too wide: a can give 60 and b 20, so a gives 30 and b 10.
     try testing.expectEqual(@as(i32, 50), l.rect(a).w);
     try testing.expectEqual(Rect{ .x = 50, .y = 0, .w = 50, .h = 20 }, l.rect(b));
+}
+
+test "homogeneous gives every item of a row the same size, that of the largest" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var l: Layout = try .init(arena.allocator(), &test_theme, .{ .w = 300, .h = 100 }, .{ .spacing = .none });
+    // Filling the width: 280 after the gaps, the pixel left to the first.
+    const wide = try l.row(l.root, .{ .homogeneous = true, .spacing = .{ .px = 10 } });
+    var w: [3]Handle = undefined;
+    for ([_]i32{ 30, 60, 10 }, &w) |pref, *h| h.* = try l.leaf(wide, .{ .min = pref, .pref = pref }, .fixed(20), .{});
+    // At its own width: three of the widest, 60, and the gaps.
+    const own = try l.row(l.root, .{ .homogeneous = true, .spacing = .{ .px = 10 }, .@"align" = .start });
+    var o: [3]Handle = undefined;
+    for ([_]i32{ 30, 60, 10 }, &o) |pref, *h| h.* = try l.leaf(own, .{ .min = pref, .pref = pref }, .fixed(20), .{});
+    // A button keeps its width in its share.
+    const fixed = try l.row(l.root, .{ .homogeneous = true, .spacing = .none });
+    _ = try l.leaf(fixed, .fixed(100), .fixed(20), .{});
+    const small = try l.leaf(fixed, .fixed(40), .fixed(20), .{ .@"align" = .center });
+    l.solve();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 94, .h = 20 }, l.rect(w[0]));
+    try testing.expectEqual(Rect{ .x = 104, .y = 0, .w = 93, .h = 20 }, l.rect(w[1]));
+    try testing.expectEqual(Rect{ .x = 207, .y = 0, .w = 93, .h = 20 }, l.rect(w[2]));
+    try testing.expectEqual(@as(i32, 200), l.rect(own).w);
+    try testing.expectEqual(Rect{ .x = 140, .y = 20, .w = 60, .h = 20 }, l.rect(o[2]));
+    try testing.expectEqual(Rect{ .x = 205, .y = 40, .w = 40, .h = 20 }, l.rect(small));
+}
+
+test "a grid sizes columns by their cells, widening spanned ones and stretching expanding ones" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var l: Layout = try .init(arena.allocator(), &test_theme, .{ .w = 300, .h = 200 }, .{});
+    const g = try l.grid(l.root, 3, .{ .spacing = .{ .px = 10 } });
+    const a = try l.leaf(g, .fixed(40), .fixed(20), .{});
+    const b = try l.leaf(g, .fixed(60), .fixed(20), .{});
+    const c = try l.leaf(g, .fixed(30), .fixed(30), .{});
+    const d = try l.leaf(g, .{ .min = 150, .pref = 150 }, .fixed(20), .{ .span = .{ .columns = 2 } });
+    const e = try l.leaf(g, .{ .min = 10, .pref = 10 }, .fixed(20), .{ .expand = true });
+    l.solve();
+    // Columns of 40, 60 and 30; the item over the first two needs 150,
+    // 40 more than their 110, so each widens by 20. The last column
+    // takes the 110 left over, as its item expands. Rows of 30 and 20.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 40, .h = 20 }, l.rect(a));
+    try testing.expectEqual(Rect{ .x = 70, .y = 0, .w = 60, .h = 20 }, l.rect(b));
+    try testing.expectEqual(Rect{ .x = 160, .y = 0, .w = 30, .h = 30 }, l.rect(c));
+    try testing.expectEqual(Rect{ .x = 0, .y = 40, .w = 150, .h = 20 }, l.rect(d));
+    try testing.expectEqual(Rect{ .x = 160, .y = 40, .w = 140, .h = 20 }, l.rect(e));
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 300, .h = 60 }, l.rect(g));
+}
+
+test "a grid's items flow around one spanning two rows, and homogeneous makes its columns equal" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var l: Layout = try .init(arena.allocator(), &test_theme, .{ .w = 200, .h = 200 }, .{ .spacing = .none });
+    const g = try l.grid(l.root, 2, .{ .spacing = .none, .@"align" = .start });
+    const x = try l.leaf(g, .fixed(20), .fixed(20), .{ .span = .{ .rows = 2 } });
+    const y = try l.leaf(g, .fixed(20), .fixed(20), .{});
+    const z = try l.leaf(g, .fixed(20), .fixed(20), .{});
+    const at = try l.leaf(g, .fixed(20), .fixed(20), .{ .at = .{ .column = 0, .row = 3 } });
+    const h = try l.grid(l.root, 2, .{ .homogeneous = true, .spacing = .none });
+    const narrow = try l.leaf(h, .fixed(20), .fixed(20), .{});
+    const wide = try l.leaf(h, .fixed(60), .fixed(20), .{});
+    l.solve();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 20, .h = 20 }, l.rect(x));
+    try testing.expectEqual(Rect{ .x = 20, .y = 0, .w = 20, .h = 20 }, l.rect(y));
+    // The first column of the second row is the spanning item's.
+    try testing.expectEqual(Rect{ .x = 20, .y = 20, .w = 20, .h = 20 }, l.rect(z));
+    // Row 2 is empty, so it takes no height.
+    try testing.expectEqual(Rect{ .x = 0, .y = 40, .w = 20, .h = 20 }, l.rect(at));
+    try testing.expectEqual(Rect{ .x = 0, .y = 60, .w = 20, .h = 20 }, l.rect(narrow));
+    try testing.expectEqual(Rect{ .x = 100, .y = 60, .w = 60, .h = 20 }, l.rect(wide));
+}
+
+test "a stack lays its items over one another, each aligned in all of it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var l: Layout = try .init(arena.allocator(), &test_theme, .{ .w = 200, .h = 100 }, .{});
+    const s = try l.stack(l.root, .{ .expand = true, .inset = .{ .px = 5 } });
+    const back = try l.leaf(s, .{ .min = 10, .pref = 10 }, .{ .min = 10, .pref = 10 }, .{});
+    const note = try l.leaf(s, .fixed(40), .fixed(20), .{ .@"align" = .center });
+    l.solve();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 200, .h = 100 }, l.rect(s));
+    try testing.expectEqual(Rect{ .x = 5, .y = 5, .w = 190, .h = 90 }, l.rect(back));
+    try testing.expectEqual(Rect{ .x = 80, .y = 40, .w = 40, .h = 20 }, l.rect(note));
 }
 
 test "a group's items start below its title, aligned across the column" {
