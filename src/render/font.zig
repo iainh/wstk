@@ -321,6 +321,69 @@ pub const Canvas = struct {
         }
     }
 
+    /// How `box` paints: a fill that may be see-through, and an edge
+    /// along the inside, both following the rounded corners.
+    pub const Box = struct {
+        /// The corners' radius, in logical pixels.
+        radius: f32 = 0,
+        fill: Rgb,
+        /// How much the fill covers what is under it, 0 to 255.
+        fill_alpha: u8 = 0xff,
+        edge: Rgb,
+        /// The edge's width in logical pixels; 0 for none.
+        edge_width: f32 = 1,
+    };
+
+    /// The logical rectangle from (x0, y0) to (x1, y1) with rounded
+    /// corners, antialiased and drawn at device pixels as `line` is.
+    pub fn box(cv: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, o: Box) void {
+        if (cv.moved()) {
+            const p = cv.originF();
+            return cv.absolute().box(x0 + p[0], y0 + p[1], x1 + p[0], y1 + p[1], o);
+        }
+        if (cv.log) |l| {
+            const lx: f32 = @floatFromInt(cv.log_x);
+            const ly: f32 = @floatFromInt(cv.log_y);
+            l.ops.append(l.gpa, .{ .box = .{ .x0 = x0 + lx, .y0 = y0 + ly, .x1 = x1 + lx, .y1 = y1 + ly, .o = o, .clip = cv.logClip() } }) catch {};
+            return;
+        }
+        if (x1 <= x0 or y1 <= y0) return;
+        const s = cv.scale;
+        const hx = (x1 - x0) * s / 2;
+        const hy = (y1 - y0) * s / 2;
+        const cx = (x0 + x1) * s / 2;
+        const cy = (y0 + y1) * s / 2;
+        const r = std.math.clamp(o.radius * s, 0, @min(hx, hy));
+        const ew = o.edge_width * s;
+        const b = cv.bounds();
+        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(x0 * s))));
+        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(y0 * s))));
+        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(x1 * s))));
+        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(y1 * s))));
+        const fill_px = [4]u8{ o.fill.r, o.fill.g, o.fill.b, 0xff };
+        const edge_px = [4]u8{ o.edge.r, o.edge.g, o.edge.b, 0xff };
+        var py = py0;
+        while (py < py1) : (py += 1) {
+            const qy = @abs(@as(f32, @floatFromInt(py)) + 0.5 - cy) - (hy - r);
+            var px = px0;
+            while (px < px1) : (px += 1) {
+                // The pixel centre's distance outside the rounded
+                // rectangle, negative inside it.
+                const qx = @abs(@as(f32, @floatFromInt(px)) + 0.5 - cx) - (hx - r);
+                const ox = @max(qx, 0);
+                const oy = @max(qy, 0);
+                const d = @sqrt(ox * ox + oy * oy) + @min(@max(qx, qy), 0) - r;
+                const outer = std.math.clamp(0.5 - d, 0, 1);
+                if (outer == 0) continue;
+                const inner = std.math.clamp(0.5 - (d + ew), 0, 1);
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+                const dst = cv.pixels[off..][0..4];
+                if (o.fill_alpha > 0 and inner > 0) over(dst, fill_px, @splat(@intFromFloat(@round(inner * @as(f32, @floatFromInt(o.fill_alpha))))));
+                if (outer > inner) over(dst, edge_px, @splat(@intFromFloat(@round((outer - inner) * 255))));
+            }
+        }
+    }
+
     /// The canvas with text and lines clipped to the logical rectangle as well.
     pub fn clipped(cv: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) Canvas {
         var r = cv;
@@ -431,6 +494,27 @@ pub const Canvas = struct {
         }
     }
 };
+
+test "a box fills see-through inside an edge, and its round corners leave the corner pixels" {
+    var px: [20 * 12 * 4]u8 = @splat(0xff);
+    const cv: Canvas = .{ .width = 20, .height = 12, .pixels = &px };
+    const blue: Rgb = .hex(0x0000ff);
+    const red: Rgb = .hex(0xff0000);
+    // Moved by a view, to check the box lands in the view's coordinates.
+    cv.view(.{ .x = 2, .y = 1, .w = 18, .h = 11 }).box(0, 0, 16, 10, .{ .radius = 4, .fill = blue, .fill_alpha = 0x80, .edge = red });
+    // Inside: half blue over white.
+    try std.testing.expectEqual(Rgb{ .r = 0x7f, .g = 0x7f, .b = 0xff }, cv.get(.{ .x = 10, .y = 6 }));
+    // The middle of each straight edge: the edge, whole.
+    try std.testing.expectEqual(red, cv.get(.{ .x = 10, .y = 1 }));
+    try std.testing.expectEqual(red, cv.get(.{ .x = 2, .y = 6 }));
+    try std.testing.expectEqual(red, cv.get(.{ .x = 17, .y = 6 }));
+    // A square box would cover its corner pixel; a round one leaves it.
+    try std.testing.expectEqual(Rgb.gray(0xff), cv.get(.{ .x = 2, .y = 1 }));
+    try std.testing.expectEqual(Rgb.gray(0xff), cv.get(.{ .x = 17, .y = 10 }));
+    // Outside it nothing changes.
+    try std.testing.expectEqual(Rgb.gray(0xff), cv.get(.{ .x = 18, .y = 6 }));
+    try std.testing.expectEqual(Rgb.gray(0xff), cv.get(.{ .x = 1, .y = 6 }));
+}
 
 test "an outline is drawn inside its rectangle, in a view's coordinates" {
     var px: [8 * 8 * 4]u8 = @splat(0);
@@ -661,6 +745,7 @@ pub const DeviceLog = struct {
         line: struct { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Canvas.Cap, rgb: Rgb, clip: ?Canvas.Clip },
         triangle: struct { p: [3][2]f32, rgb: Rgb, clip: ?Canvas.Clip },
         rect: struct { x0: f32, y0: f32, x1: f32, y1: f32, ramp: Canvas.Ramp, clip: ?Canvas.Clip },
+        box: struct { x0: f32, y0: f32, x1: f32, y1: f32, o: Canvas.Box, clip: ?Canvas.Clip },
     };
 
     fn addText(l: *DeviceLog, f: *WMFont, color: Color, x: i32, y: i32, text: []const u8, clip: ?Canvas.Clip) Error!void {
@@ -697,6 +782,10 @@ pub const DeviceLog = struct {
                 r.s1 += fx + fy;
                 dst.rect(n.x0 + fx, n.y0 + fy, n.x1 + fx, n.y1 + fy, r);
             },
+            .box => |n| {
+                const dst = if (n.clip) |k| plain.clipped(k.x0 + dx, k.y0 + dy, k.x1 + dx, k.y1 + dy) else plain;
+                dst.box(n.x0 + fx, n.y0 + fy, n.x1 + fx, n.y1 + fy, n.o);
+            },
         };
     }
 
@@ -706,7 +795,7 @@ pub const DeviceLog = struct {
                 l.gpa.free(t.text);
                 t.font.release();
             },
-            .line, .triangle, .rect => {},
+            .line, .triangle, .rect, .box => {},
         };
         l.ops.deinit(l.gpa);
     }

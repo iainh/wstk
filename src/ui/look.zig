@@ -167,6 +167,21 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: F
     }
 }
 
+/// A rubber band selecting what it covers, from one corner of `r` to the
+/// other: the accent seen through and edged in it, with rounded corners,
+/// as GTK's and macOS's selection rectangles are.
+pub fn selectionBand(cv: Canvas, pal: *const Palette, r: Rect) void {
+    if (r.w <= 0 or r.h <= 0) return;
+    const x: f32 = @floatFromInt(r.x);
+    const y: f32 = @floatFromInt(r.y);
+    cv.box(x, y, x + @as(f32, @floatFromInt(r.w)), y + @as(f32, @floatFromInt(r.h)), .{
+        .radius = 3,
+        .fill = pal.focus,
+        .fill_alpha = 0x33,
+        .edge = pal.focus,
+    });
+}
+
 test {
     std.testing.refAllDecls(@This());
 }
