@@ -94,17 +94,16 @@ pub fn scrollerParts(r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i
 /// dimmed when there is nothing to scroll; the `pressed` arrow is drawn
 /// pushed in. Each arrow's face reaches a pixel into the trough, so its
 /// edge is the knob's when they meet.
-pub fn paintScroller(cv: font.Canvas, r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
+pub fn paintScroller(cv: font.Canvas, pal: *const wings.Palette, r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
     const vertical = axis == .vertical;
     const p = scrollerParts(r, axis, pos, visible, total);
-    const trough: Rgb = .gray(0xc8);
-    wings.gradient(cv, r.x, r.y, r.w, r.h, .gray(0xbc), trough, axis.cross());
-    wings.rectangle(cv, r.x, r.y, r.w - 1, r.h - 1, wings.outline);
+    wings.gradient(cv, r.x, r.y, r.w, r.h, pal.trough.top, pal.trough.bottom, axis.cross());
+    wings.rectangle(cv, r.x, r.y, r.w - 1, r.h - 1, pal.outline);
     if (p.knob) |k| {
-        wings.controlFace(cv, k.x, k.y, k.w, k.h, .normal, axis.cross());
-        if ((if (vertical) k.h else k.w) >= 14) wings.grip(cv, k, axis, 3);
+        wings.controlFace(cv, pal, k.x, k.y, k.w, k.h, .normal, axis.cross());
+        if ((if (vertical) k.h else k.w) >= 14) wings.grip(cv, pal, k, axis, 3);
     }
-    const col = if (p.knob != null) wings.mark else wings.disabled;
+    const col = if (p.knob != null) pal.mark else pal.disabled;
     inline for (.{ p.less, p.more }, .{ true, false }) |ar, less| {
         var f = ar;
         if (vertical) f.h += 1 else f.w += 1;
@@ -112,7 +111,7 @@ pub fn paintScroller(cv: font.Canvas, r: Rect, axis: wings.Axis, pos: i32, visib
             if (vertical) f.y -= 1 else f.x -= 1;
         }
         const held = pressed == (if (less) ScrollerArrow.less else ScrollerArrow.more);
-        wings.controlFace(cv, f.x, f.y, f.w, f.h, if (held) .pushed else .normal, axis.cross());
+        wings.controlFace(cv, pal, f.x, f.y, f.w, f.h, if (held) .pushed else .normal, axis.cross());
         const dir: wings.Direction = if (vertical) (if (less) .up else .down) else (if (less) .left else .right);
         wings.arrow(cv, f, dir, 8, col);
     }

@@ -10,21 +10,14 @@ const Pixmap = wings.Pixmap;
 const Rect = wings.Rect;
 const Rgb = wings.Rgb;
 const Fonts = wings.Fonts;
-const accent_bottom = wings.accent_bottom;
-const accent_top = wings.accent_top;
-const black = wings.black;
+const Palette = wings.Palette;
 const buttonFace = wings.buttonFace;
 const checkMark = wings.checkMark;
-const disabled = wings.disabled;
 const disc = wings.disc;
 const fill = wings.fill;
-const focus = wings.focus;
 const gradient = wings.gradient;
-const gray = wings.gray;
-const outline = wings.outline;
 const placeTextAndImage = wings.placeTextAndImage;
 const rectangle = wings.rectangle;
-const white = wings.white;
 
 const Button = @This();
 
@@ -80,35 +73,35 @@ pub const Mark = enum { check, radio };
 /// The side of a check box or radio button.
 pub const mark_size = 14;
 
-pub fn paint(b: *const Button, fonts: *const Fonts, cv: Canvas) void {
+pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Canvas) void {
     const v = cv.view(b.rect);
     const w = b.rect.w;
     const h = b.rect.h;
     const st = b.state;
-    const text_color = if (st.enabled) black else disabled;
+    const text_color = if (st.enabled) pal.black else pal.disabled;
     const f = b.font orelse fonts.normal;
     const mark: Mark = switch (b.kind) {
         .push => {
-            fill(v, 0, 0, w, h, gray);
+            fill(v, 0, 0, w, h, pal.gray);
             // A default button's ring, with a pixel of the panel inside it.
             const inset: i32 = if (st.default) 2 else 0;
             if (st.default) {
                 const ring = Corners.save(v, 0, 0, w, h);
-                rectangle(v, 0, 0, w - 1, h - 1, focus);
-                rectangle(v, 1, 1, w - 3, h - 3, gray);
-                ring.round(v, focus);
+                rectangle(v, 0, 0, w - 1, h - 1, pal.focus);
+                rectangle(v, 1, 1, w - 3, h - 3, pal.gray);
+                ring.round(v, pal.focus);
             }
-            buttonFace(v, inset, inset, w - 2 * inset, h - 2 * inset, if (!st.enabled) .disabled else if (st.pressed) .pushed else .normal);
+            buttonFace(v, pal, inset, inset, w - 2 * inset, h - 2 * inset, if (!st.enabled) .disabled else if (st.pressed) .pushed else .normal);
             placeTextAndImage(v, w, h, true, text_color, f, true, b.text, b.alignment, b.image, b.image_position, 0);
             return;
         },
         .check => .check,
         .radio => .radio,
     };
-    fill(v, 0, 0, w, h, gray);
+    fill(v, 0, 0, w, h, pal.gray);
     // The mark takes the place WINGs gives the switch's image.
     placeTextAndImage(v, w, h, true, text_color, f, false, b.text, .left, &mark_slot, .left, 0);
-    paintMark(v, mark, 0, @divTrunc(h - mark_size, 2), st.on, st.pressed, st.enabled);
+    paintMark(v, pal, mark, 0, @divTrunc(h - mark_size, 2), st.on, st.pressed, st.enabled);
 }
 
 /// Where a switch's mark goes: the size of WINGs' check box image, which
@@ -117,16 +110,17 @@ var mark_slot_mask: [16 * 16]bool = @splat(false);
 const mark_slot: Pixmap = .{ .width = 16, .height = 16, .rgb = &.{}, .mask = &mark_slot_mask };
 
 /// A check box or radio button `Button.mark_size` across at (x, y).
-pub fn paintMark(cv: Canvas, m: Mark, x: i32, y: i32, on: bool, pushed: bool, enabled: bool) void {
+pub fn paintMark(cv: Canvas, pal: *const Palette, m: Mark, x: i32, y: i32, on: bool, pushed: bool, enabled: bool) void {
     const n = Button.mark_size;
-    const top: Rgb = if (pushed) .gray(0xd4) else white;
-    const bottom: Rgb = if (pushed) .gray(0xc4) else .gray(0xec);
-    const edge = if (enabled) outline else disabled;
+    const box = if (pushed) pal.box_pushed else pal.box;
+    const top = box.top;
+    const bottom = box.bottom;
+    const edge = if (enabled) pal.outline else pal.disabled;
     switch (m) {
         .check => {
             gradient(cv, x + 1, y + 1, n - 2, n - 2, top, bottom, .vertical);
             rectangle(cv, x, y, n - 1, n - 1, edge);
-            if (on) checkMark(cv, x, y, n, if (enabled) wings.mark else disabled);
+            if (on) checkMark(cv, x, y, n, if (enabled) pal.mark else pal.disabled);
         },
         .radio => {
             const c0 = @as(f32, @floatFromInt(x)) + @as(f32, @floatFromInt(n)) / 2;
@@ -135,8 +129,8 @@ pub fn paintMark(cv: Canvas, m: Mark, x: i32, y: i32, on: bool, pushed: bool, en
             disc(cv, c0, c1, n - 2, bottom);
             disc(cv, c0, c1 - 1, n - 5, top);
             if (on) {
-                disc(cv, c0, c1, 8, if (enabled) accent_bottom else disabled);
-                disc(cv, c0, c1 - 0.5, 5, if (enabled) accent_top else white);
+                disc(cv, c0, c1, 8, if (enabled) pal.accent_bottom else pal.disabled);
+                disc(cv, c0, c1 - 0.5, 5, if (enabled) pal.accent_top else pal.white);
             }
         },
     }

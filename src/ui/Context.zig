@@ -336,7 +336,7 @@ pub fn fill(ui: *Context, r: Rect, col: Rgb) void {
 }
 
 pub fn relief(ui: *Context, r: Rect, rel: wings.Relief) void {
-    if (ui.painting()) wings.drawRelief(ui.canvas(), r.x, r.y, r.w, r.h, rel);
+    if (ui.painting()) wings.drawRelief(ui.canvas(), &ui.theme.palette, r.x, r.y, r.w, r.h, rel);
 }
 
 pub fn text(ui: *Context, f: *font.WMFont, x: i32, y: i32, col: Rgb, s: []const u8) void {
@@ -542,7 +542,7 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
     const max_top = count -| visible;
     if (ui.painting()) {
         ui.fill(r, ui.theme.palette.white);
-        wings.well(ui.canvas(), r.x, r.y, r.w, r.h, false);
+        wings.well(ui.canvas(), &ui.theme.palette, r.x, r.y, r.w, r.h, false);
     }
     if (scrolls) {
         // On the list's outline, sharing it.
@@ -619,7 +619,7 @@ pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, cells: 
     const max_top = g.rows -| visible;
     if (ui.painting()) {
         ui.fill(r, ui.theme.palette.white);
-        wings.well(ui.canvas(), r.x, r.y, r.w, r.h, false);
+        wings.well(ui.canvas(), &ui.theme.palette, r.x, r.y, r.w, r.h, false);
     }
     if (g.scrolls) {
         // On the list's outline, sharing it.
@@ -715,7 +715,7 @@ pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, o: ScrollerOptions) 
             .more
         else
             .none;
-        paintScroller(ui.canvas(), r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total), held);
+        paintScroller(ui.canvas(), &ui.theme.palette, r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total), held);
     }
 }
 
@@ -758,7 +758,7 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool
         const ty = r.y + @divTrunc(body_h - track_h, 2);
         const mid = kx + @divTrunc(knob_w, 2);
         wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, pal.accent_top, pal.accent_bottom, .vertical);
-        wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, .gray(0xf4), pal.white, .vertical);
+        wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, pal.track.top, pal.track.bottom, .vertical);
         wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, pal.outline);
         var i: i32 = 0;
         while (i <= 4) : (i += 1) {
@@ -766,8 +766,8 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool
             wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, pal.outline);
         }
         const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
-        wings.controlFace(cvs, knob.x, knob.y, knob.w, knob.h, if (ui.active == id) .pushed else .normal, .horizontal);
-        wings.grip(cvs, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, .horizontal, 2);
+        wings.controlFace(cvs, &pal, knob.x, knob.y, knob.w, knob.h, if (ui.active == id) .pushed else .normal, .horizontal);
+        wings.grip(cvs, &pal, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, .horizontal, 2);
     }
     return changed;
 }
@@ -812,7 +812,7 @@ pub fn colorWell(ui: *Context, id: Id, r: Rect, col: Rgb, o: ColorWellOptions) b
         const cvs = ui.canvas();
         const pal = ui.theme.palette;
         const down = ui.active == id and r.contains(ui.pointer);
-        wings.controlFace(cvs, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
+        wings.controlFace(cvs, &pal, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
         if (selected) {
             wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, pal.focus);
             wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, pal.focus);

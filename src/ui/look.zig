@@ -24,38 +24,38 @@ pub const State = Button.State;
 /// A command button showing `text`.
 pub fn button(cv: Canvas, theme: *const Theme, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .state = state };
-    b.paint(&theme.fonts, cv);
+    b.paint(&theme.fonts, &theme.palette, cv);
 }
 
 /// A check box with `text` after it.
 pub fn checkBox(cv: Canvas, theme: *const Theme, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .kind = .check, .state = state };
-    b.paint(&theme.fonts, cv);
+    b.paint(&theme.fonts, &theme.palette, cv);
 }
 
 /// A radio button with `text` after it.
 pub fn radio(cv: Canvas, theme: *const Theme, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .kind = .{ .radio = 0 }, .state = state };
-    b.paint(&theme.fonts, cv);
+    b.paint(&theme.fonts, &theme.palette, cv);
 }
 
 /// A pop-up button showing `choice`, with its arrow.
 pub fn popUp(cv: Canvas, theme: *const Theme, r: Rect, state: State, choice: ?[]const u8) void {
-    PopUpButton.paintButton(&theme.fonts, cv, r, choice, state.enabled);
+    PopUpButton.paintButton(&theme.fonts, &theme.palette, cv, r, choice, state.enabled);
 }
 
 /// A pop-up button's open menu of `items` (titles), on a canvas of the
 /// menu's size: `w` wide and `item_h` high for each item, a check mark
 /// beside `selected` and `highlighted` lit.
 pub fn popUpMenu(cv: Canvas, theme: *const Theme, w: i32, item_h: i32, items: []const []const u8, selected: ?usize, highlighted: ?usize) void {
-    PopUpButton.paintItems(&theme.fonts, cv, w, item_h, items, selected, highlighted);
+    PopUpButton.paintItems(&theme.fonts, &theme.palette, cv, w, item_h, items, selected, highlighted);
 }
 
 /// An etched frame around a group of controls, with its title, if any,
 /// at the top left in the bold system font.
 pub fn frame(cv: Canvas, theme: *const Theme, r: Rect, title: ?[]const u8) void {
     const f: Frame = .{ .rect = r, .title = title, .font = theme.fonts.bold };
-    f.paint(cv);
+    f.paint(&theme.palette, cv);
 }
 
 pub const LabelOptions = struct {
@@ -72,7 +72,7 @@ pub const LabelOptions = struct {
 /// Text in `r`, 4 pixels in from each side and centred top to bottom.
 pub fn label(cv: Canvas, theme: *const Theme, r: Rect, text: []const u8, o: LabelOptions) void {
     const l: Label = .{ .rect = r, .text = text, .font = o.font, .alignment = o.alignment, .text_color = o.color orelse theme.palette.black, .wrap = o.wrap, .back = o.back };
-    l.paint(&theme.fonts, cv);
+    l.paint(&theme.fonts, &theme.palette, cv);
 }
 
 // ---- shapes that controls are made of ----
@@ -83,26 +83,26 @@ pub const Axis = Canvas.Axis;
 pub const Direction = wings.Direction;
 
 /// A relief around `r`: raised, sunken, grooved and so on.
-pub fn relief(cv: Canvas, r: Rect, kind: Relief) void {
-    wings.drawRelief(cv, r.x, r.y, r.w, r.h, kind);
+pub fn relief(cv: Canvas, pal: *const Palette, r: Rect, kind: Relief) void {
+    wings.drawRelief(cv, pal, r.x, r.y, r.w, r.h, kind);
 }
 
 /// A control's face, as Haiku draws buttons and scroller knobs: a soft
 /// gradient `along` the axis in a square one-pixel outline.
-pub fn face(cv: Canvas, r: Rect, kind: Face, along: Axis) void {
-    wings.controlFace(cv, r.x, r.y, r.w, r.h, kind, along);
+pub fn face(cv: Canvas, pal: *const Palette, r: Rect, kind: Face, along: Axis) void {
+    wings.controlFace(cv, pal, r.x, r.y, r.w, r.h, kind, along);
 }
 
 /// A button's face: `face` down the button, with slightly rounded
 /// corners.
-pub fn buttonFace(cv: Canvas, r: Rect, kind: Face) void {
-    wings.buttonFace(cv, r.x, r.y, r.w, r.h, kind);
+pub fn buttonFace(cv: Canvas, pal: *const Palette, r: Rect, kind: Face) void {
+    wings.buttonFace(cv, pal, r.x, r.y, r.w, r.h, kind);
 }
 
 /// A white well, such as a list's, in an outline with an inner shadow,
 /// or in a focus ring.
-pub fn well(cv: Canvas, r: Rect, focused: bool) void {
-    wings.well(cv, r.x, r.y, r.w, r.h, focused);
+pub fn well(cv: Canvas, pal: *const Palette, r: Rect, focused: bool) void {
+    wings.well(cv, pal, r.x, r.y, r.w, r.h, focused);
 }
 
 /// A solid triangle pointing `dir`, `size` pixels across, centred in `r`.
@@ -146,7 +146,7 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: F
         wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), pal.selection);
         wings.drawString(v, t.font, pal.black, rx, ty, t.shown(start, sel.end, &buf));
     }
-    wings.well(v, 0, 0, w, h, st.focused);
+    wings.well(v, pal, 0, 0, w, h, st.focused);
     corners.round(v, if (st.focused) pal.focus else pal.outline);
     if (st.focused and st.cursor_on) {
         // XOR with white.

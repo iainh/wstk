@@ -80,27 +80,27 @@ pub const Face = enum { normal, pushed, disabled };
 
 /// A control's face, as Haiku draws buttons: a soft gradient `along` the
 /// axis, lighter at the top or the left, in a square one-pixel outline.
-pub fn controlFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face, along: Axis) void {
-    const g = faceColors(face);
-    if (w <= 2 or h <= 2) return fill(cv, x, y, w, h, g[2]);
-    gradient(cv, x + 1, y + 1, w - 2, h - 2, g[0], g[1], along);
-    rectangle(cv, x, y, w - 1, h - 1, g[2]);
+pub fn controlFace(cv: Canvas, pal: *const Palette, x: i32, y: i32, w: i32, h: i32, face: Face, along: Axis) void {
+    const g = faceColors(pal, face);
+    if (w <= 2 or h <= 2) return fill(cv, x, y, w, h, g.edge);
+    gradient(cv, x + 1, y + 1, w - 2, h - 2, g.top, g.bottom, along);
+    rectangle(cv, x, y, w - 1, h - 1, g.edge);
 }
 
 /// A face's gradient, top then bottom, and its outline.
-fn faceColors(face: Face) [3]Rgb {
+fn faceColors(pal: *const Palette, face: Face) Palette.Face {
     return switch (face) {
-        .normal => .{ .gray(0xfa), .gray(0xdc), outline },
-        .pushed => .{ .gray(0xc2), .gray(0xd4), .gray(0x70) },
-        .disabled => .{ .gray(0xec), .gray(0xe0), .gray(0xb8) },
+        .normal => pal.face,
+        .pushed => pal.face_pushed,
+        .disabled => pal.face_disabled,
     };
 }
 
 /// A button's face: `controlFace` with slightly rounded corners.
-pub fn buttonFace(cv: Canvas, x: i32, y: i32, w: i32, h: i32, face: Face) void {
+pub fn buttonFace(cv: Canvas, pal: *const Palette, x: i32, y: i32, w: i32, h: i32, face: Face) void {
     const k = Corners.save(cv, x, y, w, h);
-    controlFace(cv, x, y, w, h, face, .vertical);
-    k.round(cv, faceColors(face)[2]);
+    controlFace(cv, pal, x, y, w, h, face, .vertical);
+    k.round(cv, faceColors(pal, face).edge);
 }
 
 /// The pixels under a box's corners, saved before the box is drawn so
@@ -154,15 +154,15 @@ pub const Corners = struct {
 /// A white well (a text field, a list) in a square outline, with a
 /// one-pixel inner shadow along its top and left, or a two-pixel focus
 /// ring in place of both.
-pub fn well(cv: Canvas, x: i32, y: i32, w: i32, h: i32, focused: bool) void {
+pub fn well(cv: Canvas, pal: *const Palette, x: i32, y: i32, w: i32, h: i32, focused: bool) void {
     if (focused) {
-        rectangle(cv, x, y, w - 1, h - 1, focus);
-        rectangle(cv, x + 1, y + 1, w - 3, h - 3, focus);
+        rectangle(cv, x, y, w - 1, h - 1, pal.focus);
+        rectangle(cv, x + 1, y + 1, w - 3, h - 3, pal.focus);
         return;
     }
-    rectangle(cv, x, y, w - 1, h - 1, outline);
-    line(cv, x + 1, y + 1, x + w - 2, y + 1, .gray(0xe4));
-    line(cv, x + 1, y + 1, x + 1, y + h - 2, .gray(0xe4));
+    rectangle(cv, x, y, w - 1, h - 1, pal.outline);
+    line(cv, x + 1, y + 1, x + w - 2, y + 1, pal.well_shadow);
+    line(cv, x + 1, y + 1, x + 1, y + h - 2, pal.well_shadow);
 }
 
 /// A solid triangle pointing `dir`, about `size` pixels across, centred
@@ -199,7 +199,7 @@ pub fn disc(cv: Canvas, cx: f32, cy: f32, d: f32, col: Rgb) void {
 
 /// Short grip lines across the middle of a scroller knob or slider thumb:
 /// dark lines with a light one beside each.
-pub fn grip(cv: Canvas, r: Rect, axis: Axis, lines: i32) void {
+pub fn grip(cv: Canvas, pal: *const Palette, r: Rect, axis: Axis, lines: i32) void {
     const vertical = axis == .vertical;
     // The dark lines, three pixels apart, are centred in `r` both ways;
     // each has its highlight after it.
@@ -211,11 +211,11 @@ pub fn grip(cv: Canvas, r: Rect, axis: Axis, lines: i32) void {
     while (i < lines) : (i += 1) {
         const at = first + 3 * i;
         if (vertical) {
-            line(cv, along, at, along + len - 1, at, outline);
-            line(cv, along, at + 1, along + len - 1, at + 1, white);
+            line(cv, along, at, along + len - 1, at, pal.outline);
+            line(cv, along, at + 1, along + len - 1, at + 1, pal.white);
         } else {
-            line(cv, at, along, at, along + len - 1, outline);
-            line(cv, at + 1, along, at + 1, along + len - 1, white);
+            line(cv, at, along, at, along + len - 1, pal.outline);
+            line(cv, at + 1, along, at + 1, along + len - 1, pal.white);
         }
     }
 }
@@ -286,8 +286,8 @@ pub const ImagePosition = enum { no_image, image_only, left, right, below, above
 
 /// W_DrawRelief, in softer colours than WINGs' black and dark gray: an
 /// outer mid gray edge and a light inner shade.
-pub fn drawRelief(cv: Canvas, x: i32, y: i32, width: i32, height: i32, relief: Relief) void {
-    drawReliefWith(cv, x, y, width, height, relief, dark_gray, shade, gray, white);
+pub fn drawRelief(cv: Canvas, pal: *const Palette, x: i32, y: i32, width: i32, height: i32, relief: Relief) void {
+    drawReliefWith(cv, x, y, width, height, relief, pal.dark_gray, pal.shade, pal.gray, pal.white);
 }
 
 /// A relief in the given colours: the outer dark edge `b`, the inner
@@ -416,15 +416,6 @@ pub fn paintText(cv: Canvas, f: *font.WMFont, x: i32, y_: i32, width: i32, align
         }
         ptr = ptr[count..];
     }
-}
-
-/// W_PaintTextAndImage, into the widget's own canvas (its size is the
-/// view's). `back` null keeps the background as it is (XClearWindow of a
-/// gray window).
-pub fn paintTextAndImage(cv: Canvas, wrap: bool, text_color: Rgb, f: *font.WMFont, relief: Relief, text: ?[]const u8, alignment: Alignment, image: ?*const Pixmap, position: ImagePosition, back: ?Rgb, ofs: i32) void {
-    fill(cv, 0, 0, @intCast(cv.width), @intCast(cv.height), back orelse gray);
-    placeTextAndImage(cv, @intCast(cv.width), @intCast(cv.height), wrap, text_color, f, relief != .flat, text, alignment, image, position, ofs);
-    drawRelief(cv, 0, 0, @intCast(cv.width), @intCast(cv.height), relief);
 }
 
 /// W_PaintTextAndImage's text and image in a widget `vw` x `vh` at the
