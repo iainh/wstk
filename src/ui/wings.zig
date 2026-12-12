@@ -54,24 +54,44 @@ pub const Rect = @import("Rect.zig");
 
 // ---- primitive drawing (X requests on a window) ----
 
-/// One pixel, dropped outside the canvas.
+/// The pixels `cv` may set, counted from the pixels' corner: all of
+/// them, or a view's area.
+fn drawable(cv: Canvas) font.Canvas.Clip {
+    var b: font.Canvas.Clip = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(cv.width), .y1 = @intCast(cv.height) };
+    if (cv.area) |a| b = .{ .x0 = @max(b.x0, a.x0), .y0 = @max(b.y0, a.y0), .x1 = @min(b.x1, a.x1), .y1 = @min(b.y1, a.y1) };
+    return b;
+}
+
+/// Where (x, y) on `cv` is in `cv.pixels`, or null when `cv` may not set it.
+fn offset(cv: Canvas, x: i32, y: i32) ?usize {
+    const b = drawable(cv);
+    const px = x + cv.origin_x;
+    const py = y + cv.origin_y;
+    if (px < b.x0 or py < b.y0 or px >= b.x1 or py >= b.y1) return null;
+    return (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+}
+
+/// One pixel, dropped outside the canvas or a view's area.
 pub fn put(cv: Canvas, x: i32, y: i32, col: Rgb) void {
-    if (x < 0 or y < 0 or x >= cv.width or y >= cv.height) return;
-    const o = (@as(usize, @intCast(y)) * cv.width + @as(usize, @intCast(x))) * 4;
+    const o = offset(cv, x, y) orelse return;
     cv.pixels[o..][0..4].* = .{ col.r, col.g, col.b, 0xff };
 }
 
+/// One pixel; black outside the canvas or a view's area.
 pub fn get(cv: Canvas, x: i32, y: i32) Rgb {
-    const o = (@as(usize, @intCast(y)) * cv.width + @as(usize, @intCast(x))) * 4;
+    const o = offset(cv, x, y) orelse return black;
     return .{ .r = cv.pixels[o], .g = cv.pixels[o + 1], .b = cv.pixels[o + 2] };
 }
 
 /// XFillRectangle.
 pub fn fill(cv: Canvas, x: i32, y: i32, w: i32, h: i32, col: Rgb) void {
-    var py = @max(y, 0);
-    while (py < @min(y + h, @as(i32, @intCast(cv.height)))) : (py += 1) {
-        var px = @max(x, 0);
-        while (px < @min(x + w, @as(i32, @intCast(cv.width)))) : (px += 1) put(cv, px, py, col);
+    const b = drawable(cv);
+    const x0 = @max(x + cv.origin_x, b.x0) - cv.origin_x;
+    const x1 = @min(x + w + cv.origin_x, b.x1) - cv.origin_x;
+    var py = @max(y + cv.origin_y, b.y0) - cv.origin_y;
+    while (py < @min(y + h + cv.origin_y, b.y1) - cv.origin_y) : (py += 1) {
+        var px = x0;
+        while (px < x1) : (px += 1) put(cv, px, py, col);
     }
 }
 
@@ -154,8 +174,7 @@ pub const Corners = struct {
         var k: Corners = .{ .x = x, .y = y, .w = w, .h = h, .under = undefined };
         for (&k.under, 0..) |*u, i| {
             const p = k.corner(i);
-            const inside = p[0] >= 0 and p[1] >= 0 and p[0] < cv.width and p[1] < cv.height;
-            u.* = if (inside) get(cv, p[0], p[1]) else gray;
+            u.* = if (offset(cv, p[0], p[1]) != null) get(cv, p[0], p[1]) else gray;
         }
         return k;
     }
@@ -259,7 +278,9 @@ pub fn grip(cv: Canvas, r: Rect, vertical: bool, lines: i32) void {
 }
 
 /// A canvas for the part of `cv` at `r`: drawing outside it is dropped.
-/// Paint into the returned canvas, then `commit` it.
+/// Paint into the returned canvas, then `commit` it. It copies the pixels
+/// twice; `Canvas.view` copies nothing and suits painters that draw only
+/// through the canvas, but not ones that index its pixels themselves.
 pub const Sub = struct {
     parent: Canvas,
     r: Rect,
@@ -270,7 +291,7 @@ pub const Sub = struct {
         const h: u32 = @intCast(@max(r.h, 1));
         const px = try gpa.alloc(u8, @as(usize, w) * h * 4);
         // Text goes to the parent's log, if any, clipped to the widget.
-        var cv: Canvas = .{ .width = w, .height = h, .pixels = px, .log = parent.log, .log_x = parent.log_x + r.x, .log_y = parent.log_y + r.y };
+        var cv: Canvas = .{ .width = w, .height = h, .pixels = px, .log = parent.log, .log_x = parent.log_x + parent.origin_x + r.x, .log_y = parent.log_y + parent.origin_y + r.y };
         if (parent.clip) |k| cv.clip = .{ .x0 = k.x0 - r.x, .y0 = k.y0 - r.y, .x1 = k.x1 - r.x, .y1 = k.y1 - r.y };
         cv = cv.clipped(0, 0, @intCast(w), @intCast(h));
         // Start from what is there (XClearWindow repaints the parent's
@@ -279,10 +300,7 @@ pub const Sub = struct {
         while (y < h) : (y += 1) {
             var x: i32 = 0;
             while (x < w) : (x += 1) {
-                const sx = r.x + x;
-                const sy = r.y + y;
-                const col = if (sx >= 0 and sy >= 0 and sx < parent.width and sy < parent.height) get(parent, sx, sy) else black;
-                put(cv, x, y, col);
+                put(cv, x, y, get(parent, r.x + x, r.y + y));
             }
         }
         return .{ .parent = parent, .r = r, .cv = cv };
@@ -456,15 +474,14 @@ pub fn paintText(cv: Canvas, f: *font.WMFont, x: i32, y_: i32, width: i32, align
 /// gray window).
 pub fn paintTextAndImage(cv: Canvas, wrap: bool, text_color: Rgb, f: *font.WMFont, relief: Relief, text: ?[]const u8, alignment: Alignment, image: ?*const Pixmap, position: ImagePosition, back: ?Rgb, ofs: i32) void {
     fill(cv, 0, 0, @intCast(cv.width), @intCast(cv.height), back orelse gray);
-    placeTextAndImage(cv, wrap, text_color, f, relief != .flat, text, alignment, image, position, ofs);
+    placeTextAndImage(cv, @intCast(cv.width), @intCast(cv.height), wrap, text_color, f, relief != .flat, text, alignment, image, position, ofs);
     drawRelief(cv, 0, 0, @intCast(cv.width), @intCast(cv.height), relief);
 }
 
-/// W_PaintTextAndImage's text and image, laid out inside a border when
-/// `bordered`, on what the canvas already shows.
-pub fn placeTextAndImage(cv: Canvas, wrap: bool, text_color: Rgb, f: *font.WMFont, bordered: bool, text: ?[]const u8, alignment: Alignment, image: ?*const Pixmap, position: ImagePosition, ofs: i32) void {
-    const vw: i32 = @intCast(cv.width);
-    const vh: i32 = @intCast(cv.height);
+/// W_PaintTextAndImage's text and image in a widget `vw` x `vh` at the
+/// canvas's (0, 0), laid out inside a border when `bordered`, on what the
+/// canvas already shows.
+pub fn placeTextAndImage(cv: Canvas, vw: i32, vh: i32, wrap: bool, text_color: Rgb, f: *font.WMFont, bordered: bool, text: ?[]const u8, alignment: Alignment, image: ?*const Pixmap, position: ImagePosition, ofs: i32) void {
     // Inside a one-pixel outline on every side.
     var x: i32 = 1;
     var y: i32 = 1;
@@ -605,3 +622,18 @@ test "box layout puts end items from the far edge" {
     try std.testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 200, .h = 24 }, out[2]);
 }
 
+
+test "a view moves what is drawn on it and keeps it inside its rectangle" {
+    var px: [8 * 6 * 4]u8 = @splat(0);
+    const cv: Canvas = .{ .width = 8, .height = 6, .pixels = &px };
+    // 4 x 3 at (5, 2): its last column is off the canvas's right edge.
+    const v = cv.view(5, 2, 4, 3);
+    fill(v, -2, -2, 10, 10, white);
+    // A line through the canvas's own drawing, across and past the view.
+    v.line(-10, 1.5, 20, 1.5, 1, .square, .{ 1, 2, 3 });
+    for (0..6) |y| for (0..8) |x| {
+        const inside = x >= 5 and y >= 2 and y < 5;
+        const want: Rgb = if (!inside) black else if (y == 3) .{ .r = 1, .g = 2, .b = 3 } else white;
+        try std.testing.expectEqual(want, get(cv, @intCast(x), @intCast(y)));
+    };
+}

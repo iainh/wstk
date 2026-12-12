@@ -6,7 +6,6 @@ const gpa = @import("../alloc.zig").gpa;
 const Canvas = wings.Canvas;
 const Rect = wings.Rect;
 const Screen = wings.Screen;
-const Sub = wings.Sub;
 const arrow = wings.arrow;
 const black = wings.black;
 const buttonFace = wings.buttonFace;
@@ -54,20 +53,19 @@ pub const arrow_w = 20;
 /// paintPopUpButton, as Haiku draws a menu field: a button face with
 /// the choice, and a down arrow behind a divider at the right.
 pub fn paint(p: *const PopUpButton, scr: *const Screen, cv: Canvas) void {
-    const s = Sub.begin(cv, p.rect) catch return;
-    defer s.commit();
+    const v = cv.view(p.rect.x, p.rect.y, p.rect.w, p.rect.h);
     const w = p.rect.w;
     const h = p.rect.h;
-    buttonFace(s.cv, 0, 0, w, h, if (p.enabled) .normal else .disabled);
+    buttonFace(v, 0, 0, w, h, if (p.enabled) .normal else .disabled);
     if (p.selected >= 0 and p.selected < p.count()) {
         const fh: i32 = @intCast(scr.normal_font.height);
-        const t = s.cv.clipped(0, 0, w - arrow_w - 2, h);
+        const t = v.clipped(0, 0, w - arrow_w - 2, h);
         paintText(t, scr.normal_font, 6, @divTrunc(h - fh, 2), w, .left, if (p.enabled) black else disabled, false, p.items.items[@intCast(p.selected)].title);
     }
     const dx = w - arrow_w;
-    line(s.cv, dx, 4, dx, h - 5, shade);
-    line(s.cv, dx + 1, 4, dx + 1, h - 5, white);
-    arrow(s.cv, .{ .x = dx + 1, .y = 0, .w = arrow_w - 1, .h = h }, .down, 8, if (p.enabled) mark else disabled);
+    line(v, dx, 4, dx, h - 5, shade);
+    line(v, dx + 1, 4, dx + 1, h - 5, white);
+    arrow(v, .{ .x = dx + 1, .y = 0, .w = arrow_w - 1, .h = h }, .down, 8, if (p.enabled) mark else disabled);
 }
 
 /// The menu's size: the button's width, one button height per item.

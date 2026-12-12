@@ -32,8 +32,50 @@ pub const Canvas = struct {
     /// When set, text and lines are drawn only inside it (logical, like the window
     /// an X client draws into clips it).
     clip: ?Clip = null,
+    /// Where this canvas's (0, 0) lies on the pixels, in logical pixels:
+    /// a view's corner (see `view`). What is drawn on the canvas is moved
+    /// by it, and `clip` is in its coordinates.
+    origin_x: i32 = 0,
+    origin_y: i32 = 0,
+    /// A view's rectangle on the pixels, in logical pixels from the
+    /// pixels' corner: pixels set one at a time (WINGs' fills and lines)
+    /// stay inside it, as text and lines stay inside `clip`.
+    area: ?Clip = null,
 
     pub const Clip = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
+
+    /// The part of the canvas at the logical rectangle, as a canvas of its
+    /// own: its (0, 0) is the rectangle's corner, and nothing drawn on it
+    /// leaves the rectangle. It shares the pixels and the log, so drawing
+    /// on it needs no copy.
+    pub fn view(cv: Canvas, x: i32, y: i32, w: i32, h: i32) Canvas {
+        var v = cv;
+        v.origin_x += x;
+        v.origin_y += y;
+        const r: Clip = .{ .x0 = v.origin_x, .y0 = v.origin_y, .x1 = v.origin_x + w, .y1 = v.origin_y + h };
+        v.area = if (cv.area) |a| .{ .x0 = @max(a.x0, r.x0), .y0 = @max(a.y0, r.y0), .x1 = @min(a.x1, r.x1), .y1 = @min(a.y1, r.y1) } else r;
+        if (cv.clip) |k| v.clip = .{ .x0 = k.x0 - x, .y0 = k.y0 - y, .x1 = k.x1 - x, .y1 = k.y1 - y };
+        return v.clipped(0, 0, w, h);
+    }
+
+    fn originF(cv: Canvas) [2]f32 {
+        return .{ @floatFromInt(cv.origin_x), @floatFromInt(cv.origin_y) };
+    }
+
+    /// Whether the canvas is a view whose (0, 0) is not the pixels'.
+    fn moved(cv: Canvas) bool {
+        return cv.origin_x != 0 or cv.origin_y != 0;
+    }
+
+    /// The canvas with its (0, 0) at the pixels' corner: what is drawn on
+    /// `cv` at (x, y) is drawn on it at (x + origin_x, y + origin_y).
+    fn absolute(cv: Canvas) Canvas {
+        var a = cv;
+        a.origin_x = 0;
+        a.origin_y = 0;
+        if (cv.clip) |k| a.clip = .{ .x0 = k.x0 + cv.origin_x, .y0 = k.y0 + cv.origin_y, .x1 = k.x1 + cv.origin_x, .y1 = k.y1 + cv.origin_y };
+        return a;
+    }
 
     /// A logical coordinate or length in device pixels.
     pub fn dev(cv: Canvas, v: i32) i32 {
@@ -68,6 +110,10 @@ pub const Canvas = struct {
     /// Painters keep their 1x pixel art on a canvas that is not logged and
     /// draw this one when it is.
     pub fn line(cv: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: Cap, rgb: [3]u8) void {
+        if (cv.moved()) {
+            const o = cv.originF();
+            return cv.absolute().line(x0 + o[0], y0 + o[1], x1 + o[0], y1 + o[1], width, cap, rgb);
+        }
         if (cv.log) |l| {
             const lx: f32 = @floatFromInt(cv.log_x);
             const ly: f32 = @floatFromInt(cv.log_y);
@@ -122,6 +168,12 @@ pub const Canvas = struct {
     /// An antialiased filled triangle with corners at logical points (a
     /// pixel's centre is at +0.5), drawn at device pixels, as `line` is.
     pub fn triangle(cv: Canvas, p: [3][2]f32, rgb: [3]u8) void {
+        if (cv.moved()) {
+            const o = cv.originF();
+            var q = p;
+            for (&q) |*v| v.* = .{ v[0] + o[0], v[1] + o[1] };
+            return cv.absolute().triangle(q, rgb);
+        }
         if (cv.log) |l| {
             const lx: f32 = @floatFromInt(cv.log_x);
             const ly: f32 = @floatFromInt(cv.log_y);
@@ -197,6 +249,13 @@ pub const Canvas = struct {
     /// and antialiased where its edges cross device pixels, drawn at
     /// device pixels as `line` is.
     pub fn rect(cv: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, ramp: Ramp) void {
+        if (cv.moved()) {
+            const o = cv.originF();
+            var r = ramp;
+            r.s0 += o[0] + o[1];
+            r.s1 += o[0] + o[1];
+            return cv.absolute().rect(x0 + o[0], y0 + o[1], x1 + o[0], y1 + o[1], r);
+        }
         if (cv.log) |l| {
             const lx: f32 = @floatFromInt(cv.log_x);
             const ly: f32 = @floatFromInt(cv.log_y);
@@ -242,12 +301,15 @@ pub const Canvas = struct {
         return r;
     }
 
-    /// Fills the logical rectangle with one colour (alpha ignored).
+    /// Fills the logical rectangle with one colour (alpha ignored),
+    /// inside a view's area.
     pub fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: [3]u8) void {
-        const x0 = @max(cv.dev(x), 0);
-        const y0 = @max(cv.dev(y), 0);
-        const x1 = @min(cv.dev(x + w), @as(i32, @intCast(cv.width)));
-        const y1 = @min(cv.dev(y + h), @as(i32, @intCast(cv.height)));
+        if (cv.moved()) return cv.absolute().fillRect(x + cv.origin_x, y + cv.origin_y, w, h, rgb);
+        const a = cv.area orelse Clip{ .x0 = x, .y0 = y, .x1 = x + w, .y1 = y + h };
+        const x0 = @max(cv.dev(@max(x, a.x0)), 0);
+        const y0 = @max(cv.dev(@max(y, a.y0)), 0);
+        const x1 = @min(cv.dev(@min(x + w, a.x1)), @as(i32, @intCast(cv.width)));
+        const y1 = @min(cv.dev(@min(y + h, a.y1)), @as(i32, @intCast(cv.height)));
         if (x0 >= x1 or y0 >= y1) return;
         var yy = y0;
         while (yy < y1) : (yy += 1) {
@@ -610,6 +672,7 @@ pub const WMFont = struct {
     /// WMDrawString: draws with the top of the text at y. On a scaled
     /// canvas the text is drawn with the font at the canvas's scale.
     pub fn drawString(f: *WMFont, canvas: Canvas, color: Color, x: i32, y: i32, text: []const u8) Error!void {
+        if (canvas.moved()) return f.drawString(canvas.absolute(), color, x + canvas.origin_x, y + canvas.origin_y, text);
         if (canvas.log) |l| return l.addText(f, color, x + canvas.log_x, y + canvas.log_y, text, canvas.logClip());
         if (canvas.scale == 1) return f.font.drawStringUtf8(canvas, color, x, y + f.y, text);
         const sf = try f.scaled(canvas.scale);

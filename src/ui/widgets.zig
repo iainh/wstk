@@ -477,9 +477,7 @@ pub fn Ui(comptime Frame: type) type {
             for (m.items.items) |s| p.add(s);
             p.selected = @intCast(m.selected);
             const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
-            const s = wings.Sub.begin(ui.cv(), r) catch return;
-            defer s.commit();
-            p.paintMenu(&ui.scr, s.cv, if (m.highlighted) |h| @intCast(h) else -1);
+            p.paintMenu(&ui.scr, ui.cv().view(r.x, r.y, r.w, r.h), if (m.highlighted) |h| @intCast(h) else -1);
         }
 
         // ---- text fields ----
@@ -608,6 +606,8 @@ pub fn Ui(comptime Frame: type) type {
                     if (y >= inner.y + inner.h) break;
                     const rr: Rect = .{ .x = inner.x, .y = y, .w = inner.w, .h = @min(row_h, inner.y + inner.h - y) };
                     const sel = st.selected == i;
+                    // A copy, not a view: the frame's `image` may set the
+                    // row's pixels itself, unaware of a view's origin.
                     const s = wings.Sub.begin(ui.cv(), rr) catch continue;
                     const saved = ui.frame.?.cv;
                     ui.frame.?.cv = s.cv;

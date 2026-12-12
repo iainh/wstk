@@ -10,7 +10,6 @@ const Pixmap = wings.Pixmap;
 const Rect = wings.Rect;
 const Rgb = wings.Rgb;
 const Screen = wings.Screen;
-const Sub = wings.Sub;
 const accent_bottom = wings.accent_bottom;
 const accent_top = wings.accent_top;
 const black = wings.black;
@@ -23,7 +22,6 @@ const focus = wings.focus;
 const gradient = wings.gradient;
 const gray = wings.gray;
 const outline = wings.outline;
-const paintTextAndImage = wings.paintTextAndImage;
 const placeTextAndImage = wings.placeTextAndImage;
 const rectangle = wings.rectangle;
 const selection_back = wings.selection_back;
@@ -91,18 +89,17 @@ pub fn radio(scr: *const Screen, rect: Rect, text: []const u8) Button {
 }
 
 pub fn paint(b: *const Button, scr: *const Screen, cv: Canvas) void {
-    const s = Sub.begin(cv, b.rect) catch return;
-    defer s.commit();
+    const v = cv.view(b.rect.x, b.rect.y, b.rect.w, b.rect.h);
     const w = b.rect.w;
     const h = b.rect.h;
     const text_color = if (b.enabled) black else disabled;
     const f = b.font orelse scr.normal_font;
     const down = (b.pushed and b.push_in) or (b.selected and (b.state_push or b.state_light));
     if (b.mark != .none) {
-        fill(s.cv, 0, 0, w, h, gray);
+        fill(v, 0, 0, w, h, gray);
         // The mark takes the place WINGs gives the switch's image.
-        placeTextAndImage(s.cv, true, text_color, f, false, b.text, b.alignment, &mark_slot, .left, 0);
-        paintMark(s.cv, b.mark, 0, @divTrunc(h - mark_size, 2), b.selected, b.pushed, b.enabled);
+        placeTextAndImage(v, w, h, true, text_color, f, false, b.text, b.alignment, &mark_slot, .left, 0);
+        paintMark(v, b.mark, 0, @divTrunc(h - mark_size, 2), b.selected, b.pushed, b.enabled);
         return;
     }
     if (!b.bordered) {
@@ -110,24 +107,25 @@ pub fn paint(b: *const Button, scr: *const Screen, cv: Canvas) void {
         if ((b.selected and b.state_change) or (b.pushed and b.push_change)) {
             if (b.alt_image) |alt| image = alt;
         }
-        paintTextAndImage(s.cv, true, text_color, f, .flat, b.text, b.alignment, image, b.image_position, if (down) selection_back else null, 0);
+        fill(v, 0, 0, w, h, if (down) selection_back else gray);
+        placeTextAndImage(v, w, h, true, text_color, f, false, b.text, b.alignment, image, b.image_position, 0);
         return;
     }
-    fill(s.cv, 0, 0, w, h, gray);
+    fill(v, 0, 0, w, h, gray);
     // A default button's ring, with a pixel of the panel inside it.
     const inset: i32 = if (b.default) 2 else 0;
     if (b.default) {
-        const ring = Corners.save(s.cv, 0, 0, w, h);
-        rectangle(s.cv, 0, 0, w - 1, h - 1, focus);
-        rectangle(s.cv, 1, 1, w - 3, h - 3, gray);
-        ring.round(s.cv, focus);
+        const ring = Corners.save(v, 0, 0, w, h);
+        rectangle(v, 0, 0, w - 1, h - 1, focus);
+        rectangle(v, 1, 1, w - 3, h - 3, gray);
+        ring.round(v, focus);
     }
-    buttonFace(s.cv, inset, inset, w - 2 * inset, h - 2 * inset, if (!b.enabled) .disabled else if (down) .pushed else .normal);
+    buttonFace(v, inset, inset, w - 2 * inset, h - 2 * inset, if (!b.enabled) .disabled else if (down) .pushed else .normal);
     var image = b.image;
     if ((b.selected and b.state_change) or (b.pushed and b.push_change)) {
         if (b.alt_image) |alt| image = alt;
     }
-    placeTextAndImage(s.cv, true, text_color, f, true, b.text, b.alignment, image, b.image_position, 0);
+    placeTextAndImage(v, w, h, true, text_color, f, true, b.text, b.alignment, image, b.image_position, 0);
 }
 
 

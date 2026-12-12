@@ -12,7 +12,6 @@ const gpa = @import("../alloc.zig").gpa;
 const Canvas = wings.Canvas;
 const Corners = wings.Corners;
 const Rect = wings.Rect;
-const Sub = wings.Sub;
 const black = wings.black;
 const drawString = wings.drawString;
 const fill = wings.fill;
@@ -358,36 +357,35 @@ pub fn key(t: *TextField, sym: u32, mods: Mods, utf8: []const u8) KeyResult {
 
 /// paintTextField, then paintCursor when the cursor is showing.
 pub fn paint(t: *const TextField, cv: Canvas) void {
-    const s = Sub.begin(cv, t.rect) catch return;
-    defer s.commit();
+    const v = cv.view(t.rect.x, t.rect.y, t.rect.w, t.rect.h);
     const w = t.rect.w;
     const h = t.rect.h;
-    const corners = Corners.save(s.cv, 0, 0, w, h);
-    fill(s.cv, 0, 0, w, h, white);
+    const corners = Corners.save(v, 0, 0, w, h);
+    fill(v, 0, 0, w, h, white);
     var buf: [256]u8 = undefined;
     const visible = t.shown(t.view_position, t.text.items.len, &buf);
     const tx = t.offset_width + 1;
     const ty = t.offset_width;
-    if (visible.len > 0) drawString(s.cv, t.font, black, tx, ty, visible);
+    if (visible.len > 0) drawString(v, t.font, black, tx, ty, visible);
     // The selection, from the view's start at most: its text again,
     // on gray (WMDrawImageString with screen->gray).
     const sel = t.selection();
     const start = @max(sel.start, t.view_position);
     if (sel.end > start) {
         const rx = tx + t.widthFrom(t.view_position, start);
-        fill(s.cv, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), selection_back);
-        drawString(s.cv, t.font, black, rx, ty, t.shown(start, sel.end, &buf));
+        fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), selection_back);
+        drawString(v, t.font, black, rx, ty, t.shown(start, sel.end, &buf));
     }
-    well(s.cv, 0, 0, w, h, t.focused);
-    corners.round(s.cv, if (t.focused) focus else outline);
+    well(v, 0, 0, w, h, t.focused);
+    corners.round(v, if (t.focused) focus else outline);
     if (t.focused and t.cursor_on) {
         // XOR with white.
         const cx = t.widthFrom(t.view_position, t.cursor) + t.offset_width + 1;
         var y = t.offset_width;
         while (y <= h - t.offset_width - 1) : (y += 1) {
             if (cx < 0 or cx >= w or y < 0 or y >= h) continue;
-            const p = get(s.cv, cx, y);
-            put(s.cv, cx, y, .{ .r = p.r ^ 0xff, .g = p.g ^ 0xff, .b = p.b ^ 0xff });
+            const p = get(v, cx, y);
+            put(v, cx, y, .{ .r = p.r ^ 0xff, .g = p.g ^ 0xff, .b = p.b ^ 0xff });
         }
     }
 }
