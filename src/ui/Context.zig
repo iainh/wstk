@@ -877,3 +877,39 @@ test "a list row's picture reaches the window at the row, inside it" {
     try std.testing.expectEqual(Rect{ .x = 15, .y = 34, .w = 46, .h = 8 }, window.at);
     try std.testing.expectEqual(font.Canvas.Clip{ .x0 = 12, .y0 = 32, .x1 = 58, .y1 = 52 }, window.shown);
 }
+
+test "a grid puts cells in whole rows beside its scroller, and a press selects one" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const Cells = struct {
+        drawn: usize = 0,
+        third: Rect = .{},
+        pub fn drawCell(cells: *@This(), _: *Context, cell: Row) void {
+            cells.drawn += 1;
+            if (cell.index == 3) cells.third = cell.rect;
+        }
+    };
+    var px: [100 * 70 * 4]u8 = @splat(0);
+    const surface: Surface = .{ .canvas = .{ .width = 100, .height = 70, .pixels = &px }, .images = .none };
+    const r: Rect = .{ .w = 100, .h = 70 };
+    const o: GridOptions = .{ .cell_width = 30, .cell_height = 30 };
+    var st: ListState = .{};
+    // Two rows of 30 fit in the 66 inside the well. Three columns would
+    // need five rows, so the scroller takes 17 of the width and two
+    // columns of 39 share the 79 left.
+    var cells: Cells = .{};
+    ui.begin(.none, surface);
+    _ = ui.grid(.of("g", 0), r, 10, &st, &cells, o);
+    ui.end();
+    try std.testing.expectEqual(4, cells.drawn);
+    try std.testing.expectEqual(Rect{ .x = 58, .y = 32, .w = 39, .h = 30 }, cells.third);
+    ui.pointer = .{ .x = 60, .y = 40 };
+    ui.begin(.{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, null);
+    const res = ui.grid(.of("g", 0), r, 10, &st, &cells, o);
+    ui.end();
+    try std.testing.expect(res.clicked);
+    try std.testing.expectEqual(3, st.selected);
+}
