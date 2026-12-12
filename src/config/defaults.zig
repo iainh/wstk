@@ -326,7 +326,7 @@ pub const static_options = [_]Option{
 pub const options = [_]Option{
     .{ .key = "IconPosition", .default = "blh", .kind = .enumeration, .names = &icon_positions },
     .{ .key = "IconificationStyle", .default = "Genie", .kind = .enumeration, .names = &iconification_styles },
-    .{ .key = "EnforceIconMargin", .default = "NO", .kind = .boolean },
+    .{ .key = "EnforceIconMargin", .default = "YES", .kind = .boolean },
     .{ .key = "DisableWSMouseActions", .default = "NO", .kind = .boolean },
     .{ .key = "MouseLeftButtonAction", .default = "SelectWindows", .kind = .enumeration, .names = &mouse_button_actions },
     .{ .key = "MouseMiddleButtonAction", .default = "OpenWindowListMenu", .kind = .enumeration, .names = &mouse_button_actions },
