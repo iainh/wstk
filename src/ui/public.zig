@@ -54,11 +54,7 @@ pub const ScrollerParts = widgets.ScrollerParts;
 pub const ScrollerArrow = widgets.ScrollerArrow;
 pub const scrollerParts = widgets.scrollerParts;
 pub const paintScroller = widgets.paintScroller;
-pub const layout = struct {
-    pub const Item = wings.BoxItem;
-    /// Lays items out in a row or a column; see `wings.boxLayout`.
-    pub const box = wings.boxLayout;
-};
+pub const Layout = @import("Layout.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

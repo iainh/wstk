@@ -13,6 +13,7 @@ const wings = @import("wings.zig");
 const widgets = @import("widgets.zig");
 const look = @import("look.zig");
 const Theme = @import("Theme.zig");
+const Layout = @import("Layout.zig");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
 const Allocator = std.mem.Allocator;
@@ -68,6 +69,8 @@ pub const Images = struct {
 gpa: Allocator,
 /// The fonts, sizes and colours the widgets draw with.
 theme: Theme,
+/// What a pass's layout is built in, freed when the next pass begins.
+arena: std.heap.ArenaAllocator,
 
 /// The pass: its event (`.none` once a widget took it), and where it
 /// paints, if it does.
@@ -122,13 +125,21 @@ pub const Menu = struct {
 
 /// A Context with `config`'s fonts in the default palette.
 pub fn init(gpa: Allocator, lib: *font.Library, config: wings.FontConfig) !Context {
-    return .{ .gpa = gpa, .theme = try .init(lib, config) };
+    return .{ .gpa = gpa, .theme = try .init(lib, config), .arena = .init(gpa) };
 }
 
 pub fn deinit(ui: *Context) void {
     if (ui.menu) |*m| m.deinit(ui.gpa);
     ui.theme.deinit();
+    ui.arena.deinit();
     ui.* = undefined;
+}
+
+/// A layout of `area` in the theme's sizes, for this pass: build it,
+/// `solve` it, then call the widgets at its rects. Call it after
+/// `begin`; the next `begin` frees it.
+pub fn layout(ui: *Context, area: Rect, o: Layout.Options) Allocator.Error!Layout {
+    return .init(ui.arena.allocator(), &ui.theme, area, o);
 }
 
 /// `s`'s width in `f`, else the system font.
@@ -197,6 +208,7 @@ pub fn hover(ui: *const Context, r: Rect) bool {
 /// Starts a pass for `event` at the pointer. The open menu takes
 /// pointer events first.
 pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
+    _ = ui.arena.reset(.retain_capacity);
     ui.event = event;
     ui.surface = surface;
     ui.double_click = false;

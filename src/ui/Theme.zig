@@ -35,6 +35,11 @@ pub const Metrics = struct {
     button_height: i32,
     /// From a group frame's top to its contents, past its title.
     frame_top: i32,
+    /// Between items in a layout; half of it between a label and its
+    /// field.
+    item_spacing: i32,
+    /// Inside a group's frame, and between groups.
+    group_inset: i32,
 
     pub fn of(fonts: *const Fonts, small: *font.WMFont) Metrics {
         const h = height(fonts.normal);
@@ -45,6 +50,8 @@ pub const Metrics = struct {
             .field_height = @max(22, h + 7),
             .button_height = @max(24, h + 9),
             .frame_top = @max(22, height(fonts.bold) + 7),
+            .item_spacing = @max(8, @divTrunc(h + 1, 2)),
+            .group_inset = @max(12, @divTrunc(h * 4, 5)),
         };
     }
 
