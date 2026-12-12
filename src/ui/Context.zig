@@ -78,6 +78,9 @@ event: Event = .none,
 surface: ?Surface = null,
 /// Where the pointer is.
 pointer: Point = .{ .x = -1, .y = -1 },
+/// The window's height in logical pixels at the last painting pass,
+/// for keeping a menu that an event pass opens inside the window.
+window_height: ?i32 = null,
 
 /// The widget that has the pointer captured since a press, if any,
 /// and where the press was.
@@ -211,6 +214,7 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     _ = ui.arena.reset(.retain_capacity);
     ui.event = event;
     ui.surface = surface;
+    if (surface) |sf| ui.window_height = @intFromFloat(@as(f32, @floatFromInt(sf.canvas.height)) / sf.canvas.scale);
     ui.double_click = false;
     if (ui.menu) |*m| switch (event) {
         .motion => {
@@ -422,7 +426,7 @@ pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) A
         };
         // Keep it inside the window.
         const total = r.h * @as(i32, @intCast(items.len));
-        const wh: i32 = if (ui.surface) |sf| @intCast(sf.canvas.height) else 10000;
+        const wh = ui.window_height orelse std.math.maxInt(i32) / 2;
         if (m.rect.y + total > wh) m.rect.y = wh - total;
         if (m.rect.y < 0) m.rect.y = 0;
         errdefer m.deinit(ui.gpa);
