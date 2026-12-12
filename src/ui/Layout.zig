@@ -17,8 +17,9 @@
 //! column is as wide as its widest cell, cells spanning several columns
 //! widen them evenly when they need more, and a column takes room left
 //! over when one of its cells stretches or expands. `homogeneous` makes
-//! a row's items, or a grid's columns and rows, all the same size, as
-//! GTK's boxes and grids do.
+//! a row's items, or a grid's columns, all the same size, as GTK's boxes
+//! and column-homogeneous grids do; a grid's rows keep their own
+//! heights, so a row of buttons under a list stays a button high.
 
 const std = @import("std");
 const font = @import("../render/font.zig");
@@ -78,7 +79,7 @@ pub const Options = struct {
     /// for a group.
     inset: ?Gap = null,
     /// Rows, columns and grids only: gives every item, or every column
-    /// and row of a grid, the same size, that of the largest.
+    /// of a grid, the same size, that of the largest.
     homogeneous: bool = false,
     /// In a grid only: how many columns and rows the item covers.
     span: Span = .{},
@@ -601,7 +602,7 @@ fn measureGrid(l: *Layout, i: u32, comptime d: Dim) Range {
         r.min = sum(r.min, tr.min);
         r.pref = sum(r.pref, tr.pref);
     }
-    if (!n.o.homogeneous) return r;
+    if (!n.o.homogeneous or d == .height) return r;
     const tn: i32 = @intCast(tracks);
     for (0..tracks) |k| range(l.track(g, @intCast(k), d), d).* = .{ .min = big.min, .pref = big.pref };
     return .{ .min = sum(big.min * tn, sp * (tn - 1)), .pref = sum(big.pref * tn, sp * (tn - 1)) };
@@ -615,7 +616,7 @@ fn arrangeGrid(l: *Layout, i: u32, at: i32, len: i32, comptime d: Dim) void {
     const sp = l.spacing(n);
     const tracks = trackCount(g, d);
     if (tracks == 0) return;
-    if (n.o.homogeneous) l.equal(firstTrack(g, d), len, sp) else l.distribute(firstTrack(g, d), len, sp, d);
+    if (n.o.homogeneous and d == .width) l.equal(firstTrack(g, d), len, sp) else l.distribute(firstTrack(g, d), len, sp, d);
     var pos = at;
     for (0..tracks) |k| {
         const t = l.track(g, @intCast(k), d);
@@ -1034,7 +1035,7 @@ test "a grid sizes columns by their cells, widening spanned ones and stretching 
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 300, .h = 60 }, l.rect(g));
 }
 
-test "a grid's items flow around one spanning two rows, and homogeneous makes its columns equal" {
+test "a grid's items flow around one spanning two rows, and homogeneous makes only its columns equal" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var l: Layout = try .init(arena.allocator(), &test_theme, .{ .w = 200, .h = 200 }, .{ .spacing = .none });
@@ -1046,6 +1047,7 @@ test "a grid's items flow around one spanning two rows, and homogeneous makes it
     const h = try l.grid(l.root, 2, .{ .homogeneous = true, .spacing = .none });
     const narrow = try l.leaf(h, .fixed(20), .fixed(20), .{});
     const wide = try l.leaf(h, .fixed(60), .fixed(20), .{});
+    const short = try l.leaf(h, .fixed(20), .fixed(10), .{});
     l.solve();
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 20, .h = 20 }, l.rect(x));
     try testing.expectEqual(Rect{ .x = 20, .y = 0, .w = 20, .h = 20 }, l.rect(y));
@@ -1055,6 +1057,9 @@ test "a grid's items flow around one spanning two rows, and homogeneous makes it
     try testing.expectEqual(Rect{ .x = 0, .y = 40, .w = 20, .h = 20 }, l.rect(at));
     try testing.expectEqual(Rect{ .x = 0, .y = 60, .w = 20, .h = 20 }, l.rect(narrow));
     try testing.expectEqual(Rect{ .x = 100, .y = 60, .w = 60, .h = 20 }, l.rect(wide));
+    // Its rows keep their own heights.
+    try testing.expectEqual(Rect{ .x = 0, .y = 80, .w = 20, .h = 10 }, l.rect(short));
+    try testing.expectEqual(30, l.rect(h).h);
 }
 
 test "a stack lays its items over one another, each aligned in all of it" {
