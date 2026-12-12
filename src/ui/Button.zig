@@ -9,7 +9,7 @@ const ImagePosition = wings.ImagePosition;
 const Pixmap = wings.Pixmap;
 const Rect = wings.Rect;
 const Rgb = wings.Rgb;
-const Screen = wings.Screen;
+const Fonts = wings.Fonts;
 const accent_bottom = wings.accent_bottom;
 const accent_top = wings.accent_top;
 const black = wings.black;
@@ -40,7 +40,7 @@ alignment: Alignment = .center,
 kind: Kind = .push,
 state: State = .{},
 hidden: bool = false,
-/// WMSetBalloonTextForView.
+/// The help balloon shown while the pointer rests on it.
 balloon: ?[]const u8 = null,
 
 /// What the button is and how a click changes it.
@@ -80,13 +80,13 @@ pub const Mark = enum { check, radio };
 /// The side of a check box or radio button.
 pub const mark_size = 14;
 
-pub fn paint(b: *const Button, scr: *const Screen, cv: Canvas) void {
+pub fn paint(b: *const Button, fonts: *const Fonts, cv: Canvas) void {
     const v = cv.view(b.rect.x, b.rect.y, b.rect.w, b.rect.h);
     const w = b.rect.w;
     const h = b.rect.h;
     const st = b.state;
     const text_color = if (st.enabled) black else disabled;
-    const f = b.font orelse scr.normal_font;
+    const f = b.font orelse fonts.normal;
     const mark: Mark = switch (b.kind) {
         .push => {
             fill(v, 0, 0, w, h, gray);

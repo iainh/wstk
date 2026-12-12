@@ -20,7 +20,7 @@ relief: Relief = .groove,
 title: ?[]const u8 = null,
 font: ?*WMFont = null,
 hidden: bool = false,
-/// WMSetBalloonTextForView.
+/// The help balloon shown while the pointer rests on it.
 balloon: ?[]const u8 = null,
 
 pub fn paint(f: *const Frame, cv: Canvas) void {

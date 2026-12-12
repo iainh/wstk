@@ -1,4 +1,5 @@
-//! WMLabel.
+//! Text, an image or both in a rectangle, with a relief around them.
+//! Ported from WINGs' wlabel.c.
 
 const wings = @import("wings.zig");
 const WMFont = @import("../render/font.zig").WMFont;
@@ -9,7 +10,7 @@ const Pixmap = wings.Pixmap;
 const Rect = wings.Rect;
 const Relief = wings.Relief;
 const Rgb = wings.Rgb;
-const Screen = wings.Screen;
+const Fonts = wings.Fonts;
 const black = wings.black;
 const drawRelief = wings.drawRelief;
 const fill = wings.fill;
@@ -26,16 +27,16 @@ relief: Relief = .flat,
 wrap: bool = false,
 image: ?*const Pixmap = null,
 image_position: ImagePosition = .no_image,
-/// WMSetWidgetBackgroundColor; none draws on what is under the label.
+/// The background; none draws on what is under the label.
 back: ?Rgb = null,
-/// Unmapped.
+/// Not drawn and not hit.
 hidden: bool = false,
 
 /// Paints the label on its background colour, or without one on what
 /// is under it (a panel, or a list's row).
-pub fn paint(l: *const Label, scr: *const Screen, cv: Canvas) void {
+pub fn paint(l: *const Label, fonts: *const Fonts, cv: Canvas) void {
     const v = cv.view(l.rect.x, l.rect.y, l.rect.w, l.rect.h);
     if (l.back) |b| fill(v, 0, 0, l.rect.w, l.rect.h, b);
-    placeTextAndImage(v, l.rect.w, l.rect.h, l.wrap, l.text_color, l.font orelse scr.normal_font, l.relief != .flat, l.text, l.alignment, l.image, l.image_position, 0);
+    placeTextAndImage(v, l.rect.w, l.rect.h, l.wrap, l.text_color, l.font orelse fonts.normal, l.relief != .flat, l.text, l.alignment, l.image, l.image_position, 0);
     drawRelief(v, 0, 0, l.rect.w, l.rect.h, l.relief);
 }

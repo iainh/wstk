@@ -13,7 +13,7 @@ const TextField = @import("TextField.zig");
 const Canvas = wings.Canvas;
 const Rect = wings.Rect;
 const Rgb = wings.Rgb;
-const Screen = wings.Screen;
+const Fonts = wings.Fonts;
 const WMFont = @import("../render/font.zig").WMFont;
 
 /// A control's state: on (a check box or radio button), pressed by the
@@ -21,39 +21,39 @@ const WMFont = @import("../render/font.zig").WMFont;
 pub const State = Button.State;
 
 /// A command button showing `text`.
-pub fn button(cv: Canvas, scr: *const Screen, r: Rect, state: State, text: []const u8) void {
+pub fn button(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .state = state };
-    b.paint(scr, cv);
+    b.paint(fonts, cv);
 }
 
 /// A check box with `text` after it.
-pub fn checkBox(cv: Canvas, scr: *const Screen, r: Rect, state: State, text: []const u8) void {
+pub fn checkBox(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .kind = .check, .state = state };
-    b.paint(scr, cv);
+    b.paint(fonts, cv);
 }
 
 /// A radio button with `text` after it.
-pub fn radio(cv: Canvas, scr: *const Screen, r: Rect, state: State, text: []const u8) void {
+pub fn radio(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, text: []const u8) void {
     const b: Button = .{ .rect = r, .text = text, .kind = .{ .radio = 0 }, .state = state };
-    b.paint(scr, cv);
+    b.paint(fonts, cv);
 }
 
 /// A pop-up button showing `choice`, with its arrow.
-pub fn popUp(cv: Canvas, scr: *const Screen, r: Rect, state: State, choice: ?[]const u8) void {
-    PopUpButton.paintButton(scr, cv, r, choice, state.enabled);
+pub fn popUp(cv: Canvas, fonts: *const Fonts, r: Rect, state: State, choice: ?[]const u8) void {
+    PopUpButton.paintButton(fonts, cv, r, choice, state.enabled);
 }
 
 /// A pop-up button's open menu of `items` (titles), on a canvas of the
 /// menu's size: `w` wide and `item_h` high for each item, a check mark
 /// beside `selected` and `highlighted` lit.
-pub fn popUpMenu(cv: Canvas, scr: *const Screen, w: i32, item_h: i32, items: []const []const u8, selected: ?usize, highlighted: ?usize) void {
-    PopUpButton.paintItems(scr, cv, w, item_h, items, selected, highlighted);
+pub fn popUpMenu(cv: Canvas, fonts: *const Fonts, w: i32, item_h: i32, items: []const []const u8, selected: ?usize, highlighted: ?usize) void {
+    PopUpButton.paintItems(fonts, cv, w, item_h, items, selected, highlighted);
 }
 
 /// An etched frame around a group of controls, with its title, if any,
 /// at the top left in the bold system font.
-pub fn frame(cv: Canvas, scr: *const Screen, r: Rect, title: ?[]const u8) void {
-    const f: Frame = .{ .rect = r, .title = title, .font = scr.bold_font };
+pub fn frame(cv: Canvas, fonts: *const Fonts, r: Rect, title: ?[]const u8) void {
+    const f: Frame = .{ .rect = r, .title = title, .font = fonts.bold };
     f.paint(cv);
 }
 
@@ -68,9 +68,9 @@ pub const LabelOptions = struct {
 };
 
 /// Text in `r`, 4 pixels in from each side and centred top to bottom.
-pub fn label(cv: Canvas, scr: *const Screen, r: Rect, text: []const u8, o: LabelOptions) void {
+pub fn label(cv: Canvas, fonts: *const Fonts, r: Rect, text: []const u8, o: LabelOptions) void {
     const l: Label = .{ .rect = r, .text = text, .font = o.font, .alignment = o.alignment, .text_color = o.color, .wrap = o.wrap, .back = o.back };
-    l.paint(scr, cv);
+    l.paint(fonts, cv);
 }
 
 pub const FieldState = struct {

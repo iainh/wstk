@@ -77,7 +77,7 @@ pub fn get(cv: Canvas, x: i32, y: i32) Rgb {
     return .{ .r = cv.pixels[o], .g = cv.pixels[o + 1], .b = cv.pixels[o + 2] };
 }
 
-/// XFillRectangle.
+/// Fills the rectangle with `col`.
 pub fn fill(cv: Canvas, x: i32, y: i32, w: i32, h: i32, col: Rgb) void {
     const b = drawable(cv);
     const x0 = @max(x + cv.origin_x, b.x0) - cv.origin_x;
@@ -322,7 +322,7 @@ pub const Sub = struct {
 
 pub const Pixmap = @import("Pixmap.zig");
 pub const FontConfig = @import("FontConfig.zig");
-pub const Screen = @import("Screen.zig");
+pub const Fonts = @import("Fonts.zig");
 
 /// The pen advance of `text` in `f`; 0 when the font cannot measure it.
 pub fn textWidth(f: *font.WMFont, text: []const u8) i32 {
@@ -347,7 +347,8 @@ pub fn drawRelief(cv: Canvas, x: i32, y: i32, width: i32, height: i32, relief: R
     drawReliefWith(cv, x, y, width, height, relief, dark_gray, shade, gray, white);
 }
 
-/// W_DrawReliefWithGC.
+/// A relief in the given colours: the outer dark edge `b`, the inner
+/// shade `d`, the inner light `l` and the outer light `w`.
 pub fn drawReliefWith(cv: Canvas, x: i32, y: i32, width: i32, height: i32, relief: Relief, b: Rgb, d: Rgb, l: Rgb, w: Rgb) void {
     var bgc: Rgb = undefined;
     var wgc: Rgb = undefined;
@@ -437,7 +438,7 @@ pub fn fitText(text: []const u8, f: *font.WMFont, width: i32, wrap: bool) usize 
     return i;
 }
 
-/// W_GetTextHeight.
+/// The height `text` needs in `f`, `width` wide, wrapped when `wrap`.
 pub fn textHeight(f: *font.WMFont, text: []const u8, width: i32, wrap: bool) i32 {
     var ptr = text;
     var h: i32 = 0;
@@ -450,7 +451,8 @@ pub fn textHeight(f: *font.WMFont, text: []const u8, width: i32, wrap: bool) i32
     return h;
 }
 
-/// W_PaintText.
+/// Draws `text` from (x, y), each line aligned in `width` and wrapped
+/// there when `wrap`.
 pub fn paintText(cv: Canvas, f: *font.WMFont, x: i32, y_: i32, width: i32, alignment: Alignment, col: Rgb, wrap: bool, text: []const u8) void {
     var ptr = text;
     var y = y_;

@@ -32,8 +32,10 @@ pub const Face = wings.Face;
 
 // ---- fonts ----
 
+/// A font: a face at a size, with WINGs' metrics.
+pub const Font = @import("../render/font.zig").WMFont;
 pub const FontConfig = wings.FontConfig;
-pub const Screen = wings.Screen;
+pub const Fonts = wings.Fonts;
 pub const textWidth = wings.textWidth;
 pub const textHeight = wings.textHeight;
 pub const drawString = wings.drawString;
@@ -80,8 +82,11 @@ pub const ScrollerParts = widgets.ScrollerParts;
 pub const ScrollerArrow = widgets.ScrollerArrow;
 pub const scrollerParts = widgets.scrollerParts;
 pub const paintScroller = widgets.paintScroller;
-pub const BoxItem = wings.BoxItem;
-pub const boxLayout = wings.boxLayout;
+pub const layout = struct {
+    pub const Item = wings.BoxItem;
+    /// Lays items out in a row or a column; see `wings.boxLayout`.
+    pub const box = wings.boxLayout;
+};
 
 test {
     @import("std").testing.refAllDecls(@This());

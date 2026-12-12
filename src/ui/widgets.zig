@@ -7,7 +7,7 @@
 //! Each input event runs one pass that only handles it (nothing is
 //! painted), then the window paints with a second pass. Widgets that
 //! capture the pointer (a pushed button, a dragged slider) are named by
-//! an id, `Ui.id`.
+//! an `Id`.
 //!
 //! `Ui` is generic over the program's window frame, which has a `cv:
 //! font.Canvas` field to paint on and an `image(frame, cv, img, x, y, w,
@@ -31,7 +31,22 @@ pub const Rect = wings.Rect;
 pub const Rgb = wings.Rgb;
 pub const Point = wings.Point;
 
-pub const Id = u64;
+/// A widget's name from one pass to the next, for the widget that has
+/// the pointer captured or the keyboard.
+pub const Id = enum(u64) {
+    _,
+
+    /// The widget called `name`, the `index`th of that name.
+    pub fn of(name: []const u8, index: usize) Id {
+        return @enumFromInt(std.hash.Wyhash.hash(index, name));
+    }
+
+    /// A part of this widget, such as a list's scroller or a scroller's
+    /// arrow.
+    pub fn child(id: Id, comptime part: @EnumLiteral()) Id {
+        return @enumFromInt(std.hash.Wyhash.hash(@intFromEnum(id), @tagName(part)));
+    }
+};
 
 /// The modifiers held with a key.
 pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false };
@@ -51,14 +66,14 @@ pub fn Ui(comptime Frame: type) type {
 
         /// For the open menu's items.
         gpa: Allocator,
-        scr: wings.Screen,
+        fonts: wings.Fonts,
         /// Bold system fonts for titles: the page title and the sidebar.
         title_font: *font.WMFont,
         small_font: *font.WMFont,
 
         /// The pass: its event (`.none` once a widget took it), whether it
         /// paints, and where.
-        ev: Event = .none,
+        event: Event = .none,
         painting: bool = false,
         frame: ?*Frame = null,
         /// Where the pointer is.
@@ -108,31 +123,27 @@ pub fn Ui(comptime Frame: type) type {
             }
         };
 
-        pub fn id(name: []const u8, index: usize) Id {
-            return std.hash.Wyhash.hash(index, name);
-        }
-
         /// A Ui with its own fonts: the system font, a title six pixels
         /// larger and small print two pixels smaller (18 and 10 at
         /// WINGs' default 12), so all of them follow the system font's
         /// size.
         pub fn init(gpa: Allocator, lib: *font.Library, config: wings.FontConfig) !Self {
-            var scr = try wings.Screen.init(lib, config);
-            errdefer scr.deinit();
+            var fonts = try wings.Fonts.init(lib, config);
+            errdefer fonts.deinit();
             const size = config.default_font_size;
-            const title_font = try scr.boldSystemFontOfSize(size + 6);
+            const title_font = try fonts.boldOfSize(size + 6);
             errdefer title_font.release();
             return .{
                 .gpa = gpa,
-                .scr = scr,
+                .fonts = fonts,
                 .title_font = title_font,
-                .small_font = try scr.systemFontOfSize(@max(9, size - 2)),
+                .small_font = try fonts.ofSize(@max(9, size - 2)),
             };
         }
 
         pub fn deinit(ui: *Self) void {
             if (ui.menu) |*m| m.deinit(ui.gpa);
-            ui.scr.deinit();
+            ui.fonts.deinit();
             ui.title_font.release();
             ui.small_font.release();
             ui.* = undefined;
@@ -140,13 +151,13 @@ pub fn Ui(comptime Frame: type) type {
 
         /// Changes the fonts to `config`'s, as `init` makes them, keeping
         /// the rest. The old fonts are released: text fields made with
-        /// them need `scr.normal_font` again (see `TextField.setFont`).
+        /// them need `fonts.normal` again (see `TextField.setFont`).
         pub fn setFonts(ui: *Self, lib: *font.Library, config: wings.FontConfig) !void {
             const new = try init(ui.gpa, lib, config);
-            ui.scr.deinit();
+            ui.fonts.deinit();
             ui.title_font.release();
             ui.small_font.release();
-            ui.scr = new.scr;
+            ui.fonts = new.fonts;
             ui.title_font = new.title_font;
             ui.small_font = new.small_font;
         }
@@ -158,82 +169,82 @@ pub fn Ui(comptime Frame: type) type {
         // larger for a larger one.
 
         /// A line of text in the system font.
-        pub fn lineH(ui: *const Self) i32 {
-            return @max(16, fontH(ui.scr.normal_font) + 1);
+        pub fn lineHeight(ui: *const Self) i32 {
+            return @max(16, fontHeight(ui.fonts.normal) + 1);
         }
 
         /// A line of small print.
-        pub fn smallH(ui: *const Self) i32 {
-            return @max(14, fontH(ui.small_font) + 1);
+        pub fn smallHeight(ui: *const Self) i32 {
+            return @max(14, fontHeight(ui.small_font) + 1);
         }
 
         /// A list row, check box or radio button.
-        pub fn rowH(ui: *const Self) i32 {
-            return @max(20, fontH(ui.scr.normal_font) + 5);
+        pub fn rowHeight(ui: *const Self) i32 {
+            return @max(20, fontHeight(ui.fonts.normal) + 5);
         }
 
         /// A text field or pop-up button.
-        pub fn fieldH(ui: *const Self) i32 {
-            return @max(22, fontH(ui.scr.normal_font) + 7);
+        pub fn fieldHeight(ui: *const Self) i32 {
+            return @max(22, fontHeight(ui.fonts.normal) + 7);
         }
 
         /// A command button.
-        pub fn buttonH(ui: *const Self) i32 {
-            return @max(24, fontH(ui.scr.normal_font) + 9);
+        pub fn buttonHeight(ui: *const Self) i32 {
+            return @max(24, fontHeight(ui.fonts.normal) + 9);
         }
 
         /// From a `frameBox`'s top to its first row, below its title.
         pub fn frameTop(ui: *const Self) i32 {
-            return @max(22, fontH(ui.scr.bold_font) + 7);
+            return @max(22, fontHeight(ui.fonts.bold) + 7);
         }
 
         /// `s`'s width in `f`, else the system font.
-        pub fn textW(ui: *const Self, f: ?*font.WMFont, s: []const u8) i32 {
-            return wings.textWidth(f orelse ui.scr.normal_font, s);
+        pub fn textWidth(ui: *const Self, f: ?*font.WMFont, s: []const u8) i32 {
+            return wings.textWidth(f orelse ui.fonts.normal, s);
         }
 
         /// The width of a `label` showing `s` in `f`, else the system
         /// font: its text and the 4 pixels a label leaves on each side.
-        pub fn labelW(ui: *const Self, f: ?*font.WMFont, s: []const u8) i32 {
-            return ui.textW(f, s) + 8;
+        pub fn labelWidth(ui: *const Self, f: ?*font.WMFont, s: []const u8) i32 {
+            return ui.textWidth(f, s) + 8;
         }
 
         /// The widest `label` of `labels` in the system font: a column of
         /// labels before their controls.
-        pub fn labelsW(ui: *const Self, labels: []const []const u8) i32 {
+        pub fn labelsWidth(ui: *const Self, labels: []const []const u8) i32 {
             var w: i32 = 0;
-            for (labels) |s| w = @max(w, ui.labelW(null, s));
+            for (labels) |s| w = @max(w, ui.labelWidth(null, s));
             return w;
         }
 
         /// A check box or radio button's width with its label: the
         /// 16-pixel slot the mark is drawn in, 5 after it, and the 4 a
         /// label leaves on each side of its text.
-        pub fn checkW(ui: *const Self, label_text: []const u8) i32 {
-            return 16 + 5 + 8 + ui.textW(null, label_text);
+        pub fn checkWidth(ui: *const Self, label_text: []const u8) i32 {
+            return 16 + 5 + 8 + ui.textWidth(null, label_text);
         }
 
         /// A command button's width for its label, at least `min`.
-        pub fn buttonW(ui: *const Self, label_text: []const u8, min: i32) i32 {
-            return @max(min, ui.textW(null, label_text) + 24);
+        pub fn buttonWidth(ui: *const Self, label_text: []const u8, min: i32) i32 {
+            return @max(min, ui.textWidth(null, label_text) + 24);
         }
 
         /// A pop-up button's width for its widest item, at least `min`:
         /// the text starts 6 pixels in and is clipped 2 pixels before the
         /// arrow.
-        pub fn popUpW(ui: *const Self, items: []const []const u8, min: i32) i32 {
+        pub fn popUpWidth(ui: *const Self, items: []const []const u8, min: i32) i32 {
             var w = min;
-            for (items) |s| w = @max(w, 6 + ui.textW(null, s) + 4 + wings.PopUpButton.arrow_w + 2);
+            for (items) |s| w = @max(w, 6 + ui.textWidth(null, s) + 4 + wings.PopUpButton.arrow_width + 2);
             return w;
         }
 
         /// The height a wrapping `label` `w` wide needs for `s` in `f`,
         /// else the system font.
-        pub fn wrapH(ui: *const Self, f: ?*font.WMFont, w: i32, s: []const u8) i32 {
-            return wings.textHeight(f orelse ui.scr.normal_font, s, w - 8, true);
+        pub fn wrapHeight(ui: *const Self, f: ?*font.WMFont, w: i32, s: []const u8) i32 {
+            return wings.textHeight(f orelse ui.fonts.normal, s, w - 8, true);
         }
 
-        fn fontH(f: *font.WMFont) i32 {
+        fn fontHeight(f: *font.WMFont) i32 {
             return @intCast(f.height);
         }
 
@@ -246,26 +257,26 @@ pub fn Ui(comptime Frame: type) type {
             return r.contains(ui.pointer);
         }
 
-        /// Starts a pass for `ev` at the pointer (x, y). The open menu takes
+        /// Starts a pass for `event` at the pointer. The open menu takes
         /// pointer events first.
-        pub fn begin(ui: *Self, ev: Event, frame: ?*Frame) void {
-            ui.ev = ev;
+        pub fn begin(ui: *Self, event: Event, frame: ?*Frame) void {
+            ui.event = event;
             ui.frame = frame;
             ui.painting = frame != null;
             ui.double_click = false;
-            if (ui.menu) |*m| switch (ev) {
+            if (ui.menu) |*m| switch (event) {
                 .motion => {
                     const h = m.itemAt(ui.pointer);
                     if (h != m.highlighted) ui.changed = true;
                     m.highlighted = h;
-                    ui.ev = .none;
+                    ui.event = .none;
                 },
                 .press => {
                     if (m.itemAt(ui.pointer)) |i| {
                         ui.chosen = .{ .id = m.id, .index = i };
                     }
                     ui.closeMenu();
-                    ui.ev = .none;
+                    ui.event = .none;
                 },
                 .release => {
                     if (m.itemAt(ui.pointer)) |i| {
@@ -279,7 +290,7 @@ pub fn Ui(comptime Frame: type) type {
                     }
                     if (ui.menu) |*mm| mm.dragging = false;
                     ui.active = null;
-                    ui.ev = .none;
+                    ui.event = .none;
                 },
                 .key => |k| {
                     if (k.sym == c.XKB_KEY_Escape) ui.closeMenu() else if (k.sym == c.XKB_KEY_Return or k.sym == c.XKB_KEY_KP_Enter) {
@@ -291,12 +302,12 @@ pub fn Ui(comptime Frame: type) type {
                         m.highlighted = if (k.sym == c.XKB_KEY_Down) @min(cur + 1, n - 1) else cur -| 1;
                     }
                     ui.changed = true;
-                    ui.ev = .none;
+                    ui.event = .none;
                 },
-                .scroll => ui.ev = .none,
+                .scroll => ui.event = .none,
                 .none => {},
             };
-            if (ui.ev == .press) {
+            if (ui.event == .press) {
                 // A press outside the focused field takes its focus away; the
                 // field the press is on takes it back in the same pass.
                 ui.focus = null;
@@ -305,7 +316,7 @@ pub fn Ui(comptime Frame: type) type {
 
         /// Ends the pass: drops the pointer capture on a release nobody took.
         pub fn end(ui: *Self) void {
-            if (ui.ev == .release) ui.active = null;
+            if (ui.event == .release) ui.active = null;
         }
 
         /// Paints the open menu, which lies over everything (the window's
@@ -326,28 +337,28 @@ pub fn Ui(comptime Frame: type) type {
         }
 
         /// Whether this pass's event is a left press on `r`; takes it and
-        /// captures the pointer for `wid`.
-        fn pressOn(ui: *Self, wid: Id, r: Rect) bool {
-            const p = switch (ui.ev) {
+        /// captures the pointer for `id`.
+        fn pressOn(ui: *Self, id: Id, r: Rect) bool {
+            const p = switch (ui.event) {
                 .press => |p| p,
                 else => return false,
             };
             if (p.button != c.BTN_LEFT or !r.contains(ui.pointer)) return false;
-            ui.ev = .none;
-            ui.active = wid;
+            ui.event = .none;
+            ui.active = id;
             ui.press = ui.pointer;
-            ui.double_click = ui.last_click_id == wid and p.time -% ui.last_click_time < 400;
-            ui.last_click_id = wid;
+            ui.double_click = ui.last_click_id == id and p.time -% ui.last_click_time < 400;
+            ui.last_click_id = id;
             ui.last_click_time = p.time;
             ui.changed = true;
             return true;
         }
 
-        /// Whether this pass's event releases the capture `wid` holds; takes
+        /// Whether this pass's event releases the capture `id` holds; takes
         /// it.
-        fn releaseOf(ui: *Self, wid: Id) bool {
-            if (ui.ev != .release or ui.active != wid) return false;
-            ui.ev = .none;
+        fn releaseOf(ui: *Self, id: Id) bool {
+            if (ui.event != .release or ui.active != id) return false;
+            ui.event = .none;
             ui.active = null;
             ui.changed = true;
             return true;
@@ -359,13 +370,13 @@ pub fn Ui(comptime Frame: type) type {
 
         pub fn label(ui: *Self, r: Rect, s: []const u8, o: LabelOpts) void {
             if (!ui.painting) return;
-            look.label(ui.cv(), &ui.scr, r, s, o);
+            look.label(ui.cv(), &ui.fonts, r, s, o);
         }
 
         /// A groove frame with an optional title, as WPrefs groups options.
         pub fn frameBox(ui: *Self, r: Rect, title: ?[]const u8) void {
             if (!ui.painting) return;
-            look.frame(ui.cv(), &ui.scr, r, title);
+            look.frame(ui.cv(), &ui.fonts, r, title);
         }
 
         pub fn fill(ui: *Self, r: Rect, col: Rgb) void {
@@ -387,59 +398,59 @@ pub fn Ui(comptime Frame: type) type {
         // ---- buttons ----
 
         /// A command button. Returns true when it is clicked.
-        pub fn button(ui: *Self, wid: Id, r: Rect, label_text: []const u8, enabled: bool) bool {
+        pub fn button(ui: *Self, id: Id, r: Rect, label_text: []const u8, enabled: bool) bool {
             var clicked = false;
             if (enabled) {
-                _ = ui.pressOn(wid, r);
-                if (ui.releaseOf(wid)) clicked = r.contains(ui.pointer);
-                if (ui.active == wid and ui.ev == .motion) ui.changed = true;
+                _ = ui.pressOn(id, r);
+                if (ui.releaseOf(id)) clicked = r.contains(ui.pointer);
+                if (ui.active == id and ui.event == .motion) ui.changed = true;
             }
             if (ui.painting) {
-                look.button(ui.cv(), &ui.scr, r, .{ .enabled = enabled, .pressed = ui.active == wid and r.contains(ui.pointer) }, label_text);
+                look.button(ui.cv(), &ui.fonts, r, .{ .enabled = enabled, .pressed = ui.active == id and r.contains(ui.pointer) }, label_text);
             }
             return clicked;
         }
 
         /// A switch (check box). Returns true when it changed `on`.
-        pub fn checkBox(ui: *Self, wid: Id, r: Rect, label_text: []const u8, on: *bool) bool {
+        pub fn checkBox(ui: *Self, id: Id, r: Rect, label_text: []const u8, on: *bool) bool {
             var changed = false;
-            _ = ui.pressOn(wid, r);
-            if (ui.releaseOf(wid) and r.contains(ui.pointer)) {
+            _ = ui.pressOn(id, r);
+            if (ui.releaseOf(id) and r.contains(ui.pointer)) {
                 on.* = !on.*;
                 changed = true;
             }
             if (ui.painting) {
-                look.checkBox(ui.cv(), &ui.scr, r, .{ .on = on.* }, label_text);
+                look.checkBox(ui.cv(), &ui.fonts, r, .{ .on = on.* }, label_text);
             }
             return changed;
         }
 
         /// A radio button. Returns true when it is chosen.
-        pub fn radio(ui: *Self, wid: Id, r: Rect, label_text: []const u8, on: bool) bool {
+        pub fn radio(ui: *Self, id: Id, r: Rect, label_text: []const u8, on: bool) bool {
             var chosen = false;
-            _ = ui.pressOn(wid, r);
-            if (ui.releaseOf(wid) and r.contains(ui.pointer) and !on) chosen = true;
+            _ = ui.pressOn(id, r);
+            if (ui.releaseOf(id) and r.contains(ui.pointer) and !on) chosen = true;
             if (ui.painting) {
-                look.radio(ui.cv(), &ui.scr, r, .{ .on = on or chosen }, label_text);
+                look.radio(ui.cv(), &ui.fonts, r, .{ .on = on or chosen }, label_text);
             }
             return chosen;
         }
 
         /// A pop-up button over `items`. Returns true when `selected` changed.
-        pub fn popUp(ui: *Self, wid: Id, r: Rect, items: []const []const u8, selected: *usize, enabled: bool) Allocator.Error!bool {
+        pub fn popUp(ui: *Self, id: Id, r: Rect, items: []const []const u8, selected: *usize, enabled: bool) Allocator.Error!bool {
             var changed = false;
-            if (ui.chosen) |ch| if (ch.id == wid) {
+            if (ui.chosen) |ch| if (ch.id == id) {
                 ui.chosen = null;
                 if (ch.index < items.len and ch.index != selected.*) {
                     selected.* = ch.index;
                     changed = true;
                 }
             };
-            if (enabled and items.len > 0 and ui.pressOn(wid, r)) {
+            if (enabled and items.len > 0 and ui.pressOn(id, r)) {
                 // The menu opens with the selected item over the button.
                 const sel = @min(selected.*, items.len - 1);
                 var m: Menu = .{
-                    .id = wid,
+                    .id = id,
                     .rect = .{ .x = r.x, .y = r.y - @as(i32, @intCast(sel)) * r.h, .w = r.w, .h = r.h },
                     .selected = sel,
                     .highlighted = sel,
@@ -457,14 +468,14 @@ pub fn Ui(comptime Frame: type) type {
             }
             if (ui.painting) {
                 const choice = if (items.len > 0) items[@min(selected.*, items.len - 1)] else null;
-                look.popUp(ui.cv(), &ui.scr, r, .{ .enabled = enabled }, choice);
+                look.popUp(ui.cv(), &ui.fonts, r, .{ .enabled = enabled }, choice);
             }
             return changed;
         }
 
         fn paintMenu(ui: *Self, m: *Menu) void {
             const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
-            look.popUpMenu(ui.cv().view(r.x, r.y, r.w, r.h), &ui.scr, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
+            look.popUpMenu(ui.cv().view(r.x, r.y, r.w, r.h), &ui.fonts, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
         }
 
         // ---- text fields ----
@@ -472,30 +483,30 @@ pub fn Ui(comptime Frame: type) type {
         pub const FieldResult = enum { none, edited, submitted };
 
         /// A text field. Clicking gives it the keyboard; Return submits.
-        pub fn textField(ui: *Self, wid: Id, t: *wings.TextField, r: Rect) Allocator.Error!FieldResult {
+        pub fn textField(ui: *Self, id: Id, t: *wings.TextField, r: Rect) Allocator.Error!FieldResult {
             t.rect = r;
             var result: FieldResult = .none;
-            if (ui.pressOn(wid, r)) {
-                ui.focus = wid;
+            if (ui.pressOn(id, r)) {
+                ui.focus = id;
                 t.press(ui.pointer.x - r.x);
                 if (ui.double_click) t.selectClicks(2);
             }
-            if (ui.active == wid and ui.ev == .motion) {
+            if (ui.active == id and ui.event == .motion) {
                 t.drag(ui.pointer.x - r.x);
                 ui.changed = true;
             }
-            _ = ui.releaseOf(wid);
-            const focused = ui.focus == wid;
-            if (focused) switch (ui.ev) {
+            _ = ui.releaseOf(id);
+            const focused = ui.focus == id;
+            if (focused) switch (ui.event) {
                 .key => |k| {
                     if (k.sym == c.XKB_KEY_Return or k.sym == c.XKB_KEY_KP_Enter) {
                         result = .submitted;
-                        ui.ev = .none;
+                        ui.event = .none;
                     } else if (k.sym != c.XKB_KEY_Escape and k.sym != c.XKB_KEY_Tab) {
                         const before = t.text.items.len;
                         const before_hash = std.hash.Wyhash.hash(0, t.text.items);
                         switch (try t.key(ui.gpa, k.sym, .{ .shift = k.mods.shift, .ctrl = k.mods.ctrl }, k.utf8)) {
-                            .handled => ui.ev = .none,
+                            .handled => ui.event = .none,
                             else => {},
                         }
                         if (t.text.items.len != before or std.hash.Wyhash.hash(0, t.text.items) != before_hash) result = .edited;
@@ -542,7 +553,7 @@ pub fn Ui(comptime Frame: type) type {
         /// A WMList of `count` rows, each `row_h` high, with a scroller on
         /// the left when they do not fit, as WINGs puts it. `drawRow(ctx, ui,
         /// index, rect, selected)` paints a row's contents on its background.
-        pub fn list(ui: *Self, wid: Id, r: Rect, count: usize, row_h: i32, st: *ListState, ctx: anytype, comptime drawRow: anytype) Allocator.Error!ListResult {
+        pub fn list(ui: *Self, id: Id, r: Rect, count: usize, row_h: i32, st: *ListState, ctx: anytype, comptime drawRow: anytype) Allocator.Error!ListResult {
             var res: ListResult = .{};
             const visible: usize = @intCast(@max(1, @divTrunc(r.h - 4, row_h)));
             const scrolls = count > visible;
@@ -556,16 +567,16 @@ pub fn Ui(comptime Frame: type) type {
             if (scrolls) {
                 // On the list's outline, sharing it.
                 const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
-                ui.scroller(wid +% 1, sr, &st.top, max_top, visible, count);
+                ui.scroller(id.child(.scroller), sr, &st.top, max_top, visible, count);
             }
-            if (ui.ev == .scroll and r.contains(ui.pointer)) {
-                const s = ui.ev.scroll * 3;
+            if (ui.event == .scroll and r.contains(ui.pointer)) {
+                const s = ui.event.scroll * 3;
                 st.top = if (s < 0) st.top -| @as(usize, @intCast(-s)) else @min(max_top, st.top + @as(usize, @intCast(s)));
-                ui.ev = .none;
+                ui.event = .none;
                 ui.changed = true;
             }
             st.top = @min(st.top, max_top);
-            if (ui.pressOn(wid, inner)) {
+            if (ui.pressOn(id, inner)) {
                 const row = st.top + @as(usize, @intCast(@divTrunc(ui.pointer.y - inner.y, row_h)));
                 if (row < count) {
                     st.selected = row;
@@ -573,17 +584,17 @@ pub fn Ui(comptime Frame: type) type {
                     res.double_clicked = ui.double_click;
                 }
             }
-            _ = ui.releaseOf(wid);
-            if (ui.focus == null and ui.ev == .key) {
+            _ = ui.releaseOf(id);
+            if (ui.focus == null and ui.event == .key) {
                 // Arrow keys move the selection of the list under the pointer.
-                const k = ui.ev.key;
+                const k = ui.event.key;
                 if (r.contains(ui.pointer) and count > 0 and (k.sym == c.XKB_KEY_Up or k.sym == c.XKB_KEY_Down)) {
                     const cur = st.selected orelse 0;
                     st.selected = if (k.sym == c.XKB_KEY_Down) @min(cur + 1, count - 1) else cur -| 1;
                     if (st.selected.? < st.top) st.top = st.selected.?;
                     if (st.selected.? >= st.top + visible) st.top = st.selected.? + 1 - visible;
                     res.clicked = true;
-                    ui.ev = .none;
+                    ui.event = .none;
                 }
             }
             if (ui.painting) {
@@ -612,7 +623,7 @@ pub fn Ui(comptime Frame: type) type {
         /// scroller on the left, as `list` does. `st.top` is the first row
         /// shown and `st.selected` a cell. Only whole rows show; `drawCell(ctx,
         /// ui, index, rect, selected)` paints a cell, which keeps to its rect.
-        pub fn grid(ui: *Self, wid: Id, r: Rect, count: usize, cell_w: i32, cell_h: i32, st: *ListState, ctx: anytype, comptime drawCell: anytype) ListResult {
+        pub fn grid(ui: *Self, id: Id, r: Rect, count: usize, cell_w: i32, cell_h: i32, st: *ListState, ctx: anytype, comptime drawCell: anytype) ListResult {
             var res: ListResult = .{};
             const g = gridShape(r, count, cell_w, cell_h);
             const visible = g.visible;
@@ -628,17 +639,17 @@ pub fn Ui(comptime Frame: type) type {
             if (g.scrolls) {
                 // On the list's outline, sharing it.
                 const sr: Rect = .{ .x = r.x, .y = r.y, .w = scroller_width, .h = r.h };
-                ui.scroller(wid +% 1, sr, &st.top, max_top, visible, g.rows);
+                ui.scroller(id.child(.scroller), sr, &st.top, max_top, visible, g.rows);
             }
-            if (ui.ev == .scroll and r.contains(ui.pointer)) {
-                const s = ui.ev.scroll;
+            if (ui.event == .scroll and r.contains(ui.pointer)) {
+                const s = ui.event.scroll;
                 st.top = if (s < 0) st.top -| @as(usize, @intCast(-s)) else @min(max_top, st.top + @as(usize, @intCast(s)));
-                ui.ev = .none;
+                ui.event = .none;
                 ui.changed = true;
             }
             st.top = @min(st.top, max_top);
             const shown: Rect = .{ .x = inner.x, .y = inner.y, .w = pitch * cols, .h = @as(i32, @intCast(visible)) * cell_h };
-            if (ui.pressOn(wid, shown)) {
+            if (ui.pressOn(id, shown)) {
                 const col: usize = @intCast(@divTrunc(ui.pointer.x - inner.x, pitch));
                 const i = (st.top + @as(usize, @intCast(@divTrunc(ui.pointer.y - inner.y, cell_h)))) * g.cols + col;
                 if (i < count) {
@@ -647,10 +658,10 @@ pub fn Ui(comptime Frame: type) type {
                     res.double_clicked = ui.double_click;
                 }
             }
-            _ = ui.releaseOf(wid);
-            if (ui.focus == null and ui.ev == .key and r.contains(ui.pointer) and count > 0) {
+            _ = ui.releaseOf(id);
+            if (ui.focus == null and ui.event == .key and r.contains(ui.pointer) and count > 0) {
                 // Arrow keys move the selection of the grid under the pointer.
-                const k = ui.ev.key;
+                const k = ui.event.key;
                 const cur = st.selected orelse 0;
                 const next: ?usize = switch (k.sym) {
                     c.XKB_KEY_Left => cur -| 1,
@@ -665,7 +676,7 @@ pub fn Ui(comptime Frame: type) type {
                     if (row < st.top) st.top = row;
                     if (row >= st.top + visible) st.top = row + 1 - visible;
                     res.clicked = true;
-                    ui.ev = .none;
+                    ui.event = .none;
                 }
             }
             if (ui.painting) {
@@ -685,27 +696,27 @@ pub fn Ui(comptime Frame: type) type {
         /// A vertical scroller: the knob shows `visible` of `total` rows,
         /// starting at `top` (0 to `max_top`). Clicking the trough pages,
         /// dragging the knob scrolls, and an arrow at each end steps.
-        pub fn scroller(ui: *Self, wid: Id, r: Rect, top: *usize, max_top: usize, visible: usize, total: usize) void {
+        pub fn scroller(ui: *Self, id: Id, r: Rect, top: *usize, max_top: usize, visible: usize, total: usize) void {
             const p = scrollerParts(r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total));
-            if (ui.pressOn(wid +% 2, p.less)) top.* -|= 1;
-            if (ui.pressOn(wid +% 3, p.more)) top.* = @min(max_top, top.* + 1);
+            if (ui.pressOn(id.child(.less), p.less)) top.* -|= 1;
+            if (ui.pressOn(id.child(.more), p.more)) top.* = @min(max_top, top.* + 1);
             if (p.knob) |knob| {
                 const span = p.trough.h - knob.h;
-                if (ui.pressOn(wid, knob)) ui.press.y = ui.pointer.y - knob.y;
-                if (ui.pressOn(wid +% 4, p.trough)) {
+                if (ui.pressOn(id, knob)) ui.press.y = ui.pointer.y - knob.y;
+                if (ui.pressOn(id.child(.trough), p.trough)) {
                     top.* = if (ui.pointer.y < knob.y) top.* -| visible else @min(max_top, top.* + visible);
                 }
-                if (ui.active == wid and ui.ev == .motion and span > 0) {
+                if (ui.active == id and ui.event == .motion and span > 0) {
                     const pos = std.math.clamp(ui.pointer.y - ui.press.y - p.trough.y, 0, span);
                     top.* = @intCast(@divTrunc(pos * @as(i32, @intCast(max_top)) + @divTrunc(span, 2), span));
                     ui.changed = true;
                 }
             }
-            inline for (.{ wid, wid +% 2, wid +% 3, wid +% 4 }) |w| _ = ui.releaseOf(w);
+            inline for (.{ id, id.child(.less), id.child(.more), id.child(.trough) }) |part| _ = ui.releaseOf(part);
             if (ui.painting) {
-                const held: ScrollerArrow = if (ui.active == wid +% 2 and p.less.contains(ui.pointer))
+                const held: ScrollerArrow = if (ui.active == id.child(.less) and p.less.contains(ui.pointer))
                     .less
-                else if (ui.active == wid +% 3 and p.more.contains(ui.pointer))
+                else if (ui.active == id.child(.more) and p.more.contains(ui.pointer))
                     .more
                 else
                     .none;
@@ -719,18 +730,18 @@ pub fn Ui(comptime Frame: type) type {
         /// slim track filled up to the thumb, with tick marks under it.
         /// Returns true while `value` changes; `dragEnds` tells whether a
         /// drag just ended.
-        pub fn slider(ui: *Self, wid: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
+        pub fn slider(ui: *Self, id: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
             const knob_w: i32 = 12;
             const span = r.w - 4 - knob_w;
             var changed = false;
-            if (ui.pressOn(wid, r)) {
+            if (ui.pressOn(id, r)) {
                 changed = ui.slideTo(r, span, knob_w, value, min, max);
             }
-            if (ui.active == wid and ui.ev == .motion) changed = ui.slideTo(r, span, knob_w, value, min, max);
-            if (ui.ev == .scroll and r.contains(ui.pointer)) {
+            if (ui.active == id and ui.event == .motion) changed = ui.slideTo(r, span, knob_w, value, min, max);
+            if (ui.event == .scroll and r.contains(ui.pointer)) {
                 const step = (max - min) / 50;
-                value.* = std.math.clamp(value.* - @as(f32, @floatFromInt(ui.ev.scroll)) * step, min, max);
-                ui.ev = .none;
+                value.* = std.math.clamp(value.* - @as(f32, @floatFromInt(ui.event.scroll)) * step, min, max);
+                ui.event = .none;
                 changed = true;
             }
             if (changed) ui.changed = true;
@@ -752,7 +763,7 @@ pub fn Ui(comptime Frame: type) type {
                     wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, wings.outline);
                 }
                 const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
-                wings.controlFace(cvs, knob.x, knob.y, knob.w, knob.h, if (ui.active == wid) .pushed else .normal, .horizontal);
+                wings.controlFace(cvs, knob.x, knob.y, knob.w, knob.h, if (ui.active == id) .pushed else .normal, .horizontal);
                 wings.grip(cvs, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, .horizontal, 2);
             }
             return changed;
@@ -760,15 +771,15 @@ pub fn Ui(comptime Frame: type) type {
 
         /// A slider for a setting: returns true when `value` should be saved,
         /// when a drag ends or the wheel turns it, not on every step of a drag.
-        pub fn settingSlider(ui: *Self, wid: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
-            const ends = ui.dragEnds(wid);
-            const moved = ui.slider(wid, r, value, min, max);
-            return ends or (moved and ui.active != wid);
+        pub fn settingSlider(ui: *Self, id: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
+            const ends = ui.dragEnds(id);
+            const moved = ui.slider(id, r, value, min, max);
+            return ends or (moved and ui.active != id);
         }
 
-        /// Whether `wid`'s drag ended in this pass. Call before the widget.
-        pub fn dragEnds(ui: *const Self, wid: Id) bool {
-            return ui.ev == .release and ui.active == wid;
+        /// Whether `id`'s drag ended in this pass. Call before the widget.
+        pub fn dragEnds(ui: *const Self, id: Id) bool {
+            return ui.event == .release and ui.active == id;
         }
 
         /// The height of a slider's track.
@@ -786,12 +797,12 @@ pub fn Ui(comptime Frame: type) type {
 
         /// A WMColorWell: a button with the colour in a box, ringed in the
         /// focus colour while `selected`. Returns true when clicked.
-        pub fn colorWell(ui: *Self, wid: Id, r: Rect, col: Rgb, selected: bool) bool {
-            _ = ui.pressOn(wid, r);
-            const clicked = ui.releaseOf(wid) and r.contains(ui.pointer);
+        pub fn colorWell(ui: *Self, id: Id, r: Rect, col: Rgb, selected: bool) bool {
+            _ = ui.pressOn(id, r);
+            const clicked = ui.releaseOf(id) and r.contains(ui.pointer);
             if (ui.painting) {
                 const cvs = ui.cv();
-                const down = ui.active == wid and r.contains(ui.pointer);
+                const down = ui.active == id and r.contains(ui.pointer);
                 wings.controlFace(cvs, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
                 if (selected) {
                     wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, wings.focus);
@@ -806,20 +817,20 @@ pub fn Ui(comptime Frame: type) type {
 
         /// A press on `r` that a page handles itself (such as the display
         /// arrangement): returns the press position, and captures the pointer
-        /// for `wid` until the release.
-        pub fn pressIn(ui: *Self, wid: Id, r: Rect) ?Point {
-            if (!ui.pressOn(wid, r)) return null;
+        /// for `id` until the release.
+        pub fn pressIn(ui: *Self, id: Id, r: Rect) ?Point {
+            if (!ui.pressOn(id, r)) return null;
             return ui.pointer;
         }
 
-        /// Whether `wid` holds the pointer and it moved in this pass.
-        pub fn dragging(ui: *const Self, wid: Id) bool {
-            return ui.active == wid and ui.ev == .motion;
+        /// Whether `id` holds the pointer and it moved in this pass.
+        pub fn dragging(ui: *const Self, id: Id) bool {
+            return ui.active == id and ui.event == .motion;
         }
 
-        /// Whether `wid`'s capture ends in this pass; takes the release.
-        pub fn released(ui: *Self, wid: Id) bool {
-            return ui.releaseOf(wid);
+        /// Whether `id`'s capture ends in this pass; takes the release.
+        pub fn released(ui: *Self, id: Id) bool {
+            return ui.releaseOf(id);
         }
     };
 }

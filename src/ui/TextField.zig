@@ -1,7 +1,8 @@
 //! WMTextField: single-line editing, left aligned, bordered and beveled.
 //! The selection runs from `anchor` to `cursor` (WINGs' selection.position
 //! and selection.count, with the cursor at position + count); it is empty
-//! when they are equal. `look.textField` draws it.
+//! when they are equal. `look.textField` draws it. Ported from WINGs'
+//! wtextfield.c.
 
 const std = @import("std");
 const c = @import("c");
@@ -64,7 +65,7 @@ pub fn selectedText(t: *const TextField) []const u8 {
 pub fn select(t: *TextField, start: usize, end: usize) void {
     t.anchor = @min(start, t.text.items.len);
     t.cursor = @min(end, t.text.items.len);
-    if (t.cursor < t.view_position) t.view_position = t.cursor else t.incrToFit2();
+    if (t.cursor < t.view_position) t.view_position = t.cursor else t.scrollToCursor();
 }
 
 /// The release of a double click (`clicks` 2) or triple click (3):
@@ -144,21 +145,22 @@ fn charBackward(s: []const u8, pos: usize) usize {
     return pos - p;
 }
 
-/// incrToFit.
-fn incrToFit(t: *TextField) void {
+/// Scrolls right until the end of the text is in view.
+fn scrollToEnd(t: *TextField) void {
     const len = t.text.items.len;
     while (t.view_position < len and t.widthFrom(t.view_position, len) > t.usableWidth())
         t.view_position += charForward(t.text.items, t.view_position, len);
 }
 
-/// incrToFit2.
-fn incrToFit2(t: *TextField) void {
+/// Scrolls right until the cursor is in view.
+fn scrollToCursor(t: *TextField) void {
     while (t.view_position < t.cursor and t.widthFrom(t.view_position, t.cursor) >= t.usableWidth())
         t.view_position += charForward(t.text.items, t.view_position, t.cursor);
 }
 
-/// decrToFit.
-fn decrToFit(t: *TextField) void {
+/// Scrolls left while the text up to its end still fits, after text
+/// was deleted.
+fn scrollBackToFill(t: *TextField) void {
     var vp = t.view_position;
     while (vp > 0) {
         vp -= charBackward(t.text.items, vp);
@@ -167,7 +169,8 @@ fn decrToFit(t: *TextField) void {
     }
 }
 
-/// WMSetTextFieldText. On failure the field is left empty.
+/// Replaces the text and puts the cursor at its end. On failure the
+/// field is left empty.
 pub fn setText(t: *TextField, gpa: Allocator, text: []const u8) Allocator.Error!void {
     t.text.clearRetainingCapacity();
     t.cursor = 0;
@@ -186,11 +189,11 @@ pub fn insert(t: *TextField, gpa: Allocator, text: []const u8) Allocator.Error!v
     if (pos >= t.text.items.len) {
         try t.text.appendSlice(gpa, text);
         t.cursor += text.len;
-        t.incrToFit();
+        t.scrollToEnd();
     } else {
         try t.text.insertSlice(gpa, pos, text);
         t.cursor += text.len;
-        t.incrToFit2();
+        t.scrollToCursor();
     }
 }
 
@@ -214,7 +217,7 @@ pub fn paste(t: *TextField, gpa: Allocator, text: []const u8) Allocator.Error!vo
     try t.replaceSelection(gpa, one.items);
 }
 
-/// WMDeleteTextFieldRange.
+/// Removes `count` bytes from `pos`, and the selection with them.
 pub fn delete(t: *TextField, pos: usize, count: usize) void {
     if (count == 0 or pos >= t.text.items.len) return;
     const n = @min(count, t.text.items.len - pos);
@@ -224,7 +227,7 @@ pub fn delete(t: *TextField, pos: usize, count: usize) void {
     if (t.cursor > pos) t.view_position -|= charBackward(t.text.items, t.view_position);
     t.cursor = pos;
     t.anchor = pos;
-    t.decrToFit();
+    t.scrollBackToFill();
 }
 
 /// pointToCursorPosition: the cursor position for a click `x` pixels
@@ -286,7 +289,7 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
                     while (i < items.len and items[i] == ' ') i += 1;
                 } else i += charForward(items, i, items.len);
                 t.cursor = i;
-                t.incrToFit2();
+                t.scrollToCursor();
             }
             keep = mods.shift;
         },
@@ -301,7 +304,7 @@ pub fn key(t: *TextField, gpa: Allocator, sym: u32, mods: Mods, utf8: []const u8
             if (t.cursor < items.len) {
                 t.cursor = items.len;
                 t.view_position = 0;
-                t.incrToFit();
+                t.scrollToEnd();
             }
             keep = mods.shift;
         },
