@@ -72,18 +72,21 @@ pub fn group(b: *const Button) ?u8 {
 /// A check box or a radio button's circle.
 pub const Mark = enum { check, radio };
 
-/// The side of a check box or radio button for labels in `f`: as tall
-/// as a line of it, and 14 at the least, its size at WINGs' default 12.
-pub fn markSize(f: *WMFont) i32 {
-    return @max(14, @as(i32, @intCast(f.height)));
+/// The side of a check box or radio button: 14 at WINGs' default font
+/// size of 12 pixels, and in proportion to a larger size. It follows the
+/// size asked for, not the font's line height, which differs between
+/// fonts of one size, so the default is the same whichever font
+/// fontconfig finds.
+pub fn markSize(fonts: *const Fonts) i32 {
+    return @max(14, @divTrunc(14 * fonts.config.default_font_size + 6, 12));
 }
 
-/// Where a check box's or radio button's label starts for labels in
-/// `f`: the slot its mark is drawn in, a pixel wider each side than the
-/// mark, as WINGs' 16-pixel switch image held its 14, and 5 after it.
-/// The label leaves 4 more each side of its text.
-pub fn labelIndent(f: *WMFont) i32 {
-    return markSize(f) + 2 + 5;
+/// Where a check box's or radio button's label starts: the slot its mark
+/// is drawn in, a pixel wider each side than the mark, as WINGs' 16-pixel
+/// switch image held its 14, and 5 after it. The label leaves 4 more
+/// each side of its text.
+pub fn labelIndent(fonts: *const Fonts) i32 {
+    return markSize(fonts) + 2 + 5;
 }
 
 pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Canvas) void {
@@ -115,8 +118,8 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
     // The label after the mark's slot, centred top to bottom; the mark
     // beside its first line when it wraps over several, as GTK and Haiku
     // draw it, else centred too.
-    const n = markSize(f);
-    const indent = labelIndent(f);
+    const n = markSize(fonts);
+    const indent = labelIndent(fonts);
     const fh: i32 = @intCast(f.height);
     const th = if (b.text) |t| textHeight(f, t, w - indent - 8, true) else fh;
     if (b.text) |t| paintText(v, f, indent + 4, @divTrunc(h - th, 2), w - indent - 8, .left, text_color, true, t);

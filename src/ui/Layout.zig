@@ -291,7 +291,7 @@ pub fn wrapLabel(l: *Layout, parent: Handle, text: []const u8, f: TextFont, o: O
 pub fn wrapCheckBox(l: *Layout, parent: Handle, text: []const u8, o: Options) Allocator.Error!Handle {
     const fnt = l.theme.fonts.normal;
     const row_h = l.theme.metrics.row_height;
-    return l.wrapped(parent, .{ .font = fnt, .text = text, .indent = wings.Button.labelIndent(fnt), .pad = row_h - @as(i32, @intCast(fnt.height)), .min_h = row_h }, o);
+    return l.wrapped(parent, .{ .font = fnt, .text = text, .indent = wings.Button.labelIndent(&l.theme.fonts), .pad = row_h - @as(i32, @intCast(fnt.height)), .min_h = row_h }, o);
 }
 
 fn wrapped(l: *Layout, parent: Handle, w: Wrap, o: Options) Allocator.Error!Handle {
@@ -311,7 +311,7 @@ pub fn button(l: *Layout, parent: Handle, text: []const u8, o: Options) Allocato
 
 /// A check box or radio button with its label.
 pub fn checkBox(l: *Layout, parent: Handle, text: []const u8, o: Options) Allocator.Error!Handle {
-    const w = wings.Button.labelIndent(l.theme.fonts.normal) + 8 + wings.textWidth(l.theme.fonts.normal, text);
+    const w = wings.Button.labelIndent(&l.theme.fonts) + 8 + wings.textWidth(l.theme.fonts.normal, text);
     return l.control(parent, .{ .min = w, .pref = w }, .fixed(l.theme.metrics.row_height), o);
 }
 
@@ -1273,7 +1273,7 @@ test "a wrapping check box is a row high while its label fits, and taller as it 
     const fh: i32 = @intCast(f.height);
     const row_h = theme.metrics.row_height;
     // Wide enough for one line: a row, as a plain check box.
-    const wide_w = wings.Button.labelIndent(f) + 8 + wings.textWidth(f, text);
+    const wide_w = wings.Button.labelIndent(&theme.fonts) + 8 + wings.textWidth(f, text);
     var wide: Layout = try .init(arena.allocator(), &theme, .{ .w = wide_w, .h = 500 }, .{ .@"align" = .start });
     const one = try wide.wrapCheckBox(wide.root, text, .{ .@"align" = .start });
     wide.solve();

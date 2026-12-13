@@ -208,7 +208,7 @@ pub fn labelsWidth(ui: *const Context, labels: []const []const u8) i32 {
 /// mark is drawn in, which grows with the font, 5 after it, and the 4
 /// a label leaves on each side of its text.
 pub fn checkWidth(ui: *const Context, label_text: []const u8) i32 {
-    return wings.Button.labelIndent(ui.theme.fonts.normal) + 8 + ui.textWidth(null, label_text);
+    return wings.Button.labelIndent(&ui.theme.fonts) + 8 + ui.textWidth(null, label_text);
 }
 
 /// A command button's width for its label, at least `min`.
@@ -1493,16 +1493,14 @@ test "a check box's mark and the room for it grow with the font" {
     // At WINGs' default 12 a 14-pixel mark in a 16-pixel slot, as ever.
     var small = try Context.init(gpa, &lib, .{});
     defer small.deinit();
-    try std.testing.expectEqual(@as(i32, 14), wings.Button.markSize(small.theme.fonts.normal));
+    try std.testing.expectEqual(@as(i32, 14), wings.Button.markSize(&small.theme.fonts));
     try std.testing.expectEqual(16 + 5 + 8 + small.textWidth(null, "Nice"), small.checkWidth("Nice"));
 
-    // At 29 pixels a mark as tall as a line, and its label after it.
+    // At 29 pixels a mark of 14 * 29 / 12, and its label after it.
     var ui = try Context.init(gpa, &lib, .{ .default_font_size = 29 });
     defer ui.deinit();
-    const n = wings.Button.markSize(ui.theme.fonts.normal);
-    const fh: i32 = @intCast(ui.theme.fonts.normal.height);
-    try std.testing.expectEqual(fh, n);
-    try std.testing.expect(n > 14);
+    const n = wings.Button.markSize(&ui.theme.fonts);
+    try std.testing.expectEqual(@as(i32, 34), n);
     try std.testing.expectEqual(n + 2 + 5 + 8 + ui.textWidth(null, "Nice"), ui.checkWidth("Nice"));
 
     // Painted that size: its outline's right edge at n - 1, the panel
