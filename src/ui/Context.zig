@@ -1524,3 +1524,20 @@ test "a check box's mark and the room for it grow with the font" {
     try std.testing.expect(!std.mem.eql(u8, &panel, &at(&px, n - 1, mid)));
     try std.testing.expect(std.mem.eql(u8, &panel, &at(&px, 14, 0)));
 }
+
+test "fit cuts a string longer than its buffer to the width, with an ellipsis" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const f = ui.theme.fonts.normal;
+    const long: [300]u8 = @splat('a');
+    var buf: [256]u8 = undefined;
+    const t = widgets.fit(f, &long, 100, &buf);
+    try std.testing.expect(std.mem.endsWith(u8, t, "\u{2026}"));
+    try std.testing.expect(ui.textWidth(null, t) <= 100);
+    // Wide enough for all the buffer holds but not the whole string.
+    const most = widgets.fit(f, &long, ui.textWidth(null, long[0..280]), &buf);
+    try std.testing.expectEqual(@as(usize, 256), most.len);
+}

@@ -120,7 +120,9 @@ pub fn paintScroller(cv: font.Canvas, pal: *const wings.Palette, r: Rect, axis: 
 /// `s`, or as much of it as fits in `w` followed by an ellipsis.
 pub fn fit(f: *font.WMFont, s: []const u8, w: i32, buf: *[256]u8) []const u8 {
     if (wings.textWidth(f, s) <= w) return s;
-    var n = @min(s.len, buf.len - 3);
+    // A usize: @min with buf.len - 3 alone would make it a u8, which
+    // n + 3 overflows.
+    var n: usize = @min(s.len, buf.len - 3);
     while (n > 0) : (n -= 1) {
         // Cut only between UTF-8 characters.
         if (n < s.len and s[n] & 0xc0 == 0x80) continue;
