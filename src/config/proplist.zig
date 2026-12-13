@@ -708,6 +708,11 @@ const Parser = struct {
     pos: usize = 0,
     line: u32 = 1,
     diag: ?*Diagnostic,
+    /// Arrays and dictionaries open around the parser. Each level takes
+    /// stack, so a file of nothing but '(' could overflow it.
+    depth: u32 = 0,
+
+    const max_depth = 512;
 
     fn complain(p: *Parser, msg: []const u8) void {
         const d = p.diag orelse return;
@@ -893,8 +898,15 @@ const Parser = struct {
         const c = p.getNonSpaceChar();
         switch (c) {
             0 => return null,
-            '{' => return p.getDictionary(),
-            '(' => return p.getArray(),
+            '{', '(' => {
+                if (p.depth == max_depth) {
+                    p.complain("PropList nested too deeply");
+                    return null;
+                }
+                p.depth += 1;
+                defer p.depth -= 1;
+                return if (c == '{') p.getDictionary() else p.getArray();
+            },
             '<' => return p.getData(),
             '"' => return p.getQString(),
             else => {
@@ -1038,6 +1050,21 @@ test "parse errors match WINGs" {
         try testing.expectEqual(c[4], d.comment_hint);
     }
     try expectRoundTrip("(, a)", false, "(a)");
+}
+
+test "nesting past the limit is an error, not a stack overflow" {
+    const deep = try testing.allocator.alloc(u8, 200_000);
+    defer testing.allocator.free(deep);
+    @memset(deep, '(');
+    var d: Diagnostic = .{};
+    try testing.expectError(error.InvalidPropList, parse(testing.allocator, deep, &d));
+    try testing.expectEqualStrings("PropList nested too deeply", d.message);
+    // The limit itself still parses.
+    var ok: [2 * Parser.max_depth]u8 = undefined;
+    @memset(ok[0..Parser.max_depth], '(');
+    @memset(ok[Parser.max_depth..], ')');
+    const pl = try parse(testing.allocator, &ok, null);
+    pl.release();
 }
 
 test "duplicate keys keep their first place and take the last value" {
