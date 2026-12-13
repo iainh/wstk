@@ -33,6 +33,10 @@ const Context = @This();
 
 /// Where a pass paints: the window's canvas, and how its pictures are
 /// drawn.
+/// Pointer shapes a widget can ask for, named as cursor-shape-v1 and
+/// the cursor theme name them.
+pub const Cursor = enum { default, col_resize };
+
 pub const Surface = struct {
     canvas: font.Canvas,
     images: Images,
@@ -80,6 +84,10 @@ event: Event = .none,
 surface: ?Surface = null,
 /// Where the pointer is.
 pointer: Point = .{ .x = -1, .y = -1 },
+/// The pointer's shape that the pass asks for: the default unless a
+/// widget under the pointer, or dragging, sets another. The window
+/// shows it after the pass.
+cursor: Cursor = .default,
 /// The window's height in logical pixels at the last painting pass,
 /// for keeping a menu that an event pass opens inside the window.
 window_height: ?i32 = null,
@@ -263,6 +271,7 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     ui.measured = .{};
     if (surface) |sf| ui.window_height = @intFromFloat(@as(f32, @floatFromInt(sf.canvas.height)) / sf.canvas.scale);
     ui.double_click = false;
+    ui.cursor = .default;
     if (ui.menu) |*m| switch (event) {
         .motion => {
             const h = m.itemAt(ui.pointer);
