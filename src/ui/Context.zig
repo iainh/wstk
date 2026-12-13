@@ -204,11 +204,11 @@ pub fn labelsWidth(ui: *const Context, labels: []const []const u8) i32 {
     return w;
 }
 
-/// A check box or radio button's width with its label: the
-/// 16-pixel slot the mark is drawn in, 5 after it, and the 4 a
-/// label leaves on each side of its text.
+/// A check box or radio button's width with its label: the slot the
+/// mark is drawn in, which grows with the font, 5 after it, and the 4
+/// a label leaves on each side of its text.
 pub fn checkWidth(ui: *const Context, label_text: []const u8) i32 {
-    return 16 + 5 + 8 + ui.textWidth(null, label_text);
+    return wings.Button.labelIndent(ui.theme.fonts.normal) + 8 + ui.textWidth(null, label_text);
 }
 
 /// A command button's width for its label, at least `min`.
@@ -1484,4 +1484,45 @@ test "a menu's separator is shorter than an item, and cannot be highlighted or c
     ui.pointer = .{ .x = 50, .y = 129 };
     ui.begin(.{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, null);
     try std.testing.expectEqual(@as(usize, 2), ui.chosen.?.index);
+}
+
+test "a check box's mark and the room for it grow with the font" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    // At WINGs' default 12 a 14-pixel mark in a 16-pixel slot, as ever.
+    var small = try Context.init(gpa, &lib, .{});
+    defer small.deinit();
+    try std.testing.expectEqual(@as(i32, 14), wings.Button.markSize(small.theme.fonts.normal));
+    try std.testing.expectEqual(16 + 5 + 8 + small.textWidth(null, "Nice"), small.checkWidth("Nice"));
+
+    // At 29 pixels a mark as tall as a line, and its label after it.
+    var ui = try Context.init(gpa, &lib, .{ .default_font_size = 29 });
+    defer ui.deinit();
+    const n = wings.Button.markSize(ui.theme.fonts.normal);
+    const fh: i32 = @intCast(ui.theme.fonts.normal.height);
+    try std.testing.expectEqual(fh, n);
+    try std.testing.expect(n > 14);
+    try std.testing.expectEqual(n + 2 + 5 + 8 + ui.textWidth(null, "Nice"), ui.checkWidth("Nice"));
+
+    // Painted that size: its outline's right edge at n - 1, the panel
+    // just past it, where a 14-pixel mark would have left the panel.
+    const w = 120;
+    const h = n + 6;
+    var px: [120 * 64 * 4]u8 = @splat(0);
+    const surface: Surface = .{ .canvas = .{ .width = w, .height = @intCast(h), .pixels = px[0 .. w * @as(usize, @intCast(h)) * 4] }, .images = .none };
+    var on = false;
+    ui.begin(.none, surface);
+    _ = ui.checkBox(.of("c", 0), .{ .w = w, .h = h }, "", &on);
+    ui.end();
+    const at = struct {
+        fn f(p: []const u8, x: i32, y: i32) [4]u8 {
+            const i: usize = @intCast((y * w + x) * 4);
+            return p[i..][0..4].*;
+        }
+    }.f;
+    const mid = @divTrunc(h, 2);
+    const panel = at(&px, n + 1, mid);
+    try std.testing.expect(!std.mem.eql(u8, &panel, &at(&px, n - 1, mid)));
+    try std.testing.expect(std.mem.eql(u8, &panel, &at(&px, 14, 0)));
 }

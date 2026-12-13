@@ -18,6 +18,7 @@ const fill = wings.fill;
 const gradient = wings.gradient;
 const placeTextAndImage = wings.placeTextAndImage;
 const rectangle = wings.rectangle;
+const paintText = wings.paintText;
 const textHeight = wings.textHeight;
 
 const Button = @This();
@@ -71,8 +72,19 @@ pub fn group(b: *const Button) ?u8 {
 /// A check box or a radio button's circle.
 pub const Mark = enum { check, radio };
 
-/// The side of a check box or radio button.
-pub const mark_size = 14;
+/// The side of a check box or radio button for labels in `f`: as tall
+/// as a line of it, and 14 at the least, its size at WINGs' default 12.
+pub fn markSize(f: *WMFont) i32 {
+    return @max(14, @as(i32, @intCast(f.height)));
+}
+
+/// Where a check box's or radio button's label starts for labels in
+/// `f`: the slot its mark is drawn in, a pixel wider each side than the
+/// mark, as WINGs' 16-pixel switch image held its 14, and 5 after it.
+/// The label leaves 4 more each side of its text.
+pub fn labelIndent(f: *WMFont) i32 {
+    return markSize(f) + 2 + 5;
+}
 
 pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Canvas) void {
     const v = cv.view(b.rect);
@@ -100,25 +112,21 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
         .radio => .radio,
     };
     fill(v, 0, 0, w, h, pal.gray);
-    // The mark takes the place WINGs gives the switch's image.
-    placeTextAndImage(v, w, h, true, text_color, f, false, b.text, .left, &mark_slot, .left, 0);
-    // Beside the label's first line when it wraps over several, as GTK
-    // and Haiku draw it; else centred.
+    // The label after the mark's slot, centred top to bottom; the mark
+    // beside its first line when it wraps over several, as GTK and Haiku
+    // draw it, else centred too.
+    const n = markSize(f);
+    const indent = labelIndent(f);
     const fh: i32 = @intCast(f.height);
-    const th = if (b.text) |t| textHeight(f, t, w - 16 - 5 - 8, true) else fh;
+    const th = if (b.text) |t| textHeight(f, t, w - indent - 8, true) else fh;
+    if (b.text) |t| paintText(v, f, indent + 4, @divTrunc(h - th, 2), w - indent - 8, .left, text_color, true, t);
     const line_h = if (th > fh) fh else h;
     const top = if (th > fh) @divTrunc(h - th, 2) else 0;
-    paintMark(v, pal, mark, 0, top + @divTrunc(line_h - mark_size, 2), st.on, st.pressed, st.enabled);
+    paintMark(v, pal, mark, 0, top + @divTrunc(line_h - n, 2), n, st.on, st.pressed, st.enabled);
 }
 
-/// Where a switch's mark goes: the size of WINGs' check box image, which
-/// lays out the text beside it, drawing nothing.
-var mark_slot_mask: [16 * 16]bool = @splat(false);
-const mark_slot: Pixmap = .{ .width = 16, .height = 16, .rgb = &.{}, .mask = &mark_slot_mask };
-
-/// A check box or radio button `Button.mark_size` across at (x, y).
-pub fn paintMark(cv: Canvas, pal: *const Palette, m: Mark, x: i32, y: i32, on: bool, pushed: bool, enabled: bool) void {
-    const n = Button.mark_size;
+/// A check box or radio button `n` across at (x, y).
+pub fn paintMark(cv: Canvas, pal: *const Palette, m: Mark, x: i32, y: i32, n: i32, on: bool, pushed: bool, enabled: bool) void {
     const box = if (pushed) pal.box_pushed else pal.box;
     const top = box.top;
     const bottom = box.bottom;
@@ -130,14 +138,16 @@ pub fn paintMark(cv: Canvas, pal: *const Palette, m: Mark, x: i32, y: i32, on: b
             if (on) checkMark(cv, x, y, n, if (enabled) pal.mark else pal.disabled);
         },
         .radio => {
-            const c0 = @as(f32, @floatFromInt(x)) + @as(f32, @floatFromInt(n)) / 2;
-            const c1 = @as(f32, @floatFromInt(y)) + @as(f32, @floatFromInt(n)) / 2;
-            disc(cv, c0, c1, n, edge);
-            disc(cv, c0, c1, n - 2, bottom);
-            disc(cv, c0, c1 - 1, n - 5, top);
+            const d: f32 = @floatFromInt(n);
+            const c0 = @as(f32, @floatFromInt(x)) + d / 2;
+            const c1 = @as(f32, @floatFromInt(y)) + d / 2;
+            disc(cv, c0, c1, d, edge);
+            disc(cv, c0, c1, d - 2, bottom);
+            disc(cv, c0, c1 - 1, d - 5, top);
             if (on) {
-                disc(cv, c0, c1, 8, if (enabled) pal.accent_bottom else pal.disabled);
-                disc(cv, c0, c1 - 0.5, 5, if (enabled) pal.accent_top else pal.white);
+                // 8 and 5 across in a mark of 14, and in proportion.
+                disc(cv, c0, c1, @round(d * 8 / 14), if (enabled) pal.accent_bottom else pal.disabled);
+                disc(cv, c0, c1 - 0.5, @round(d * 5 / 14), if (enabled) pal.accent_top else pal.white);
             }
         },
     }
