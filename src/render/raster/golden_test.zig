@@ -30,6 +30,12 @@ fn fusedOnly(name: []const u8) bool {
     return op and !std.mem.endsWith(u8, name, " o0") and !std.mem.endsWith(u8, name, " o255");
 }
 
+/// Where WayStep differs from wrlib on purpose: smooth scaling keeps an
+/// image's alpha, which wrlib drops (scale.zig tests it instead).
+fn intended(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "smooth ") and std.mem.indexOf(u8, name, " a1 ") != null;
+}
+
 const Checker = struct {
     i: usize = 0,
     failures: usize = 0,
@@ -56,7 +62,7 @@ const Checker = struct {
             g.w == m.width and g.h == m.height and g.alpha == m.hasAlpha() and g.hash == fnv(fnv0, m.pixels())
         else
             g.w == 0;
-        if (!ok and !fusedOnly(name)) {
+        if (!ok and !fusedOnly(name) and !intended(name)) {
             self.failures += 1;
             if (img) |m|
                 std.debug.print("mismatch {s}: got {}x{} alpha={} {x}\n", .{ name, m.width, m.height, m.hasAlpha(), fnv(fnv0, m.pixels()) })

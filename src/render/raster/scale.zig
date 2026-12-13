@@ -163,9 +163,12 @@ inline fn sample(buf: []const u8, base: usize, pixel: isize) f64 {
     return @floatFromInt(buf[@intCast(idx)]);
 }
 
-/// RSmoothScaleImage. The result is always RGB: wrlib drops the alpha
-/// channel here.
+/// RSmoothScaleImage. An image without alpha is scaled as wrlib scales
+/// it, byte for byte. wrlib drops an image's alpha here, which drew
+/// transparent pixels, usually black, around icons; an image with alpha
+/// keeps it, scaled as its colour is.
 pub fn smoothScaleImage(src: *const Image, new_width: u32, new_height: u32, filter: ScalingFilter) Error!*Image {
+    if (src.hasAlpha()) return smoothScaleRgba(src, new_width, new_height, filter);
     const gpa = src.allocator;
     const sch: usize = src.channels();
     const dst = try Image.create(gpa, new_width, new_height, false);
@@ -210,4 +213,84 @@ pub fn smoothScaleImage(src: *const Image, new_width: u32, new_height: u32, filt
         }
     }
     return dst;
+}
+
+/// smoothScaleImage for an image with alpha: the same filters over colour
+/// premultiplied by alpha, so a transparent pixel's colour does not bleed
+/// into its neighbours, with each pass kept in floats.
+fn smoothScaleRgba(src: *const Image, new_width: u32, new_height: u32, filter: ScalingFilter) Error!*Image {
+    const gpa = src.allocator;
+    const sw: usize = src.width;
+    const sh: usize = src.height;
+    const nw: usize = new_width;
+    const dst = try Image.create(gpa, new_width, new_height, true);
+    errdefer dst.release();
+    const pre = try gpa.alloc(f32, sw * sh * 4);
+    defer gpa.free(pre);
+    const sp = src.pixels();
+    for (0..sw * sh) |i| {
+        const a: f32 = @floatFromInt(sp[i * 4 + 3]);
+        inline for (0..3) |ch| pre[i * 4 + ch] = @as(f32, @floatFromInt(sp[i * 4 + ch])) * a / 255;
+        pre[i * 4 + 3] = a;
+    }
+    const tmp = try gpa.alloc(f32, nw * sh * 4);
+    defer gpa.free(tmp);
+    const xscale = @as(f64, @floatFromInt(new_width)) / @as(f64, @floatFromInt(src.width));
+    const yscale = @as(f64, @floatFromInt(new_height)) / @as(f64, @floatFromInt(src.height));
+    {
+        const cx = try contributions(gpa, filter, new_width, src.width, xscale, 4);
+        defer cx.deinit(gpa);
+        for (0..sh) |k| for (0..nw) |i| {
+            var acc = [4]f32{ 0, 0, 0, 0 };
+            for (cx.list[cx.start[i]..cx.start[i + 1]]) |c| {
+                inline for (0..4) |ch| acc[ch] += sampleF(pre, k * sw * 4, c.pixel + ch) * @as(f32, @floatCast(c.weight));
+            }
+            @memcpy(tmp[(k * nw + i) * 4 ..][0..4], &acc);
+        };
+    }
+    const cy = try contributions(gpa, filter, new_height, src.height, yscale, @intCast(nw * 4));
+    defer cy.deinit(gpa);
+    const dp = dst.pixels();
+    for (0..nw) |k| for (0..new_height) |i| {
+        var acc = [4]f32{ 0, 0, 0, 0 };
+        for (cy.list[cy.start[i]..cy.start[i + 1]]) |c| {
+            inline for (0..4) |ch| acc[ch] += sampleF(tmp, k * 4, c.pixel + ch) * @as(f32, @floatCast(c.weight));
+        }
+        const d = (i * nw + k) * 4;
+        const a = std.math.clamp(acc[3], 0, 255);
+        // Back to straight colour; none where nothing shows.
+        inline for (0..3) |ch| dp[d + ch] = if (acc[3] >= 0.5) @intFromFloat(@round(std.math.clamp(acc[ch] * 255 / acc[3], 0, 255))) else 0;
+        dp[d + 3] = @intFromFloat(@round(a));
+    };
+    return dst;
+}
+
+/// `sample` for the float buffers.
+inline fn sampleF(buf: []const f32, base: usize, pixel: isize) f32 {
+    const idx = @as(isize, @intCast(base)) + pixel;
+    if (idx < 0 or idx >= buf.len) return 0;
+    return buf[@intCast(idx)];
+}
+
+test "smooth scaling keeps alpha, and transparent pixels lend no colour" {
+    const gpa = std.testing.allocator;
+    // Opaque red on the left half, transparent black on the right.
+    const src = try Image.create(gpa, 8, 8, true);
+    defer src.release();
+    for (0..64) |i| src.data[i * 4 ..][0..4].* = if (i % 8 < 4) .{ 255, 0, 0, 255 } else .{ 0, 0, 0, 0 };
+    for ([_]ScalingFilter{ .box, .mitchell, .lanczos3 }) |f| for ([_][2]u32{ .{ 4, 4 }, .{ 16, 16 } }) |sz| {
+        const out = try smoothScaleImage(src, sz[0], sz[1], f);
+        defer out.release();
+        try std.testing.expect(out.hasAlpha());
+        const w = sz[0];
+        const row = (w / 2) * w * 4;
+        // Opaque at the left, clear at the right.
+        try std.testing.expect(out.data[row + 3] > 240);
+        try std.testing.expect(out.data[row + (w - 1) * 4 + 3] < 15);
+        // The edge is partly transparent, and still red, not darkened.
+        for (0..w) |x| {
+            const p = out.data[row + x * 4 ..][0..4];
+            if (p[3] > 10) try std.testing.expect(p[0] > 240 and p[1] < 15 and p[2] < 15);
+        }
+    };
 }
