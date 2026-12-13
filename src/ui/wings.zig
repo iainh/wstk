@@ -378,6 +378,9 @@ pub fn fitText(text: []const u8, f: *font.WMFont, width: i32, wrap: bool) usize 
     } else if (isSpace(at) and i < beforecrlf) {
         i += 1;
     }
+    // Narrower than one character: take one anyway, so the callers'
+    // line loops always move on.
+    if (i == 0) i = @min(beforecrlf, std.unicode.utf8ByteSequenceLength(text[0]) catch 1);
     return i;
 }
 
