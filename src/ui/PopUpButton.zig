@@ -80,20 +80,52 @@ pub fn paintMenu(p: *const PopUpButton, fonts: *const Fonts, pal: *const Palette
     paintItems(fonts, pal, cv, p.rect.w, p.rect.h, p.items.items, p.selected, highlighted);
 }
 
+/// How tall a separator is in a menu of items `item_h` high: a third
+/// of an item, so it grows with the font.
+pub fn separatorHeight(item_h: i32) i32 {
+    return @max(6, @divTrunc(item_h, 3));
+}
+
+/// Whether a menu's item is a separator: an empty title.
+pub fn isSeparator(title: []const u8) bool {
+    return title.len == 0;
+}
+
+/// The height of a menu of `items`, each an Item or a title, whose items
+/// are `item_h` high.
+pub fn itemsHeight(item_h: i32, items: anytype) i32 {
+    var h: i32 = 0;
+    for (items) |entry| {
+        const it: Item = if (@TypeOf(entry) == Item) entry else .{ .title = entry };
+        h += if (isSeparator(it.title)) separatorHeight(item_h) else item_h;
+    }
+    return h;
+}
+
 /// A menu of `items`, each an Item or a title, `w` wide and `item_h`
-/// high each, without a PopUpButton.
+/// high each, without a PopUpButton. An empty title is a separator: an
+/// etched line a third of an item high.
 pub fn paintItems(fonts: *const Fonts, pal: *const Palette, cv: Canvas, w: i32, item_h: i32, items: anytype, selected: ?usize, highlighted: ?usize) void {
     const ih = item_h;
-    const menu_h = ih * @as(i32, @intCast(items.len));
+    const menu_h = itemsHeight(ih, items);
     const f = fonts.normal;
     const yo = @divTrunc(ih - @as(i32, @intCast(f.height)), 2);
     fill(cv, 0, 0, w, menu_h, pal.menu);
+    var y: i32 = 0;
     for (items, 0..) |entry, index| {
         const it: Item = if (@TypeOf(entry) == Item) entry else .{ .title = entry };
-        const i: i32 = @intCast(index);
-        if (index == highlighted) fill(cv, 1, i * ih + 1, w - 2, ih - 2, pal.menu_highlight);
-        paintText(cv, f, menu_indent, i * ih + yo, w - menu_indent, .left, if (it.enabled) pal.black else pal.disabled, false, it.title);
-        if (index == selected) checkMark(cv, 4, i * ih + @divTrunc(ih - 14, 2), 14, pal.mark);
+        if (isSeparator(it.title)) {
+            const sh = separatorHeight(ih);
+            const ly = y + @divTrunc(sh, 2) - 1;
+            line(cv, 4, ly, w - 5, ly, pal.shade);
+            line(cv, 4, ly + 1, w - 5, ly + 1, pal.white);
+            y += sh;
+            continue;
+        }
+        if (index == highlighted) fill(cv, 1, y + 1, w - 2, ih - 2, pal.menu_highlight);
+        paintText(cv, f, menu_indent, y + yo, w - menu_indent, .left, if (it.enabled) pal.black else pal.disabled, false, it.title);
+        if (index == selected) checkMark(cv, 4, y + @divTrunc(ih - 14, 2), 14, pal.mark);
+        y += ih;
     }
     rectangle(cv, 0, 0, w - 1, menu_h - 1, pal.outline);
 }

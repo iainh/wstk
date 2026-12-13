@@ -12,6 +12,7 @@ const c = @import("c");
 const wings = @import("wings.zig");
 const widgets = @import("widgets.zig");
 const look = @import("look.zig");
+const PopUpButton = @import("PopUpButton.zig");
 const Theme = @import("Theme.zig");
 const Layout = @import("Layout.zig");
 const Extents = @import("Extents.zig");
@@ -109,7 +110,10 @@ measured: Layout.Measured = .{},
 
 pub const Menu = struct {
     id: Id,
+    /// Where the first item is, and how large each is.
     rect: Rect,
+    /// An empty item is a separator, which cannot be highlighted or
+    /// chosen.
     items: std.ArrayList([]u8) = .empty,
     selected: usize,
     highlighted: ?usize = null,
@@ -122,13 +126,41 @@ pub const Menu = struct {
         m.items.deinit(gpa);
     }
 
+    /// Item `i`'s rectangle: `rect.h` high, or a separator's height for
+    /// an empty item.
     fn itemRect(m: *const Menu, i: usize) Rect {
-        return .{ .x = m.rect.x, .y = m.rect.y + @as(i32, @intCast(i)) * m.rect.h, .w = m.rect.w, .h = m.rect.h };
+        const y = m.rect.y + PopUpButton.itemsHeight(m.rect.h, m.items.items[0..i]);
+        const h = if (PopUpButton.isSeparator(m.items.items[i])) PopUpButton.separatorHeight(m.rect.h) else m.rect.h;
+        return .{ .x = m.rect.x, .y = y, .w = m.rect.w, .h = h };
     }
 
+    /// The item under `p`; never a separator.
     fn itemAt(m: *const Menu, p: Point) ?usize {
-        for (0..m.items.items.len) |i| if (m.itemRect(i).contains(p)) return i;
+        for (0..m.items.items.len) |i| if (m.itemRect(i).contains(p)) {
+            return if (PopUpButton.isSeparator(m.items.items[i])) null else i;
+        };
         return null;
+    }
+
+    /// The whole menu's rectangle.
+    fn bounds(m: *const Menu) Rect {
+        return .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = PopUpButton.itemsHeight(m.rect.h, m.items.items) };
+    }
+
+    /// The item a step up or down from `from`, past separators; `from`
+    /// at an end.
+    fn step(m: *const Menu, from: usize, down: bool) usize {
+        var i = from;
+        while (true) {
+            if (down) {
+                if (i + 1 >= m.items.items.len) return from;
+                i += 1;
+            } else {
+                if (i == 0) return from;
+                i -= 1;
+            }
+            if (!PopUpButton.isSeparator(m.items.items[i])) return i;
+        }
     }
 };
 
@@ -249,7 +281,7 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
             if (m.itemAt(ui.pointer)) |i| {
                 ui.chosen = .{ .id = m.id, .index = i };
                 ui.closeMenu();
-            } else if (m.dragging and !m.rect.contains(ui.pointer)) {
+            } else if (m.dragging and !m.bounds().contains(ui.pointer)) {
                 // Released off the menu after pressing the button:
                 // the menu stays open for a click, as WINGs does when
                 // the release is on the button itself.
@@ -267,9 +299,8 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
                     ui.closeMenu();
                 },
                 .down, .up => {
-                    const n = m.items.items.len;
                     const cur = m.highlighted orelse m.selected;
-                    m.highlighted = if (k.key == .down) @min(cur + 1, n - 1) else cur -| 1;
+                    m.highlighted = m.step(cur, k.key == .down);
                 },
                 else => {},
             }
@@ -306,7 +337,7 @@ pub fn overlay(ui: *Context, surface: Surface) ?Rect {
     const m = &ui.menu.?;
     ui.surface = surface;
     ui.paintMenu(m);
-    return .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
+    return m.bounds();
 }
 
 fn closeMenu(ui: *Context) void {
@@ -465,8 +496,14 @@ pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) A
     return changed;
 }
 
+/// How tall a menu of `items` is when each is `item_h` high, counting
+/// separators (empty items) as less: to place one inside a window.
+pub fn menuHeight(item_h: i32, items: []const []const u8) i32 {
+    return PopUpButton.itemsHeight(item_h, items);
+}
+
 fn paintMenu(ui: *Context, m: *Menu) void {
-    const r: Rect = .{ .x = m.rect.x, .y = m.rect.y, .w = m.rect.w, .h = m.rect.h * @as(i32, @intCast(m.items.items.len)) };
+    const r = m.bounds();
     look.popUpMenu(ui.canvas().view(r), &ui.theme, m.rect.w, m.rect.h, m.items.items, m.selected, m.highlighted);
 }
 
@@ -1412,4 +1449,39 @@ test "a rows view measures only the rows it shows, and keeps its top row when ro
     ui.pointer = .{ .x = 50, .y = 50 };
     _ = try pass(&ui, &view, &hs, .{ .scroll = 1 });
     try std.testing.expectEqual(t + 22, view.top());
+}
+
+test "a menu's separator is shorter than an item, and cannot be highlighted or chosen" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const id: Id = .of("m", 0);
+    const open = struct {
+        fn f(u: *Context, mid: Id) !void {
+            var m: Menu = .{ .id = mid, .rect = .{ .x = 10, .y = 100, .w = 80, .h = 21 }, .selected = 0 };
+            for ([_][]const u8{ "One", "", "Two" }) |s| try m.items.append(u.gpa, try u.gpa.dupe(u8, s));
+            u.menu = m;
+        }
+    }.f;
+    // One at 100 to 121, the separator a third of 21 to 128, Two to 149.
+    try std.testing.expectEqual(@as(i32, 49), menuHeight(21, &.{ "One", "", "Two" }));
+    try open(&ui, id);
+    ui.pointer = .{ .x = 50, .y = 124 };
+    ui.begin(.motion, null);
+    try std.testing.expectEqual(@as(?usize, null), ui.menu.?.highlighted);
+    ui.begin(.{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, null);
+    try std.testing.expect(ui.chosen == null);
+    try std.testing.expect(ui.menu == null);
+
+    // Down from One steps over the separator to Two, and no further.
+    try open(&ui, id);
+    ui.begin(.{ .key = .{ .key = .down } }, null);
+    try std.testing.expectEqual(@as(?usize, 2), ui.menu.?.highlighted);
+    ui.begin(.{ .key = .{ .key = .down } }, null);
+    try std.testing.expectEqual(@as(?usize, 2), ui.menu.?.highlighted);
+    ui.pointer = .{ .x = 50, .y = 129 };
+    ui.begin(.{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, null);
+    try std.testing.expectEqual(@as(usize, 2), ui.chosen.?.index);
 }
