@@ -192,7 +192,24 @@ pub fn flush(p: *Paint, region: ?Rect) void {
 pub fn output(p: *const Paint, dst: []u8) void {
     const src = if (p.scale == 1) p.pixels else p.device;
     const n = @min(src.len, dst.len) / 4;
-    for (0..n) |i| {
+    // 16 pixels at a time: red and blue swapped, alpha set.
+    const V = 64;
+    const swap = comptime blk: {
+        var m: [V]i32 = undefined;
+        for (0..V / 4) |k| m[k * 4 ..][0..4].* = .{ k * 4 + 2, k * 4 + 1, k * 4, k * 4 + 3 };
+        break :blk m;
+    };
+    const opaque_alpha: @Vector(V, u8) = comptime blk: {
+        var a: [V]u8 = @splat(0);
+        for (0..V / 4) |k| a[k * 4 + 3] = 0xff;
+        break :blk a;
+    };
+    var start: usize = 0;
+    while ((start + V / 4) <= n) : (start += V / 4) {
+        const v: @Vector(V, u8) = src[start * 4 ..][0..V].*;
+        dst[start * 4 ..][0..V].* = @shuffle(u8, v, undefined, swap) | opaque_alpha;
+    }
+    for (start..n) |i| {
         const v = std.mem.readInt(u32, src[i * 4 ..][0..4], .little);
         const out = 0xff000000 | (v & 0x00ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16);
         std.mem.writeInt(u32, dst[i * 4 ..][0..4], out, .little);
