@@ -39,7 +39,8 @@ pub fn parsePango(text: []const u8) ?PangoFont {
         const last = rest[i + 1 ..];
         const px = std.mem.endsWith(u8, last, "px");
         if (std.fmt.parseFloat(f64, if (px) last[0 .. last.len - 2] else last)) |n| {
-            if (n > 0) f.points = if (px) n * 72 / 96 else n;
+            // Sizes past 1000 points (or inf) are taken as no size.
+            if (n > 0 and n <= 1000) f.points = if (px) n * 72 / 96 else n;
             rest = std.mem.trimEnd(u8, rest[0..i], " ,");
         } else |_| {}
     }

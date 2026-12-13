@@ -1022,6 +1022,23 @@ fn getBool(p: *c.FcPattern, object: [*:0]const u8, default: bool) Error!bool {
     };
 }
 
+/// `v` in units of 1/`one`, as FreeType's fixed-point values; a size or
+/// matrix element a font name sets to inf, NaN or something too large
+/// to hold is a bad pattern.
+fn fixedPoint(v: f64, one: f64) Error!c_long {
+    const x = v * one;
+    if (!(@abs(x) <= std.math.maxInt(i32))) return error.BadPattern;
+    return @intFromFloat(x);
+}
+
+/// A transformed or scaled metric (26.6 fixed point) in whole pixels,
+/// small enough that sums of two do not overflow.
+fn metricPixels(v: c.FT_Pos) Error!i32 {
+    const p = v >> 6;
+    if (@abs(p) > std.math.maxInt(i32) / 2) return error.BadPattern;
+    return @intCast(p);
+}
+
 fn getInt(p: *c.FcPattern, object: [*:0]const u8, default: c_int) Error!c_int {
     var v: c_int = undefined;
     return switch (c.FcPatternGetInteger(p, object, 0, &v)) {
@@ -1109,8 +1126,8 @@ pub const Font = struct {
             c.FcResultMatch => {},
             else => aspect = 1.0,
         }
-        const ysize: c.FT_F26Dot6 = @intFromFloat(dsize * 64.0);
-        const xsize: c.FT_F26Dot6 = @intFromFloat(dsize * aspect * 64.0);
+        const ysize: c.FT_F26Dot6 = try fixedPoint(dsize, 64);
+        const xsize: c.FT_F26Dot6 = try fixedPoint(dsize * aspect, 64);
 
         const fi_antialias = try getBool(pattern, c.FC_ANTIALIAS, true);
         const rgba = try getInt(pattern, c.FC_RGBA, c.FC_RGBA_UNKNOWN);
@@ -1120,10 +1137,10 @@ pub const Font = struct {
         var fm: [*c]c.FcMatrix = null;
         switch (c.FcPatternGetMatrix(pattern, c.FC_MATRIX, 0, &fm)) {
             c.FcResultMatch => matrix = .{
-                .xx = @intFromFloat(0x10000 * fm.*.xx),
-                .yy = @intFromFloat(0x10000 * fm.*.yy),
-                .xy = @intFromFloat(0x10000 * fm.*.xy),
-                .yx = @intFromFloat(0x10000 * fm.*.yx),
+                .xx = try fixedPoint(fm.*.xx, 0x10000),
+                .yy = try fixedPoint(fm.*.yy, 0x10000),
+                .xy = try fixedPoint(fm.*.xy, 0x10000),
+                .yx = try fixedPoint(fm.*.yx, 0x10000),
             },
             c.FcResultNoMatch => {},
             else => return error.BadPattern,
@@ -1138,10 +1155,10 @@ pub const Font = struct {
             };
             c.FcMatrixMultiply(&fm1, fm, &fm1);
             matrix = .{
-                .xx = @intFromFloat(0x10000 * fm1.xx),
-                .yy = @intFromFloat(0x10000 * fm1.yy),
-                .xy = @intFromFloat(0x10000 * fm1.xy),
-                .yx = @intFromFloat(0x10000 * fm1.yx),
+                .xx = try fixedPoint(fm1.xx, 0x10000),
+                .yy = try fixedPoint(fm1.yy, 0x10000),
+                .xy = try fixedPoint(fm1.xy, 0x10000),
+                .yx = try fixedPoint(fm1.yx, 0x10000),
             };
         }
         const fi_transform = matrix.xx != 0x10000 or matrix.xy != 0 or matrix.yx != 0 or matrix.yy != 0x10000;
@@ -1200,19 +1217,19 @@ pub const Font = struct {
         if (fi_transform) {
             var v: c.FT_Vector = .{ .x = 0, .y = metrics.descender };
             c.FT_Vector_Transform(&v, &matrix);
-            descent = @intCast(-(v.y >> 6));
+            descent = -(try metricPixels(v.y));
             v = .{ .x = 0, .y = metrics.ascender };
             c.FT_Vector_Transform(&v, &matrix);
-            ascent = @intCast(v.y >> 6);
+            ascent = try metricPixels(v.y);
             if (minspace) height = ascent + descent else {
                 v = .{ .x = 0, .y = metrics.height };
                 c.FT_Vector_Transform(&v, &matrix);
-                height = @intCast(v.y >> 6);
+                height = try metricPixels(v.y);
             }
         } else {
-            descent = -@as(i32, @intCast(metrics.descender >> 6));
-            ascent = @intCast(metrics.ascender >> 6);
-            height = if (minspace) ascent + descent else @intCast(metrics.height >> 6);
+            descent = -(try metricPixels(metrics.descender));
+            ascent = try metricPixels(metrics.ascender);
+            height = if (minspace) ascent + descent else try metricPixels(metrics.height);
         }
         var max_advance_width: i32 = undefined;
         if (char_width != 0) {
@@ -1220,8 +1237,10 @@ pub const Font = struct {
         } else if (fi_transform) {
             var v: c.FT_Vector = .{ .x = metrics.max_advance, .y = 0 };
             c.FT_Vector_Transform(&v, &matrix);
-            max_advance_width = @intCast(v.x >> 6);
-        } else max_advance_width = @intCast(metrics.max_advance >> 6);
+            max_advance_width = try metricPixels(v.x);
+        } else max_advance_width = try metricPixels(metrics.max_advance);
+        // A matrix that flips the text leaves no line height to draw in.
+        if (ascent + descent <= 0) return error.BadPattern;
 
         // XftFontLoadGlyphs' render mode, which depends only on the font.
         var mode: RenderMode = .mono;
