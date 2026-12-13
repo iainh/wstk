@@ -11,6 +11,9 @@
 //! at least `leak_check`), and compiles render/raster/codec.c.
 
 pub const ui = @import("ui/public.zig");
+/// Wayland windows for the client programs; needs the client protocol
+/// headers in "c" (see client.zig).
+pub const client = @import("client.zig");
 pub const font = @import("render/font.zig");
 pub const raster = @import("render/raster.zig");
 pub const proplist = @import("config/proplist.zig");

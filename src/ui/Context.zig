@@ -142,11 +142,9 @@ pointer: Point = .{ .x = -1, .y = -1 },
 /// The pointer's shape the pass asks for: the default unless a widget
 /// under the pointer, or one being dragged, sets another. A text field
 /// asks for `text` on its own; a program may set any shape, such as
-/// `progress` while it is busy. After each pass the window shows
-/// `cursorChange()`.
+/// `progress` while it is busy. The window shows it after each pass
+/// (see client.zig).
 cursor: Cursor = .default,
-/// The shape the window shows, null when not known.
-shown_cursor: ?Cursor = null,
 /// The part of the window a scroll view shows, which the pointer must
 /// be in for its contents to be under it.
 hover_clip: ?Rect = null,
@@ -400,20 +398,6 @@ pub fn beginMeasure(ui: *Context) void {
 
 pub fn end(ui: *Context) void {
     if (ui.event == .release) ui.active = null;
-}
-
-/// After a pass: the shape for the window to show, when it is not the
-/// one it shows.
-pub fn cursorChange(ui: *Context) ?Cursor {
-    if (ui.shown_cursor == ui.cursor) return null;
-    ui.shown_cursor = ui.cursor;
-    return ui.cursor;
-}
-
-/// The pointer entered the window, which shows `shown`, the shape it
-/// sets on entering.
-pub fn pointerEntered(ui: *Context, shown: Cursor) void {
-    ui.shown_cursor = shown;
 }
 
 /// Whether the pointer is over `r` for widget `id`: in it, in the
@@ -1651,7 +1635,7 @@ test "fit cuts a string longer than its buffer to the width, with an ellipsis" {
     try std.testing.expectEqual(@as(usize, 256), most.len);
 }
 
-test "a text field asks for the I-beam where the pointer is over it, and the window hears of each change once" {
+test "a text field asks for the I-beam where the pointer is over it" {
     const gpa = std.testing.allocator;
     var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
     defer lib.deinit();
@@ -1678,29 +1662,16 @@ test "a text field asks for the I-beam where the pointer is over it, and the win
 
     try std.testing.expectEqual(Cursor.default, try Pass.run(&ui, &t, .motion, outside));
     try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, in_field));
-    try std.testing.expectEqual(Cursor.text, ui.cursorChange().?);
-    // Unchanged on the next pass: nothing for the window to send.
-    try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, .{ .x = 60, .y = 22 }));
-    try std.testing.expectEqual(@as(?Cursor, null), ui.cursorChange());
 
     // A selection dragged out of the field keeps the I-beam until release.
     _ = try Pass.run(&ui, &t, press, in_field);
     try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, outside));
     try std.testing.expectEqual(Cursor.default, try Pass.run(&ui, &t, release, outside));
-    try std.testing.expectEqual(Cursor.default, ui.cursorChange().?);
 
     // A button held down owns the pointer: dragged over the field, no I-beam.
     _ = try Pass.run(&ui, &t, press, .{ .x = 20, .y = 50 });
     try std.testing.expectEqual(Cursor.default, try Pass.run(&ui, &t, .motion, in_field));
     _ = try Pass.run(&ui, &t, release, in_field);
-
-    // Re-entering the window, which then shows the default, sends the
-    // I-beam again.
-    try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, in_field));
-    _ = ui.cursorChange();
-    ui.pointerEntered(.default);
-    _ = try Pass.run(&ui, &t, .motion, in_field);
-    try std.testing.expectEqual(Cursor.text, ui.cursorChange().?);
 
     // In a scroll view, a field scrolled out of sight is not under the
     // pointer, though its rectangle is.
