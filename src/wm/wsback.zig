@@ -25,14 +25,40 @@ pub const Screen = struct {
     loader: texture.ImageLoader,
 };
 
-/// The screen's pixels for the texture `spec`, an RGB image of the
-/// screen's size; null when wmsetbg rejects the texture and leaves the
-/// background alone.
+/// The screen's pixels for the texture `spec`, an RGB image to stretch
+/// over the screen: of the screen's size, but one row high when every
+/// row is the same and one column wide when every column is, so a solid
+/// texture is one pixel. Null when wmsetbg rejects the texture and
+/// leaves the background alone.
 pub fn render(gpa: Allocator, spec: *const PropList, scr: Screen) ?*Image {
     const tile = parse(gpa, spec, scr) catch return null;
     const t = tile orelse return null;
     defer t.release();
-    return raster.makeTiledImage(t, scr.width, scr.height) catch null;
+    // Tiling keeps rows (or columns) the same when the tile's are.
+    const one_row = sameRows(t);
+    const one_col = sameColumns(t);
+    const part = if (one_row or one_col)
+        raster.getSubImage(t, 0, 0, if (one_col) 1 else t.width, if (one_row) 1 else t.height) catch return null
+    else
+        t.retain();
+    defer part.release();
+    return raster.makeTiledImage(part, if (one_col) 1 else scr.width, if (one_row) 1 else scr.height) catch null;
+}
+
+fn sameRows(img: *const Image) bool {
+    const row: usize = @as(usize, img.width) * img.channels();
+    for (1..img.height) |y| if (!std.mem.eql(u8, img.data[0..row], img.data[y * row ..][0..row])) return false;
+    return true;
+}
+
+fn sameColumns(img: *const Image) bool {
+    const ch: usize = img.channels();
+    const row: usize = img.width * ch;
+    for (0..img.height) |y| {
+        const r = img.data[y * row ..][0..row];
+        for (1..img.width) |x| if (!std.mem.eql(u8, r[0..ch], r[x * ch ..][0..ch])) return false;
+    }
+    return true;
 }
 
 fn str(spec: *const PropList, i: usize) ?[]const u8 {
@@ -211,7 +237,7 @@ fn applyImage(canvas: *Image, image_in: *const Image, mode: u8, head: Rect, smoo
     }
 }
 
-test "a solid texture fills the screen" {
+test "a solid texture is one pixel" {
     const gpa = std.testing.allocator;
     const spec = try @import("../config/proplist.zig").parse(gpa, "(solid, \"rgb:50/50/75\")", null);
     defer spec.release();
@@ -222,11 +248,12 @@ test "a solid texture fills the screen" {
     }.f };
     const img = render(gpa, spec, .{ .width = 20, .height = 10, .heads = &.{}, .smooth = false, .loader = no_images }).?;
     defer img.release();
-    try std.testing.expectEqual(@as(u32, 20), img.width);
-    try std.testing.expectEqualSlices(u8, &.{ 0x50, 0x50, 0x75 }, img.data[(9 * 20 + 19) * 3 ..][0..3]);
+    try std.testing.expectEqual(@as(u32, 1), img.width);
+    try std.testing.expectEqual(@as(u32, 1), img.height);
+    try std.testing.expectEqualSlices(u8, &.{ 0x50, 0x50, 0x75 }, img.data[0..3]);
 }
 
-test "a vertical gradient is a 32-pixel strip tiled across" {
+test "a vertical gradient is one column the screen's height" {
     const gpa = std.testing.allocator;
     const spec = try @import("../config/proplist.zig").parse(gpa, "(vgradient, black, white)", null);
     defer spec.release();
@@ -237,7 +264,22 @@ test "a vertical gradient is a 32-pixel strip tiled across" {
     }.f };
     const img = render(gpa, spec, .{ .width = 70, .height = 50, .heads = &.{}, .smooth = false, .loader = no_images }).?;
     defer img.release();
-    // Column 69 repeats column 5 of the strip; rows differ.
-    for (0..50) |r| try std.testing.expectEqualSlices(u8, img.data[(r * 70 + 5) * 3 ..][0..3], img.data[(r * 70 + 69) * 3 ..][0..3]);
-    try std.testing.expect(img.data[0] < img.data[49 * 70 * 3]);
+    try std.testing.expectEqual(@as(u32, 1), img.width);
+    try std.testing.expectEqual(@as(u32, 50), img.height);
+    try std.testing.expect(img.data[0] < img.data[49 * 3]);
+}
+
+test "a diagonal gradient keeps the screen's size" {
+    const gpa = std.testing.allocator;
+    const spec = try @import("../config/proplist.zig").parse(gpa, "(dgradient, black, white)", null);
+    defer spec.release();
+    const no_images = texture.ImageLoader{ .load = struct {
+        fn f(_: ?*anyopaque, _: Allocator, _: []const u8) ?*Image {
+            return null;
+        }
+    }.f };
+    const img = render(gpa, spec, .{ .width = 70, .height = 50, .heads = &.{}, .smooth = false, .loader = no_images }).?;
+    defer img.release();
+    try std.testing.expectEqual(@as(u32, 70), img.width);
+    try std.testing.expectEqual(@as(u32, 50), img.height);
 }
