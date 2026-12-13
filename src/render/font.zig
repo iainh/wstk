@@ -1079,10 +1079,17 @@ pub const Font = struct {
     /// XftFontLoadGlyphs).
     transform: bool,
 
-    /// Indexed by glyph index; one more than the face has, as in Xft.
-    glyphs: []?Glyph,
+    /// Glyph indices below this are valid: one more than the face has,
+    /// as in Xft.
+    glyph_count: u32,
+    /// The glyphs loaded, by glyph index in pages of `glyph_page`. A
+    /// page is made when one of its glyphs first loads, so a font holds
+    /// only the glyphs drawn, and a glyph never moves once loaded.
+    pages: []?*[glyph_page]?Glyph,
     chars: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     scratch: std.ArrayList(u32) = .empty,
+
+    const glyph_page = 64;
 
     /// XftFontOpenPattern. Takes ownership of `pattern`, a matched pattern
     /// such as Library.matchPattern returns, even on failure.
@@ -1225,9 +1232,10 @@ pub const Font = struct {
             else => .normal,
         };
 
-        const glyphs = try gpa.alloc(?Glyph, @as(usize, @intCast(face.*.num_glyphs)) + 1);
-        errdefer gpa.free(glyphs);
-        @memset(glyphs, null);
+        const glyph_count: u32 = @as(u32, @intCast(face.*.num_glyphs)) + 1;
+        const pages = try gpa.alloc(?*[glyph_page]?Glyph, std.math.divCeil(u32, glyph_count, glyph_page) catch unreachable);
+        errdefer gpa.free(pages);
+        @memset(pages, null);
         const font = try gpa.create(Font);
         font.* = .{
             .lib = lib,
@@ -1248,18 +1256,22 @@ pub const Font = struct {
             .format = format,
             .mode = mode,
             .transform = fi_transform and mode != .mono,
-            .glyphs = glyphs,
+            .glyph_count = glyph_count,
+            .pages = pages,
         };
         return font;
     }
 
     pub fn deinit(font: *Font) void {
         const gpa = font.lib.gpa;
-        for (font.glyphs) |g| if (g) |gl| {
-            gpa.free(gl.alpha);
-            gpa.free(gl.argb);
+        for (font.pages) |p| if (p) |page| {
+            for (page) |g| if (g) |gl| {
+                gpa.free(gl.alpha);
+                gpa.free(gl.argb);
+            };
+            gpa.destroy(page);
         };
-        gpa.free(font.glyphs);
+        gpa.free(font.pages);
         font.chars.deinit(gpa);
         font.scratch.deinit(gpa);
         if (font.charset) |cs| c.FcCharSetDestroy(cs);
@@ -1312,7 +1324,7 @@ pub const Font = struct {
         while (n < glyphs.len) {
             const g = glyphs[n];
             n += 1;
-            if (g < font.glyphs.len) {
+            if (g < font.glyph_count) {
                 first = try font.glyph(g);
                 break;
             }
@@ -1328,7 +1340,7 @@ pub const Font = struct {
         x += g0.info.x_off;
         y += g0.info.y_off;
         for (glyphs[n..]) |g| {
-            if (g >= font.glyphs.len) continue;
+            if (g >= font.glyph_count) continue;
             const info = (try font.glyph(g)).info;
             const l = x - info.x;
             const t = y - info.y;
@@ -1393,8 +1405,9 @@ pub const Font = struct {
     /// The glyph XftGlyphRender sends for an index: out-of-range indices
     /// become glyph 0 if it is loaded, else nothing.
     fn wireGlyph(font: *Font, index: u32) Error!?*const Glyph {
-        if (index < font.glyphs.len) return try font.glyph(index);
-        if (font.glyphs[0]) |*g| return g;
+        if (index < font.glyph_count) return try font.glyph(index);
+        const page = font.pages[0] orelse return null;
+        if (page[0]) |*g| return g;
         return null;
     }
 
@@ -1471,8 +1484,15 @@ pub const Font = struct {
     }
 
     fn glyph(font: *Font, index: u32) Error!*const Glyph {
-        if (font.glyphs[index] == null) font.glyphs[index] = try font.loadGlyph(index);
-        return &font.glyphs[index].?;
+        const page = &font.pages[index / glyph_page];
+        if (page.* == null) {
+            const p = try font.lib.gpa.create([glyph_page]?Glyph);
+            @memset(p, null);
+            page.* = p;
+        }
+        const slot = &page.*.?[index % glyph_page];
+        if (slot.* == null) slot.* = try font.loadGlyph(index);
+        return &slot.*.?;
     }
 
     /// One glyph of XftFontLoadGlyphs: metrics and the image Xft uploads.
