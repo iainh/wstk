@@ -145,7 +145,9 @@ fn parse(gpa: Allocator, spec: *const PropList, scr: Screen) !?*Image {
     if (eq(kind, "thgradient") or eq(kind, "tvgradient") or eq(kind, "tdgradient")) {
         if (spec.count() < 5) return null;
         const file = str(spec, 1) orelse return null;
-        const opaq = std.fmt.parseInt(i32, std.mem.trim(u8, str(spec, 2) orelse return null, " "), 10) catch 0;
+        var opaq = std.fmt.parseInt(i32, std.mem.trim(u8, str(spec, 2) orelse return null, " "), 10) catch 0;
+        // As parse_texture does for window textures.
+        if (opaq < 0 or opaq > 255) opaq = 128;
         const from = color(spec, 3) orelse return null;
         const to = color(spec, 4) orelse return null;
         const image = scr.loader.load(scr.loader.ctx, gpa, file) orelse return null;
