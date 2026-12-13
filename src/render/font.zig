@@ -433,13 +433,24 @@ pub const Canvas = struct {
 
     /// Fills `r` with `col`.
     pub fn fill(cv: Canvas, r: Rect, col: Rgb) void {
+        // Clipped once, then the first row is set and copied to the
+        // rest: a window's background is hundreds of thousands of pixels.
         const b = cv.drawable();
-        const x0 = @max(r.x + cv.origin_x, b.x0) - cv.origin_x;
-        const x1 = @min(r.x + r.w + cv.origin_x, b.x1) - cv.origin_x;
-        var py = @max(r.y + cv.origin_y, b.y0) - cv.origin_y;
-        while (py < @min(r.y + r.h + cv.origin_y, b.y1) - cv.origin_y) : (py += 1) {
-            var px = x0;
-            while (px < x1) : (px += 1) cv.put(.{ .x = px, .y = py }, col);
+        const x0 = @max(r.x + cv.origin_x, b.x0);
+        const x1 = @min(r.x + r.w + cv.origin_x, b.x1);
+        const y0 = @max(r.y + cv.origin_y, b.y0);
+        const y1 = @min(r.y + r.h + cv.origin_y, b.y1);
+        if (x0 >= x1 or y0 >= y1) return;
+        const n: usize = @intCast(x1 - x0);
+        const stride: usize = cv.width * 4;
+        const first = (@as(usize, @intCast(y0)) * cv.width + @as(usize, @intCast(x0))) * 4;
+        const row = cv.pixels[first..][0 .. n * 4];
+        for (0..n) |i| row[i * 4 ..][0..4].* = .{ col.r, col.g, col.b, 0xff };
+        var o = first + stride;
+        var y = y0 + 1;
+        while (y < y1) : (y += 1) {
+            @memcpy(cv.pixels[o..][0 .. n * 4], row);
+            o += stride;
         }
     }
 
