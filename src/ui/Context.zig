@@ -33,9 +33,64 @@ const Context = @This();
 
 /// Where a pass paints: the window's canvas, and how its pictures are
 /// drawn.
-/// Pointer shapes a widget can ask for, named as cursor-shape-v1 and
-/// the cursor theme name them.
-pub const Cursor = enum { default, col_resize };
+/// The pointer shapes a pass can ask for: cursor-shape-v1's, with its
+/// numbers, so a window passes `@intFromEnum` to set_shape. Version 1's
+/// only, as WayStep offers.
+pub const Cursor = enum(u32) {
+    default = 1,
+    context_menu,
+    help,
+    /// Over a link.
+    pointer,
+    /// Busy, but still taking input.
+    progress,
+    /// Busy, not taking input.
+    wait,
+    cell,
+    crosshair,
+    /// Over text that can be edited or selected.
+    text,
+    vertical_text,
+    alias,
+    copy,
+    move,
+    no_drop,
+    not_allowed,
+    /// Over something that can be dragged, and while it is.
+    grab,
+    grabbing,
+    e_resize,
+    n_resize,
+    ne_resize,
+    nw_resize,
+    s_resize,
+    se_resize,
+    sw_resize,
+    w_resize,
+    ew_resize,
+    ns_resize,
+    nesw_resize,
+    nwse_resize,
+    /// Over the edge between two columns, such as a table's titles.
+    col_resize,
+    row_resize,
+    all_scroll,
+    zoom_in,
+    zoom_out,
+
+    /// Its name in a cursor theme, such as "col-resize".
+    pub fn name(cur: Cursor) []const u8 {
+        return switch (cur) {
+            inline else => |t| comptime blk: {
+                const n = @tagName(t);
+                var buf: [n.len]u8 = n[0..n.len].*;
+                std.mem.replaceScalar(u8, &buf, '_', '-');
+                const out = buf;
+                break :blk &out;
+            },
+        };
+    }
+};
 
 pub const Surface = struct {
     canvas: font.Canvas,
@@ -84,10 +139,17 @@ event: Event = .none,
 surface: ?Surface = null,
 /// Where the pointer is.
 pointer: Point = .{ .x = -1, .y = -1 },
-/// The pointer's shape that the pass asks for: the default unless a
-/// widget under the pointer, or dragging, sets another. The window
-/// shows it after the pass.
+/// The pointer's shape the pass asks for: the default unless a widget
+/// under the pointer, or one being dragged, sets another. A text field
+/// asks for `text` on its own; a program may set any shape, such as
+/// `progress` while it is busy. After each pass the window shows
+/// `cursorChange()`.
 cursor: Cursor = .default,
+/// The shape the window shows, null when not known.
+shown_cursor: ?Cursor = null,
+/// The part of the window a scroll view shows, which the pointer must
+/// be in for its contents to be under it.
+hover_clip: ?Rect = null,
 /// The window's height in logical pixels at the last painting pass,
 /// for keeping a menu that an event pass opens inside the window.
 window_height: ?i32 = null,
@@ -272,6 +334,7 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     if (surface) |sf| ui.window_height = @intFromFloat(@as(f32, @floatFromInt(sf.canvas.height)) / sf.canvas.scale);
     ui.double_click = false;
     ui.cursor = .default;
+    ui.hover_clip = null;
     if (ui.menu) |*m| switch (event) {
         .motion => {
             const h = m.itemAt(ui.pointer);
@@ -337,6 +400,31 @@ pub fn beginMeasure(ui: *Context) void {
 
 pub fn end(ui: *Context) void {
     if (ui.event == .release) ui.active = null;
+}
+
+/// After a pass: the shape for the window to show, when it is not the
+/// one it shows.
+pub fn cursorChange(ui: *Context) ?Cursor {
+    if (ui.shown_cursor == ui.cursor) return null;
+    ui.shown_cursor = ui.cursor;
+    return ui.cursor;
+}
+
+/// The pointer entered the window, which shows `shown`, the shape it
+/// sets on entering.
+pub fn pointerEntered(ui: *Context, shown: Cursor) void {
+    ui.shown_cursor = shown;
+}
+
+/// Whether the pointer is over `r` for widget `id`: in it, in the
+/// scroll view showing it, not over an open menu, and not captured by
+/// another widget.
+pub fn hovers(ui: *const Context, id: Id, r: Rect) bool {
+    if (ui.active != null and ui.active != id) return false;
+    if (!r.contains(ui.pointer)) return false;
+    if (ui.hover_clip) |k| if (!k.contains(ui.pointer)) return false;
+    if (ui.menu) |m| if (m.bounds().contains(ui.pointer)) return false;
+    return true;
 }
 
 /// Paints the open menu, which lies over everything (the window's
@@ -540,6 +628,8 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOpt
         ui.changed = true;
     }
     _ = ui.releaseOf(id);
+    // An I-beam over the field, and while a selection is dragged.
+    if (ui.active == id or ui.hovers(id, r)) ui.cursor = .text;
     const has_focus = ui.focus == id;
     if (has_focus) switch (ui.event) {
         .key => |k| {
@@ -873,12 +963,21 @@ pub fn beginScroll(ui: *Context, id: Id, r: Rect, content_h: i32, top: *usize) S
 const Held = struct {
     canvas: ?font.Canvas = null,
     event: ?Event = null,
+    hover_clip: ?Rect = null,
 };
+
+/// Where `a` and `b` overlap, empty when they do not.
+fn clipRect(a: Rect, b: Rect) Rect {
+    const x0 = @max(a.x, b.x);
+    const y0 = @max(a.y, b.y);
+    return .{ .x = x0, .y = y0, .w = @max(0, @min(a.x + a.w, b.x + b.w) - x0), .h = @max(0, @min(a.y + a.h, b.y + b.h) - y0) };
+}
 
 /// Until `giveBack`, the pass paints only inside `view`, and a press or
 /// wheel turn outside it does not reach the widgets called meanwhile.
 fn holdOutside(ui: *Context, view: Rect) Held {
-    var h: Held = .{};
+    var h: Held = .{ .hover_clip = ui.hover_clip };
+    ui.hover_clip = if (ui.hover_clip) |k| clipRect(k, view) else view;
     switch (ui.event) {
         .press, .scroll => if (!view.contains(ui.pointer)) {
             h.event = ui.event;
@@ -896,6 +995,7 @@ fn holdOutside(ui: *Context, view: Rect) Held {
 /// Paints the whole window again, and gives back the event held outside
 /// the view, such as a press on the view's own scroller.
 fn giveBack(ui: *Context, h: Held) void {
+    ui.hover_clip = h.hover_clip;
     if (h.canvas) |cv| ui.surface.?.canvas = cv;
     if (h.event) |e| if (ui.event == .none) {
         ui.event = e;
@@ -1549,4 +1649,78 @@ test "fit cuts a string longer than its buffer to the width, with an ellipsis" {
     // Wide enough for all the buffer holds but not the whole string.
     const most = widgets.fit(f, &long, ui.textWidth(null, long[0..280]), &buf);
     try std.testing.expectEqual(@as(usize, 256), most.len);
+}
+
+test "a text field asks for the I-beam where the pointer is over it, and the window hears of each change once" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    var t = wings.TextField.init(ui.theme.fonts.normal, .{});
+    defer t.text.deinit(gpa);
+    const field: Rect = .{ .x = 10, .y = 10, .w = 100, .h = 20 };
+    const ok_rect: Rect = .{ .x = 10, .y = 40, .w = 80, .h = 24 };
+    const Pass = struct {
+        fn run(u: *Context, tf: *wings.TextField, ev: Event, at: Point) !Cursor {
+            u.pointer = at;
+            u.begin(ev, null);
+            _ = try u.textField(.of("field", 0), tf, field, .{});
+            _ = u.button(.of("button", 0), ok_rect, "OK", .{});
+            u.end();
+            return u.cursor;
+        }
+    };
+    const press: Event = .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } };
+    const release: Event = .{ .release = c.BTN_LEFT };
+    const in_field: Point = .{ .x = 50, .y = 20 };
+    const outside: Point = .{ .x = 300, .y = 300 };
+
+    try std.testing.expectEqual(Cursor.default, try Pass.run(&ui, &t, .motion, outside));
+    try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, in_field));
+    try std.testing.expectEqual(Cursor.text, ui.cursorChange().?);
+    // Unchanged on the next pass: nothing for the window to send.
+    try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, .{ .x = 60, .y = 22 }));
+    try std.testing.expectEqual(@as(?Cursor, null), ui.cursorChange());
+
+    // A selection dragged out of the field keeps the I-beam until release.
+    _ = try Pass.run(&ui, &t, press, in_field);
+    try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, outside));
+    try std.testing.expectEqual(Cursor.default, try Pass.run(&ui, &t, release, outside));
+    try std.testing.expectEqual(Cursor.default, ui.cursorChange().?);
+
+    // A button held down owns the pointer: dragged over the field, no I-beam.
+    _ = try Pass.run(&ui, &t, press, .{ .x = 20, .y = 50 });
+    try std.testing.expectEqual(Cursor.default, try Pass.run(&ui, &t, .motion, in_field));
+    _ = try Pass.run(&ui, &t, release, in_field);
+
+    // Re-entering the window, which then shows the default, sends the
+    // I-beam again.
+    try std.testing.expectEqual(Cursor.text, try Pass.run(&ui, &t, .motion, in_field));
+    _ = ui.cursorChange();
+    ui.pointerEntered(.default);
+    _ = try Pass.run(&ui, &t, .motion, in_field);
+    try std.testing.expectEqual(Cursor.text, ui.cursorChange().?);
+
+    // In a scroll view, a field scrolled out of sight is not under the
+    // pointer, though its rectangle is.
+    const view: Rect = .{ .x = 0, .y = 100, .w = 200, .h = 50 };
+    var top: usize = 0;
+    ui.pointer = .{ .x = 50, .y = 170 };
+    ui.begin(.motion, null);
+    const s = ui.beginScroll(.of("scroll", 0), view, 400, &top);
+    _ = try ui.textField(.of("below", 0), &t, .{ .x = 10, .y = 160, .w = 100, .h = 20 }, .{});
+    ui.endScroll(s);
+    ui.end();
+    try std.testing.expectEqual(Cursor.default, ui.cursor);
+}
+
+test "cursors are numbered as cursor-shape-v1 numbers them, and named as themes name them" {
+    try std.testing.expectEqual(@as(u32, 1), @intFromEnum(Cursor.default));
+    try std.testing.expectEqual(@as(u32, 9), @intFromEnum(Cursor.text));
+    try std.testing.expectEqual(@as(u32, 30), @intFromEnum(Cursor.col_resize));
+    try std.testing.expectEqual(@as(u32, 34), @intFromEnum(Cursor.zoom_out));
+    try std.testing.expectEqualStrings("col-resize", Cursor.col_resize.name());
+    try std.testing.expectEqualStrings("default", Cursor.default.name());
+    try std.testing.expectEqualStrings("nesw-resize", Cursor.nesw_resize.name());
 }
