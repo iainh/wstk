@@ -304,13 +304,16 @@ pub const Option = struct {
     kind: Kind,
     /// For enumerations: the accepted names, compared without case.
     names: []const EnumName = &.{},
+    /// For integers: the lowest and highest value taken; others are
+    /// moved to the nearer one, so code using the value cannot overflow.
+    limits: ?[2]i32 = null,
 };
 
 /// Read once at startup (wReadStaticDefaults).
 pub const static_options = [_]Option{
     .{ .key = "ColormapSize", .default = "4", .kind = .int },
     .{ .key = "DisableDithering", .default = "NO", .kind = .boolean },
-    .{ .key = "IconSize", .default = "64", .kind = .int },
+    .{ .key = "IconSize", .default = "64", .kind = .int, .limits = .{ 16, 1024 } },
     .{ .key = "ModifierKey", .default = "Mod1", .kind = .mod_mask },
     .{ .key = "FocusMode", .default = "manual", .kind = .enumeration, .names = &focus_modes },
     .{ .key = "NewStyle", .default = "new", .kind = .enumeration, .names = &titlebar_modes },
@@ -395,7 +398,7 @@ pub const options = [_]Option{
     .{ .key = "MiniwindowPreviewBalloons", .default = "NO", .kind = .boolean },
     .{ .key = "AppIconBalloons", .default = "NO", .kind = .boolean },
     .{ .key = "HelpBalloons", .default = "NO", .kind = .boolean },
-    .{ .key = "EdgeResistance", .default = "30", .kind = .int },
+    .{ .key = "EdgeResistance", .default = "30", .kind = .int, .limits = .{ 0, 1000 } },
     .{ .key = "ResizeIncrement", .default = "0", .kind = .int },
     .{ .key = "Attraction", .default = "NO", .kind = .boolean },
     .{ .key = "DisableBlinking", .default = "NO", .kind = .boolean },
@@ -407,7 +410,7 @@ pub const options = [_]Option{
     .{ .key = "KeepDockOnPrimaryHead", .default = "NO", .kind = .boolean },
     .{ .key = "HotCorners", .default = "NO", .kind = .boolean },
     .{ .key = "HotCornerDelay", .default = "250", .kind = .int },
-    .{ .key = "HotCornerEdge", .default = "2", .kind = .int },
+    .{ .key = "HotCornerEdge", .default = "2", .kind = .int, .limits = .{ 0, 1000 } },
     .{ .key = "HotCornerActions", .default = "(\"None\", \"None\", \"None\", \"None\")", .kind = .proplist },
     .{ .key = "MenuStyle", .default = "flat", .kind = .enumeration, .names = &menu_styles },
     .{ .key = "WidgetColor", .default = "(solid, gray)", .kind = .texture },
@@ -1168,7 +1171,12 @@ pub const Defaults = struct {
 
     fn getInt(d: *Defaults, o: *const Option, value: *const PropList, default: *const PropList) ?Value {
         const s = d.stringOrDefault(o, value, "Integer");
-        if (scanInt(s)) |n| return .{ .int = n };
+        if (scanInt(s)) |n| {
+            const l = o.limits orelse return .{ .int = n };
+            const v = std.math.clamp(n, l[0], l[1]);
+            if (v != n) d.warn("value {d} for key \"{s}\" is out of range; using {d}", .{ n, o.key, v });
+            return .{ .int = v };
+        }
         d.warn("can't convert \"{s}\" to integer for key \"{s}\"", .{ s, o.key });
         const def = default.getString().?;
         d.warn("using default \"{s}\" instead", .{def});
@@ -1849,6 +1857,8 @@ test "converting the stock domain, a user domain and a reload" {
         \\  ClipMergedInDock = YES;
         \\  WorkspaceBack = (none);
         \\  MenuTextFont = (not, a, string);
+        \\  EdgeResistance = 2147483647;
+        \\  IconSize = "-5";
         \\}
     });
     const gpath = try tmp.dir.realPathFileAlloc(io, "global/WindowMaker", gpa);
@@ -1871,6 +1881,9 @@ test "converting the stock domain, a user domain and a reload" {
     // WidgetColor must be solid.
     try testing.expectEqual(Color{ .red = 48830, .green = 48830, .blue = 48830 }, d.texture("WidgetColor").?.solid);
     try testing.expectEqual(@as(i32, 32), d.int("RaiseDelay"));
+    // Integers with limits are held to them.
+    try testing.expectEqual(@as(i32, 1000), d.int("EdgeResistance"));
+    try testing.expectEqual(@as(i32, 16), d.int("IconSize"));
     // "t" is not a boolean here, so the default YES is used.
     try testing.expect(d.boolean("AutoFocus"));
     // An invalid enumeration keeps the previous value, zero at startup.
