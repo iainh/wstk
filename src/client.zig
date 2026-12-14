@@ -45,9 +45,38 @@ pub const Input = union(enum) {
     release: struct { x: i32, y: i32, button: u32 },
     /// Wheel notches, positive downwards (or rightwards for `horizontal`).
     scroll: struct { x: i32, y: i32, steps: i32, horizontal: bool = false },
-    key: struct { sym: u32, mods: Mods, utf8: []const u8 },
+    /// A key pressed, or repeating while held. `code` is its evdev code
+    /// (the XKB keycode less 8), the same whatever the layout.
+    key: struct { sym: u32, mods: Mods, utf8: []const u8, code: u32 = 0, repeat: bool = false },
     /// The surface gained or lost the keyboard.
     focus: bool,
+};
+
+/// Input in more detail than `Input` gives, for a surface whose handler
+/// asks for it (`Handler.precise`), such as a web view: pages see key
+/// releases, and scroll by the pixel. `Input` still comes as well.
+pub const Precise = union(enum) {
+    key_release: struct { sym: u32, mods: Mods, code: u32 },
+    /// One pointer frame's scrolling.
+    axis: Axis,
+
+    pub const AxisSource = enum { unknown, wheel, finger, continuous, wheel_tilt };
+
+    pub const Axis = struct {
+        x: i32,
+        y: i32,
+        /// How far to scroll, in the layout's pixels, positive downwards
+        /// and rightwards.
+        dx: f64 = 0,
+        dy: f64 = 0,
+        /// Wheel notches, when a wheel turned.
+        notches_x: i32 = 0,
+        notches_y: i32 = 0,
+        source: AxisSource = .unknown,
+        /// The fingers left the touchpad on that axis: a page may glide on.
+        stop_x: bool = false,
+        stop_y: bool = false,
+    };
 };
 
 pub const Action = enum { none, copy, move, link };
@@ -82,6 +111,8 @@ pub const Handler = struct {
     /// is shown after each pass.
     ui: ?*ui.Context = null,
     input: *const fn (ctx: *anyopaque, ev: Input) void,
+    /// Key releases and exact scrolling, as well as `input`.
+    precise: ?*const fn (ctx: *anyopaque, ev: Precise) void = null,
     /// The window was closed (its close button) or the pop-up dismissed.
     close: *const fn (ctx: *anyopaque) void,
     /// The compositor gave the window a new size.
@@ -901,6 +932,9 @@ pub const Display = struct {
     pointer_y: i32 = 0,
     scroll_acc: f64 = 0,
     hscroll_acc: f64 = 0,
+    /// The pointer frame's scrolling so far, for `Handler.precise`.
+    axis: Precise.Axis = .{ .x = 0, .y = 0 },
+    axis_changed: bool = false,
     pointer_focus: ?*Surface = null,
     keyboard_focus: ?*Surface = null,
     /// The serial of the last pointer enter (for the cursor), and of the
@@ -1447,7 +1481,7 @@ pub const Display = struct {
         if (d.alive(t)) t.showCursor();
     }
 
-    fn keyEvent(d: *Display, key: u32) void {
+    fn keyEvent(d: *Display, key: u32, repeat: bool) void {
         const st = d.xkb_state orelse return;
         const code = key + 8;
         const sym = c.xkb_state_key_get_one_sym(st, code);
@@ -1455,14 +1489,20 @@ pub const Display = struct {
         const n = c.xkb_state_key_get_utf8(st, code, &utf8, utf8.len);
         const len: usize = if (n > 0 and n < utf8.len) @intCast(n) else 0;
         if (sym == c.XKB_KEY_Escape and d.dragging) return d.cancelDrag();
-        d.send(d.keyboard_focus, .{ .key = .{ .sym = sym, .mods = d.mods, .utf8 = utf8[0..len] } });
+        d.send(d.keyboard_focus, .{ .key = .{ .sym = sym, .mods = d.mods, .utf8 = utf8[0..len], .code = key, .repeat = repeat } });
+    }
+
+    fn sendPrecise(s: ?*Surface, ev: Precise) void {
+        const t = s orelse return;
+        const f = t.handler.precise orelse return;
+        f(t.handler.ctx, ev);
     }
 
     fn repeatFired(d: *Display) void {
         var expirations: u64 = 0;
         if (c.read(d.repeat_fd, &expirations, 8) != 8) return;
         if (d.repeat_key == 0) return;
-        d.keyEvent(d.repeat_key);
+        d.keyEvent(d.repeat_key, true);
     }
 
     fn setRepeat(d: *Display, key: u32) void {
@@ -1656,14 +1696,27 @@ pub const Display = struct {
 
     fn onPointerAxis(data: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, axis: u32, value: c.wl_fixed_t) callconv(.c) void {
         const d: *Display = @ptrCast(@alignCast(data));
+        const v = c.wl_fixed_to_double(value);
         // A wheel notch is 10 units by convention.
         if (axis == c.WL_POINTER_AXIS_VERTICAL_SCROLL) {
-            d.scroll_acc += c.wl_fixed_to_double(value) / 10;
-        } else d.hscroll_acc += c.wl_fixed_to_double(value) / 10;
+            d.scroll_acc += v / 10;
+        } else d.hscroll_acc += v / 10;
+        // In the surface's pixels, which the zoom enlarged.
+        const z: f64 = if (d.pointer_focus) |s| s.zoom() else 1;
+        if (axis == c.WL_POINTER_AXIS_VERTICAL_SCROLL) d.axis.dy += v / z else d.axis.dx += v / z;
+        d.axis_changed = true;
     }
 
     fn onPointerFrame(data: ?*anyopaque, _: ?*c.struct_wl_pointer) callconv(.c) void {
         const d: *Display = @ptrCast(@alignCast(data));
+        if (d.axis_changed) {
+            var a = d.axis;
+            a.x = d.pointer_x;
+            a.y = d.pointer_y;
+            d.axis = .{ .x = 0, .y = 0 };
+            d.axis_changed = false;
+            sendPrecise(d.pointer_focus, .{ .axis = a });
+        }
         inline for (.{ .{ "scroll_acc", false }, .{ "hscroll_acc", true } }) |a| {
             const steps: i32 = @intFromFloat(std.math.trunc(@field(d, a[0])));
             if (steps != 0) {
@@ -1673,13 +1726,29 @@ pub const Display = struct {
         }
     }
 
-    fn onAxisSource(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32) callconv(.c) void {}
-    fn onAxisStop(data: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, _: u32) callconv(.c) void {
+    fn onAxisSource(data: ?*anyopaque, _: ?*c.struct_wl_pointer, source: u32) callconv(.c) void {
+        const d: *Display = @ptrCast(@alignCast(data));
+        d.axis.source = switch (source) {
+            c.WL_POINTER_AXIS_SOURCE_WHEEL => .wheel,
+            c.WL_POINTER_AXIS_SOURCE_FINGER => .finger,
+            c.WL_POINTER_AXIS_SOURCE_CONTINUOUS => .continuous,
+            c.WL_POINTER_AXIS_SOURCE_WHEEL_TILT => .wheel_tilt,
+            else => .unknown,
+        };
+        d.axis_changed = true;
+    }
+    fn onAxisStop(data: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, axis: u32) callconv(.c) void {
         const d: *Display = @ptrCast(@alignCast(data));
         d.scroll_acc = 0;
         d.hscroll_acc = 0;
+        if (axis == c.WL_POINTER_AXIS_VERTICAL_SCROLL) d.axis.stop_y = true else d.axis.stop_x = true;
+        d.axis_changed = true;
     }
-    fn onAxisDiscrete(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, _: i32) callconv(.c) void {}
+    fn onAxisDiscrete(data: ?*anyopaque, _: ?*c.struct_wl_pointer, axis: u32, notches: i32) callconv(.c) void {
+        const d: *Display = @ptrCast(@alignCast(data));
+        if (axis == c.WL_POINTER_AXIS_VERTICAL_SCROLL) d.axis.notches_y += notches else d.axis.notches_x += notches;
+        d.axis_changed = true;
+    }
 
     const keyboard_listener: c.struct_wl_keyboard_listener = .{
         .keymap = onKeymap,
@@ -1728,11 +1797,13 @@ pub const Display = struct {
         const d: *Display = @ptrCast(@alignCast(data));
         if (state == c.WL_KEYBOARD_KEY_STATE_PRESSED) {
             d.input_serial = serial;
-            d.keyEvent(key);
+            d.keyEvent(key, false);
             const repeats = if (d.keymap) |k| c.xkb_keymap_key_repeats(k, key + 8) != 0 else false;
             d.setRepeat(if (repeats) key else 0);
-        } else if (key == d.repeat_key) {
-            d.setRepeat(0);
+        } else {
+            if (key == d.repeat_key) d.setRepeat(0);
+            const sym = if (d.xkb_state) |st| c.xkb_state_key_get_one_sym(st, key + 8) else 0;
+            sendPrecise(d.keyboard_focus, .{ .key_release = .{ .sym = sym, .mods = d.mods, .code = key } });
         }
     }
 
