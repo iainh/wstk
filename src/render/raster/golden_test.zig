@@ -489,12 +489,6 @@ test "raster output matches libwraster" {
     }
 }
 
-test "XPM data arrays load like files" {
-    const x = try raster.getImageFromXpmData(gpa, &.{ "2 1 2 1", "a c None", "b c red", "ab" });
-    defer x.release();
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 255, 0, 0, 255 }, x.pixels());
-}
-
 test "savePng keeps partial alpha through a load" {
     // XPM, which the icon cache used to write, had 1-bit transparency.
     const img = try Image.create(gpa, 2, 1, true);

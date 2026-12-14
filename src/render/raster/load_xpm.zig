@@ -1,6 +1,7 @@
 //! XPM loading as libwraster does it: libXpm 3.5's parser (parse.c and
-//! data.c, reading a file as a stdio stream or a C string array) followed
-//! by wrlib's load_xpm.c colour conversion. The result is always RGBA.
+//! data.c, reading a file as a stdio stream) followed by wrlib's
+//! load_xpm.c colour conversion. The result is always RGBA. WayStep
+//! reads XPM only for Window Maker's themes, icons and icon caches.
 //!
 //! wrlib's colour rules: the first colour key present among c, g, g4, m
 //! and s is used; a value starting with "None" (case-sensitive) is
@@ -29,17 +30,11 @@ fn isSpace(c: i32) bool {
     return c == ' ' or (c >= '\t' and c <= '\r');
 }
 
-/// libXpm's xpmData: a stdio stream over a file's bytes, or a C string
-/// array (XpmCreateXpmImageFromData).
+/// libXpm's xpmData: a stdio stream over a file's bytes.
 const Data = struct {
-    // stream mode
     buf: []const u8 = "",
     pos: usize = 0,
     pushback: std.ArrayList(u8) = .empty,
-    // array mode
-    lines: ?[]const []const u8 = null,
-    line: usize = 0,
-    col: usize = 0,
 
     bos: u8 = 0,
     eos: u8 = 0,
@@ -47,22 +42,8 @@ const Data = struct {
     ecmt: ?[]const u8 = null,
     gpa: std.mem.Allocator,
 
-    fn isFile(self: *const Data) bool {
-        return self.lines == null;
-    }
-
-    fn cur(self: *const Data) []const u8 {
-        const lines = self.lines.?;
-        return if (self.line < lines.len) lines[self.line] else "";
-    }
-
-    /// xpmGetC: getc on a stream, *cptr++ on an array (0 past the end).
+    /// xpmGetC on a stream.
     fn getc(self: *Data) i32 {
-        if (self.lines != null) {
-            const s = self.cur();
-            defer self.col += 1;
-            return if (self.col < s.len) s[self.col] else 0;
-        }
         if (self.pushback.pop()) |c| return c;
         if (self.pos >= self.buf.len) return EOF;
         defer self.pos += 1;
@@ -120,11 +101,6 @@ const Data = struct {
 
     /// xpmNextString.
     fn nextString(self: *Data) bool {
-        if (self.lines != null) {
-            self.line += 1;
-            self.col = 0;
-            return true;
-        }
         var c: i32 = undefined;
         if (self.eos != 0) {
             while (true) {
@@ -153,15 +129,6 @@ const Data = struct {
     /// xpmNextWord. Returns the word in out[0..n].
     fn nextWord(self: *Data, out: []u8) usize {
         var n: usize = 0;
-        if (self.lines != null) {
-            const s = self.cur();
-            while (self.col < s.len and isSpace(s[self.col])) self.col += 1;
-            while (self.col < s.len and !isSpace(s[self.col]) and n < out.len) : (self.col += 1) {
-                out[n] = s[self.col];
-                n += 1;
-            }
-            return n;
-        }
         var c: i32 = undefined;
         while (true) {
             c = self.getc();
@@ -239,7 +206,7 @@ const Parsed = struct { width: u32, height: u32, colors: []XpmColor, pixels: []u
 /// xpmParseData (XPM 2 and 3). Allocates from an arena.
 fn parseData(a: std.mem.Allocator, d: *Data) Error!Parsed {
     const word = try a.alloc(u8, BUFSIZ);
-    if (d.isFile()) try parseHeader(d, word);
+    try parseHeader(d, word);
 
     const width = d.nextUI(word) orelse return error.BadImageFile;
     const height = d.nextUI(word) orelse return error.BadImageFile;
@@ -359,14 +326,5 @@ pub fn loadXpm(gpa: std.mem.Allocator, buf: []const u8) Error!*Image {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var d = Data{ .buf = buf, .gpa = arena.allocator() };
-    return toImage(gpa, try parseData(arena.allocator(), &d));
-}
-
-/// RGetImageFromXPMData: the strings of a C XPM array (as in
-/// def_pixmaps.h), without the header comment.
-pub fn getImageFromXpmData(gpa: std.mem.Allocator, lines: []const []const u8) Error!*Image {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    var d = Data{ .lines = lines, .gpa = arena.allocator() };
     return toImage(gpa, try parseData(arena.allocator(), &d));
 }

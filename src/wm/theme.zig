@@ -221,13 +221,13 @@ pub const Theme = struct {
 
     fn loadButtons(t: *Theme) !void {
         const next = t.title_style == .next;
-        t.button_close = try pixmaps.Pixmap.fromXpmData(t.gpa, if (next) &pixmaps.next_close else &pixmaps.pred_close);
+        t.button_close = try pixmaps.Pixmap.fromArt(t.gpa, if (next) pixmaps.next_close else pixmaps.pred_close);
         errdefer t.button_close.deinit(t.gpa);
-        t.button_broken_close = try pixmaps.Pixmap.fromXpmData(t.gpa, if (next) &pixmaps.next_broken_close else &pixmaps.pred_broken_close);
+        t.button_broken_close = try pixmaps.Pixmap.fromArt(t.gpa, if (next) pixmaps.next_broken_close else pixmaps.pred_broken_close);
         errdefer t.button_broken_close.deinit(t.gpa);
-        t.button_iconify = try pixmaps.Pixmap.fromXpmData(t.gpa, if (next) &pixmaps.next_iconify else &pixmaps.pred_iconify);
+        t.button_iconify = try pixmaps.Pixmap.fromArt(t.gpa, if (next) pixmaps.next_iconify else pixmaps.pred_iconify);
         errdefer t.button_iconify.deinit(t.gpa);
-        t.button_kill = try pixmaps.Pixmap.fromXpmData(t.gpa, if (next) &pixmaps.next_kill else &pixmaps.pred_kill);
+        t.button_kill = try pixmaps.Pixmap.fromArt(t.gpa, if (next) pixmaps.next_kill else pixmaps.pred_kill);
         if (!next) {
             t.button_close.strokes = &pixmaps.pred_close_strokes;
             t.button_broken_close.strokes = &pixmaps.pred_broken_close_strokes;

@@ -75,7 +75,6 @@ pub const identifyFormat = load.identifyFormat;
 pub const formatName = load.formatName;
 pub const pngScreenGammaFromEnv = load.pngScreenGammaFromEnv;
 pub const loadXpm = @import("raster/load_xpm.zig").loadXpm;
-pub const getImageFromXpmData = @import("raster/load_xpm.zig").getImageFromXpmData;
 pub const loadPpm = @import("raster/load_ppm.zig").loadPpm;
 
 test {
