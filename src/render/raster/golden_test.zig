@@ -505,3 +505,49 @@ test "savePng keeps partial alpha through a load" {
     defer back.release();
     try std.testing.expectEqualSlices(u8, img.pixels(), back.pixels());
 }
+
+test "TIFF, WebP and SVG load with straight alpha" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(std.testing.io, &dir_buf)];
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const names = .{ "t_alpha.tiff", "t_alpha.webp", "t_rgb.tiff", "t_rgb.webp", "t_rect.svg" };
+    inline for (names) |f| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = f, .data = @embedFile("testdata/" ++ f) });
+
+    // Opaque red, green and blue; transparent; half-transparent white and
+    // magenta, which a decoder that leaves alpha premultiplied darkens.
+    const want = [_]u8{ 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255, 255, 128, 255, 0, 255, 128 };
+    inline for (.{ "t_alpha.tiff", "t_alpha.webp" }) |f| {
+        const img = try raster.loadImage(gpa, try std.fmt.bufPrintSentinel(&buf, "{s}/" ++ f, .{dir}, 0), .{});
+        defer img.release();
+        try std.testing.expect(img.hasAlpha());
+        const px = img.pixels();
+        // A transparent pixel's colour does not matter.
+        try std.testing.expectEqualSlices(u8, want[0..12], px[0..12]);
+        try std.testing.expectEqual(@as(u8, 0), px[15]);
+        try std.testing.expectEqualSlices(u8, want[16..], px[16..]);
+    }
+    inline for (.{ "t_rgb.tiff", "t_rgb.webp" }) |f| {
+        const img = try raster.loadImage(gpa, try std.fmt.bufPrintSentinel(&buf, "{s}/" ++ f, .{dir}, 0), .{});
+        defer img.release();
+        try std.testing.expect(!img.hasAlpha());
+        try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 0, 255, 0, 0, 0, 255 }, img.pixels()[0..9]);
+    }
+
+    // A 16x8 SVG: red on the left, half-transparent blue on the right.
+    const svg = try std.fmt.bufPrintSentinel(&buf, "{s}/t_rect.svg", .{dir}, 0);
+    const big = try raster.loadImage(gpa, svg, .{});
+    defer big.release();
+    try std.testing.expectEqual(@as(u32, 128), big.width);
+    try std.testing.expectEqual(@as(u32, 64), big.height);
+    const img = try raster.loadImage(gpa, svg, .{ .svg_size = 32 });
+    defer img.release();
+    try std.testing.expectEqual(@as(u32, 32), img.width);
+    try std.testing.expectEqual(@as(u32, 16), img.height);
+    const px = img.pixels();
+    const right = (8 * 32 + 24) * 4;
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, px[(8 * 32 + 4) * 4 ..][0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, px[right..][0..3]);
+    try std.testing.expect(px[right + 3] >= 127 and px[right + 3] <= 128);
+}

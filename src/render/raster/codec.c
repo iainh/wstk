@@ -1,5 +1,6 @@
-/* PNG and JPEG decoding, ported from wrlib's load_png.c and load_jpeg.c
- * (Window Maker 0.96.0, Copyright (c) 1997-2003 Alfredo K. Kojima).
+/* Image decoding: PNG and JPEG ported from wrlib's load_png.c and
+ * load_jpeg.c (Window Maker 0.96.0, Copyright (c) 1997-2003 Alfredo K.
+ * Kojima); TIFF, WebP and SVG through libtiff, libwebp and librsvg.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include <setjmp.h>
 #include <stdio.h>
@@ -7,6 +8,10 @@
 #include <string.h>
 #include <png.h>
 #include <jpeglib.h>
+#include <tiffio.h>
+#include <unistd.h>
+#include <webp/decode.h>
+#include <librsvg/rsvg.h>
 
 #include "codec.h"
 
@@ -250,4 +255,223 @@ done:
 	free(row);
 	free(data);
 	return rc;
+}
+
+/* Turns premultiplied RGBA into straight RGBA in place. */
+static void unpremultiply(uint8_t *p, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++, p += 4) {
+		unsigned a = p[3];
+		if (a == 0 || a == 255)
+			continue;
+		p[0] = p[0] * 255 / a > 255 ? 255 : p[0] * 255 / a;
+		p[1] = p[1] * 255 / a > 255 ? 255 : p[1] * 255 / a;
+		p[2] = p[2] * 255 / a > 255 ? 255 : p[2] * 255 / a;
+	}
+}
+
+int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
+{
+	TIFF *tif;
+	uint32_t width = 0, height = 0, *raster, i;
+	uint16_t extra = 0, *info = NULL;
+	uint8_t *data;
+	int alpha;
+	size_t n;
+
+	memset(out, 0, sizeof(*out));
+	TIFFSetWarningHandler(NULL);
+	TIFFSetErrorHandler(NULL);
+	tif = TIFFOpen(path, "r");
+	if (!tif)
+		return access(path, R_OK) == 0 ? WS_RASTER_BADIMAGEFILE : WS_RASTER_OPEN;
+	TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
+	TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
+	TIFFGetFieldDefaulted(tif, TIFFTAG_EXTRASAMPLES, &extra, &info);
+	alpha = extra == 1 && (info[0] == EXTRASAMPLE_ASSOCALPHA || info[0] == EXTRASAMPLE_UNASSALPHA);
+	if (width < 1 || height < 1) {
+		TIFFClose(tif);
+		return WS_RASTER_BADIMAGEFILE;
+	}
+	if (width > 20000 || height > 20000) {
+		TIFFClose(tif);
+		return WS_RASTER_NOMEMORY;
+	}
+	n = (size_t)width * height;
+	raster = _TIFFmalloc(n * sizeof(uint32_t));
+	data = malloc(n * (alpha ? 4 : 3) + 4);
+	if (!raster || !data) {
+		_TIFFfree(raster);
+		free(data);
+		TIFFClose(tif);
+		return WS_RASTER_NOMEMORY;
+	}
+	if (!TIFFReadRGBAImageOriented(tif, width, height, raster, ORIENTATION_TOPLEFT, 0)) {
+		_TIFFfree(raster);
+		free(data);
+		TIFFClose(tif);
+		return WS_RASTER_BADIMAGEFILE;
+	}
+	TIFFClose(tif);
+	for (i = 0; i < n; i++) {
+		uint8_t *p = data + (size_t)i * (alpha ? 4 : 3);
+		p[0] = TIFFGetR(raster[i]);
+		p[1] = TIFFGetG(raster[i]);
+		p[2] = TIFFGetB(raster[i]);
+		if (alpha)
+			p[3] = TIFFGetA(raster[i]);
+	}
+	_TIFFfree(raster);
+	/* The RGBA interface gives associated (premultiplied) alpha. */
+	if (alpha)
+		unpremultiply(data, n);
+	out->width = width;
+	out->height = height;
+	out->alpha = alpha;
+	out->data = data;
+	return WS_RASTER_OK;
+}
+
+int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out)
+{
+	FILE *f;
+	long len;
+	uint8_t *buf, *data;
+	WebPBitstreamFeatures feat;
+	size_t stride, size;
+	int ok;
+
+	memset(out, 0, sizeof(*out));
+	f = fopen(path, "rb");
+	if (!f)
+		return WS_RASTER_OPEN;
+	if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) <= 0 || len > (64L << 20) || fseek(f, 0, SEEK_SET) != 0) {
+		fclose(f);
+		return WS_RASTER_BADIMAGEFILE;
+	}
+	buf = malloc(len);
+	if (!buf) {
+		fclose(f);
+		return WS_RASTER_NOMEMORY;
+	}
+	ok = fread(buf, 1, len, f) == (size_t)len;
+	fclose(f);
+	if (!ok || WebPGetFeatures(buf, len, &feat) != VP8_STATUS_OK || feat.has_animation ||
+		feat.width < 1 || feat.height < 1) {
+		free(buf);
+		return WS_RASTER_BADIMAGEFILE;
+	}
+	if (feat.width > 20000 || feat.height > 20000) {
+		free(buf);
+		return WS_RASTER_NOMEMORY;
+	}
+	stride = (size_t)feat.width * (feat.has_alpha ? 4 : 3);
+	size = stride * feat.height;
+	data = malloc(size + 4);
+	if (!data) {
+		free(buf);
+		return WS_RASTER_NOMEMORY;
+	}
+	ok = (feat.has_alpha ? WebPDecodeRGBAInto(buf, len, data, size, stride)
+			     : WebPDecodeRGBInto(buf, len, data, size, stride)) != NULL;
+	free(buf);
+	if (!ok) {
+		free(data);
+		return WS_RASTER_BADIMAGEFILE;
+	}
+	out->width = feat.width;
+	out->height = feat.height;
+	out->alpha = feat.has_alpha != 0;
+	out->data = data;
+	return WS_RASTER_OK;
+}
+
+int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded *out)
+{
+	RsvgHandle *h;
+	GError *err = NULL;
+	gboolean has_w, has_h, has_vb;
+	RsvgLength lw, lh;
+	RsvgRectangle vb, viewport;
+	double w, hgt, s;
+	uint32_t width, height, x, y;
+	cairo_surface_t *surface;
+	cairo_t *cr;
+	uint8_t *data, *row;
+	int stride, ok;
+
+	memset(out, 0, sizeof(*out));
+	if (access(path, R_OK) != 0)
+		return WS_RASTER_OPEN;
+	h = rsvg_handle_new_from_file(path, &err);
+	if (!h) {
+		g_clear_error(&err);
+		return WS_RASTER_BADIMAGEFILE;
+	}
+	if (!rsvg_handle_get_intrinsic_size_in_pixels(h, &w, &hgt)) {
+		rsvg_handle_get_intrinsic_dimensions(h, &has_w, &lw, &has_h, &lh, &has_vb, &vb);
+		w = has_vb ? vb.width : 0;
+		hgt = has_vb ? vb.height : 0;
+	}
+	if (!(w > 0 && hgt > 0))
+		w = hgt = 1;
+	/* The longer side at the size asked for, else at least 128 pixels. */
+	s = 1;
+	if (size)
+		s = size / (w > hgt ? w : hgt);
+	else if ((w > hgt ? w : hgt) < 128)
+		s = 128 / (w > hgt ? w : hgt);
+	width = (uint32_t)(w * s + 0.5);
+	height = (uint32_t)(hgt * s + 0.5);
+	if (width < 1)
+		width = 1;
+	if (height < 1)
+		height = 1;
+	if (width > 20000 || height > 20000) {
+		g_object_unref(h);
+		return WS_RASTER_NOMEMORY;
+	}
+	surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+	data = malloc((size_t)width * height * 4 + 4);
+	if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS || !data) {
+		cairo_surface_destroy(surface);
+		free(data);
+		g_object_unref(h);
+		return WS_RASTER_NOMEMORY;
+	}
+	cr = cairo_create(surface);
+	viewport.x = viewport.y = 0;
+	viewport.width = width;
+	viewport.height = height;
+	ok = rsvg_handle_render_document(h, cr, &viewport, &err);
+	g_clear_error(&err);
+	cairo_destroy(cr);
+	g_object_unref(h);
+	if (!ok) {
+		cairo_surface_destroy(surface);
+		free(data);
+		return WS_RASTER_BADIMAGEFILE;
+	}
+	cairo_surface_flush(surface);
+	row = cairo_image_surface_get_data(surface);
+	stride = cairo_image_surface_get_stride(surface);
+	for (y = 0; y < height; y++, row += stride) {
+		const uint32_t *px = (const uint32_t *)row;
+		uint8_t *p = data + (size_t)y * width * 4;
+		for (x = 0; x < width; x++, p += 4) {
+			p[0] = px[x] >> 16;
+			p[1] = px[x] >> 8;
+			p[2] = px[x];
+			p[3] = px[x] >> 24;
+		}
+	}
+	cairo_surface_destroy(surface);
+	unpremultiply(data, (size_t)width * height);
+	out->width = width;
+	out->height = height;
+	out->alpha = 1;
+	out->data = data;
+	return WS_RASTER_OK;
 }

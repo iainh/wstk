@@ -1,6 +1,7 @@
-/* PNG and JPEG decoding for src/render/raster (libpng and libjpeg report
- * errors with longjmp, which Zig cannot catch). Ported from wrlib's
- * load_png.c and load_jpeg.c (Window Maker 0.96.0). */
+/* Image decoding for src/render/raster, in C because libpng and libjpeg
+ * report errors with longjmp, which Zig cannot catch, and librsvg needs
+ * GLib and cairo. PNG and JPEG are ported from wrlib's load_png.c and
+ * load_jpeg.c (Window Maker 0.96.0). */
 #ifndef WAYSTEP_RASTER_CODEC_H
 #define WAYSTEP_RASTER_CODEC_H
 
@@ -28,5 +29,14 @@ int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded
 int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int alpha, const uint8_t *data);
 /* RLoadJPEG. Always RGB. */
 int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out);
+/* The first page of a TIFF file, through libtiff's RGBA interface. RGBA
+ * when it has an alpha channel. */
+int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out);
+/* A still WebP image; RGBA when it has alpha. */
+int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out);
+/* An SVG (or gzipped SVGZ) file drawn with its longer side size pixels
+ * long, or, when size is 0, at its own size but at least 128 pixels.
+ * Always RGBA. */
+int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded *out);
 
 #endif

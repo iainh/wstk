@@ -1,7 +1,8 @@
 //! RLoadImage: identifies a file by its first 32 bytes, as wrlib's load.c
-//! does, and hands it to the matching loader. PNG and JPEG go through
-//! libpng and libjpeg (codec.c). TIFF, GIF and WebP are not supported yet;
-//! wrlib's in-memory image cache is not ported (it only saves time).
+//! does, and hands it to the matching loader. PNG, JPEG, TIFF and WebP go
+//! through their libraries in codec.c, and so does SVG, which wrlib does
+//! not read, through librsvg. GIF is not supported; wrlib's in-memory
+//! image cache is not ported (it only saves time).
 
 const std = @import("std");
 const c = @import("c");
@@ -10,7 +11,7 @@ const Image = image_mod.Image;
 
 pub const LoadError = error{ Open, Read, BadImageFile, BadFormat, OutOfMemory, InvalidSize, Internal };
 
-pub const FileFormat = enum { xpm, tiff, png, ppm, jpeg, gif, webp, unknown };
+pub const FileFormat = enum { xpm, tiff, png, ppm, jpeg, gif, webp, svg, unknown };
 
 /// identFile on the first 32 bytes; wrlib refuses shorter files (RERR_READ).
 pub fn identifyFormat(head: []const u8) ?FileFormat {
@@ -33,6 +34,9 @@ pub fn formatName(f: FileFormat) ?[]const u8 {
         .png => "PNG",
         .jpeg => "JPEG",
         .ppm => "PPM",
+        .tiff => "TIFF",
+        .webp => "WEBP",
+        .svg => "SVG",
         else => null,
     };
 }
@@ -40,7 +44,15 @@ pub fn formatName(f: FileFormat) ?[]const u8 {
 pub const LoadOptions = struct {
     /// Screen gamma for PNG decoding; wrlib uses $DISPLAY_GAMMA or 2.2.
     png_screen_gamma: ?f64 = null,
+    /// The length in pixels of an SVG image's longer side; by default its
+    /// own size, but at least 128.
+    svg_size: ?u32 = null,
 };
+
+/// SVG has no signature in its first bytes, so it is known by its name.
+fn isSvgPath(path: []const u8) bool {
+    return std.ascii.endsWithIgnoreCase(path, ".svg") or std.ascii.endsWithIgnoreCase(path, ".svgz");
+}
 
 /// wrlib's PNG screen gamma: atof($DISPLAY_GAMMA), 1 when below 0.001,
 /// or 2.2 when unset. (WRASTER_GAMMA, which takes precedence in wrlib, is
@@ -59,11 +71,15 @@ pub fn loadImage(gpa: std.mem.Allocator, path: [:0]const u8, opts: LoadOptions) 
     var head: [32]u8 = undefined;
     const n = c.fread(&head, 1, head.len, f);
     _ = c.fclose(f);
-    const format = identifyFormat(head[0..n]) orelse return error.Read;
+    const known = identifyFormat(head[0..n]);
+    const format: FileFormat = if ((known == null or known == .unknown) and isSvgPath(path)) .svg else known orelse return error.Read;
     var out: c.struct_ws_raster_decoded = undefined;
     return switch (format) {
         .png => decoded(gpa, c.ws_raster_load_png(path.ptr, opts.png_screen_gamma orelse pngScreenGammaFromEnv(), &out), &out),
         .jpeg => decoded(gpa, c.ws_raster_load_jpeg(path.ptr, &out), &out),
+        .tiff => decoded(gpa, c.ws_raster_load_tiff(path.ptr, &out), &out),
+        .webp => decoded(gpa, c.ws_raster_load_webp(path.ptr, &out), &out),
+        .svg => decoded(gpa, c.ws_raster_load_svg(path.ptr, opts.svg_size orelse 0, &out), &out),
         .xpm, .ppm => {
             const data = try readFile(gpa, path);
             defer gpa.free(data);
