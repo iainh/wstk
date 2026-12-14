@@ -23,6 +23,9 @@ struct ws_raster_decoded {
 
 /* RLoadPNG with screen gamma sgamma (wrlib: DISPLAY_GAMMA or 2.2). */
 int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded *out);
+/* Writes 8-bit RGB or RGBA rows (width*(alpha?4:3) bytes each) as a PNG
+ * file; removes a partly written file on failure. */
+int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int alpha, const uint8_t *data);
 /* RLoadJPEG. Always RGB. */
 int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out);
 

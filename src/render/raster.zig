@@ -70,6 +70,7 @@ pub const LoadError = load.LoadError;
 pub const LoadOptions = load.LoadOptions;
 pub const FileFormat = load.FileFormat;
 pub const loadImage = load.loadImage;
+pub const savePng = load.savePng;
 pub const identifyFormat = load.identifyFormat;
 pub const formatName = load.formatName;
 pub const pngScreenGammaFromEnv = load.pngScreenGammaFromEnv;

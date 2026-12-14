@@ -124,6 +124,46 @@ int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded
 	return WS_RASTER_OK;
 }
 
+int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int alpha, const uint8_t *data)
+{
+	FILE *volatile f;
+	png_structp png;
+	png_infop info;
+	size_t line = (size_t)width * (alpha ? 4 : 3);
+	uint32_t y;
+
+	f = fopen(path, "wb");
+	if (!f)
+		return WS_RASTER_OPEN;
+	png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+	info = png ? png_create_info_struct(png) : NULL;
+	if (!info) {
+		png_destroy_write_struct(&png, NULL);
+		fclose(f);
+		remove(path);
+		return WS_RASTER_NOMEMORY;
+	}
+	if (setjmp(png_jmpbuf(png))) {
+		png_destroy_write_struct(&png, &info);
+		fclose(f);
+		remove(path);
+		return WS_RASTER_INTERNAL;
+	}
+	png_init_io(png, f);
+	png_set_IHDR(png, info, width, height, 8, alpha ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB,
+		PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+	png_write_info(png, info);
+	for (y = 0; y < height; y++)
+		png_write_row(png, (png_const_bytep)(data + y * line));
+	png_write_end(png, info);
+	png_destroy_write_struct(&png, &info);
+	if (fclose(f) != 0) {
+		remove(path);
+		return WS_RASTER_INTERNAL;
+	}
+	return WS_RASTER_OK;
+}
+
 struct jpeg_err {
 	struct jpeg_error_mgr pub;
 	jmp_buf jmp;

@@ -74,6 +74,11 @@ pub fn loadImage(gpa: std.mem.Allocator, path: [:0]const u8, opts: LoadOptions) 
     };
 }
 
+/// Writes the image as a PNG file, keeping its alpha channel.
+pub fn savePng(img: *const Image, path: [:0]const u8) bool {
+    return c.ws_raster_save_png(path.ptr, img.width, img.height, @intFromBool(img.hasAlpha()), img.pixels().ptr) == c.WS_RASTER_OK;
+}
+
 /// Copies a codec.c result into an Image and frees it.
 fn decoded(gpa: std.mem.Allocator, rc: c_int, out: *c.struct_ws_raster_decoded) LoadError!*Image {
     switch (rc) {

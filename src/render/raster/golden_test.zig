@@ -494,3 +494,20 @@ test "XPM data arrays load like files" {
     defer x.release();
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 255, 0, 0, 255 }, x.pixels());
 }
+
+test "savePng keeps partial alpha through a load" {
+    // XPM, which the icon cache used to write, had 1-bit transparency.
+    const img = try Image.create(gpa, 2, 1, true);
+    defer img.release();
+    @memcpy(img.pixels(), &[_]u8{ 200, 10, 30, 100, 0, 128, 255, 255 });
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(std.testing.io, &buf);
+    var full: [std.fs.max_path_bytes]u8 = undefined;
+    const p = try std.fmt.bufPrintSentinel(&full, "{s}/i.png", .{buf[0..len]}, 0);
+    try std.testing.expect(raster.savePng(img, p));
+    const back = try raster.loadImage(gpa, p, .{});
+    defer back.release();
+    try std.testing.expectEqualSlices(u8, img.pixels(), back.pixels());
+}
