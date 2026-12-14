@@ -19,6 +19,10 @@
 //! a drag the compositor ignores is followed across the program's own
 //! windows from those events instead.
 //!
+//! `Display.run` is the program's event loop. It also polls file
+//! descriptors a program watches, and can run another event loop inside
+//! it, such as GLib's for a library built on it (see `Hook`).
+//!
 //! The program's "c" module must include the client headers of
 //! xdg-shell, xdg-decoration, viewporter, fractional-scale, cursor-shape
 //! and xdg-activation, and link their glue code.
@@ -98,6 +102,20 @@ pub fn drain(fd: i32) void {
 /// A file descriptor polled with the connection: `ready(ctx)` runs when it
 /// is readable (or closed).
 pub const Watch = struct { fd: i32, ctx: *anyopaque, ready: *const fn (ctx: *anyopaque, fd: i32) void, events: i16 = c.POLLIN, dead: bool = false };
+
+/// Another event loop run inside this one, such as a GLib main context:
+/// its descriptors are polled with the connection, and the poll waits no
+/// longer than its next timer.
+pub const Hook = struct {
+    ctx: *anyopaque,
+    /// Before each poll: the descriptors to poll, which stay the hook's
+    /// and must last until `dispatch`, and in `timeout` how many
+    /// milliseconds the poll may wait (it starts at -1, for no limit).
+    prepare: *const fn (ctx: *anyopaque, timeout: *i32) []const c.struct_pollfd,
+    /// After each poll, even one that timed out or was interrupted: the
+    /// descriptors `prepare` gave, with their `revents` filled in.
+    dispatch: *const fn (ctx: *anyopaque, fds: []const c.struct_pollfd) void,
+};
 
 /// A data offer: the clipboard's contents or a drag's, with its types.
 const Offer = struct {
@@ -621,6 +639,8 @@ pub const Display = struct {
 
     surfaces: std.ArrayList(*Surface) = .empty,
     watches: std.ArrayList(Watch) = .empty,
+    /// See `setHook`.
+    hook: ?Hook = null,
     /// Closes asked for from inside listeners, run between dispatches, so a
     /// handler may destroy its surface.
     pending: std.ArrayList(struct { s: *Surface, what: enum { close } }) = .empty,
@@ -813,6 +833,12 @@ pub const Display = struct {
         };
     }
 
+    /// Runs `hook`'s event loop inside this one from the next poll, or
+    /// stops running it when null.
+    pub fn setHook(d: *Display, hook: ?Hook) void {
+        d.hook = hook;
+    }
+
     pub fn quit(d: *Display) void {
         d.running = false;
     }
@@ -837,11 +863,20 @@ pub const Display = struct {
             fds.append(gpa, .{ .fd = d.repeat_fd, .events = c.POLLIN, .revents = 0 }) catch {};
             const n_watches = d.watches.items.len;
             for (d.watches.items) |w| fds.append(gpa, .{ .fd = w.fd, .events = w.events, .revents = 0 }) catch {};
-            const n = c.poll(fds.items.ptr, @intCast(fds.items.len), -1);
+            // The hook prepared is the one dispatched, even if it is
+            // replaced meanwhile.
+            const hook = d.hook;
+            var timeout: i32 = -1;
+            const hook_start = fds.items.len;
+            if (hook) |h| {
+                for (h.prepare(h.ctx, &timeout)) |p| fds.append(gpa, .{ .fd = p.fd, .events = p.events, .revents = 0 }) catch {};
+            }
+            const n = c.poll(fds.items.ptr, @intCast(fds.items.len), timeout);
             if (n < 0) {
                 c.wl_display_cancel_read(d.display);
-                if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
-                return;
+                if (std.c._errno().* != @backingInt(std.c.E.INTR)) return;
+                if (hook) |h| h.dispatch(h.ctx, fds.items[hook_start..]);
+                continue;
             }
             const items = fds.items;
             if (items[0].revents & c.POLLIN != 0) {
@@ -858,6 +893,9 @@ pub const Display = struct {
                 if (w.dead or w.fd != items[2 + k].fd) continue;
                 w.ready(w.ctx, w.fd);
             }
+            // Last, with no Wayland read prepared, so the hook's handlers
+            // may use the connection as they like.
+            if (hook) |h| h.dispatch(h.ctx, items[hook_start..]);
         }
     }
 
