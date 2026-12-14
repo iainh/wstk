@@ -1,6 +1,6 @@
 //! waystep-wdwrite and waystep-wdread (util/wdwrite.c and util/wdread.c):
 //! write and read one key of a defaults domain in waystep's XDG
-//! directories (WMState in the state directory, the others in the
+//! directories (State in the state directory, the others in the
 //! configuration directory).
 
 const std = @import("std");
@@ -99,25 +99,25 @@ test "wdwrite makes and updates a domain; wdread reads it back" {
     var t: common.TestHome = undefined;
     try t.init();
     defer t.deinit();
-    try testing.expectEqual(1, try wdread(&t.ctx, &.{ "WindowMaker", "IconSize" }));
-    try testing.expectEqual(0, try wdwrite(&t.ctx, &.{ "WindowMaker", "WorkspaceBack", "(solid, \"#505075\")" }));
-    try testing.expectEqual(0, try wdwrite(&t.ctx, &.{ "WindowMaker", "IconSize", "64" }));
-    try t.expectFile(".config/waystep/WindowMaker",
+    try testing.expectEqual(1, try wdread(&t.ctx, &.{ "Settings", "IconSize" }));
+    try testing.expectEqual(0, try wdwrite(&t.ctx, &.{ "Settings", "WorkspaceBack", "(solid, \"#505075\")" }));
+    try testing.expectEqual(0, try wdwrite(&t.ctx, &.{ "Settings", "IconSize", "64" }));
+    try t.expectFile(".config/waystep/Settings",
         \\{
         \\  IconSize = 64;
         \\  WorkspaceBack = (solid, "#505075");
         \\}
         \\
     );
-    // WMState is state, not configuration.
-    try testing.expectEqual(0, try wdwrite(&t.ctx, &.{ "WMState", "Workspace", "1" }));
-    try t.expectFile(".local/state/waystep/WMState", "{\n  Workspace = 1;\n}\n");
+    // State is state, not configuration.
+    try testing.expectEqual(0, try wdwrite(&t.ctx, &.{ "State", "Workspace", "1" }));
+    try t.expectFile(".local/state/waystep/State", "{\n  Workspace = 1;\n}\n");
 
-    try testing.expectEqual(0, try wdread(&t.ctx, &.{ "WindowMaker", "WorkspaceBack" }));
+    try testing.expectEqual(0, try wdread(&t.ctx, &.{ "Settings", "WorkspaceBack" }));
     try testing.expectEqualStrings("(solid, \"#505075\")\n", t.out.written());
-    try testing.expectEqual(2, try wdread(&t.ctx, &.{ "WindowMaker", "iconsize" }));
+    try testing.expectEqual(2, try wdread(&t.ctx, &.{ "Settings", "iconsize" }));
 
-    try testing.expectEqual(1, try wdwrite(&t.ctx, &.{ "WindowMaker", "Bad", "(a," }));
+    try testing.expectEqual(1, try wdwrite(&t.ctx, &.{ "Settings", "Bad", "(a," }));
     try testing.expect(std.mem.endsWith(u8, t.out.written(), "tool: syntax error in value \"(a,\""));
-    try testing.expectEqual(1, try wdwrite(&t.ctx, &.{"WindowMaker"}));
+    try testing.expectEqual(1, try wdwrite(&t.ctx, &.{"Settings"}));
 }

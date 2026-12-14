@@ -1,4 +1,4 @@
-//! WMWindowAttributes lookups (src/wdefaults.c): per-window attributes,
+//! WindowAttributes lookups (src/wdefaults.c): per-window attributes,
 //! the icon file and the start workspace, chosen from the domain's
 //! "instance.class", "instance", "class" and "*" dictionaries.
 //!
@@ -41,7 +41,7 @@ pub const Attribute = enum {
     full_maximize,
     ignore_decoration_changes,
 
-    /// The key in WMWindowAttributes.
+    /// The key in WindowAttributes.
     pub fn key(a: Attribute) []const u8 {
         return switch (a) {
             .no_titlebar => "NoTitlebar",

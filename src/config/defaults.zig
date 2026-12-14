@@ -1,4 +1,4 @@
-//! Window Maker's WindowMaker defaults domain (src/defaults.c): every
+//! The Settings domain (defaults.c): every
 //! option with its default, the converters that validate and convert each
 //! value (booleans, integers, enumerations, textures, colours, fonts, key
 //! bindings, cursors, ...), how the user domain is merged over the global
@@ -816,7 +816,7 @@ pub const BellMode = enum(u8) { visual = 0, sound = 1, none = 2, _ };
 // Loading and converting.
 
 /// Install locations of a default `./configure` (PKGDATADIR, PIXMAPDIR).
-pub const default_pkgdatadir = "/usr/local/share/WindowMaker";
+pub const default_pkgdatadir = "/usr/local/share/waystep";
 pub const default_pixmapdir = "/usr/local/share/pixmaps";
 
 pub const ImageUse = enum { texture, cursor_bitmap };
@@ -946,7 +946,7 @@ pub const Defaults = struct {
         d.* = undefined;
     }
 
-    /// Loads the WindowMaker domain (the user file merged over the global
+    /// Loads the Settings domain (the user file merged over the global
     /// one) and converts every option, as Window Maker does at startup.
     pub fn load(gpa: Allocator, io: Io, opts: Options, global_path: ?[]const u8, user_path: []const u8) !Defaults {
         var d = try init(gpa, opts);
@@ -1003,19 +1003,19 @@ pub const Defaults = struct {
         return changes;
     }
 
-    /// The WindowMaker part of wDefaultsCheckDomains, for when the user
+    /// The Settings part of wDefaultsCheckDomains, for when the user
     /// file changed: re-reads both files and applies the result. Returns
     /// null, keeping everything, when the user file is missing or invalid.
     pub fn reloadFromFiles(d: *Defaults, io: Io, global_path: ?[]const u8, user_path: []const u8) !?Changes {
         var shared = if (global_path) |g| try readGlobalDomain(d.gpa, io, g, true, d.opts.warn) else null;
         defer if (shared) |p| p.release();
         var dict = try readDomainFile(d.gpa, io, user_path, d.opts.warn) orelse {
-            warnf(d.opts.warn, "could not load domain {s} from user defaults database", .{"WindowMaker"});
+            warnf(d.opts.warn, "could not load domain {s} from user defaults database", .{"Settings"});
             return null;
         };
         defer dict.release();
         if (!dict.isDictionary()) {
-            warnf(d.opts.warn, "Domain {s} ({s}) of defaults database is corrupted!", .{ "WindowMaker", user_path });
+            warnf(d.opts.warn, "Domain {s} ({s}) of defaults database is corrupted!", .{ "Settings", user_path });
             return null;
         }
         if (shared) |s| {
@@ -1536,7 +1536,7 @@ fn direction(ch: u8) GradientDirection {
 }
 
 /// defaults.c's getBool: y, n, yes or no in any case, else any integer
-/// (non-zero is true). Unlike WMWindowAttributes, "t" and "true" fail.
+/// (non-zero is true). Unlike WindowAttributes, "t" and "true" fail.
 fn parseBool(s: []const u8) ?bool {
     if ((s.len == 1 and (s[0] == 'y' or s[0] == 'Y')) or std.ascii.eqlIgnoreCase(s, "YES")) return true;
     if ((s.len == 1 and (s[0] == 'n' or s[0] == 'N')) or std.ascii.eqlIgnoreCase(s, "NO")) return false;
@@ -1706,8 +1706,8 @@ pub fn writeDomain(gpa: Allocator, io: Io, dict: *const PropList, global_path: ?
 /// The stock domain files, before installation substitutes their
 /// placeholders (#pkgdatadir#, #pixmapdir#, #extension#).
 pub const stock = struct {
-    pub const window_maker_in = @embedFile("defaults/WindowMaker.in");
-    pub const window_attributes_in = @embedFile("defaults/WMWindowAttributes.in");
+    pub const settings_in = @embedFile("defaults/Settings.in");
+    pub const window_attributes_in = @embedFile("defaults/WindowAttributes.in");
 };
 
 // Tests.
@@ -1773,9 +1773,9 @@ test "key bindings" {
     try testing.expectError(error.InvalidKeysym, parseShortcut(map, "Mod1+NoSuchKey"));
 }
 
-/// The stock WindowMaker.in with its placeholders filled in.
+/// The stock Settings.in with its placeholders filled in.
 fn stockDomain(gpa: Allocator) !*PropList {
-    const text = try substitutePlaceholders(gpa, stock.window_maker_in, &.{
+    const text = try substitutePlaceholders(gpa, stock.settings_in, &.{
         .{ "#pkgdatadir#", default_pkgdatadir },
         .{ "#pixmapdir#", default_pixmapdir },
     });
@@ -1783,7 +1783,7 @@ fn stockDomain(gpa: Allocator) !*PropList {
     return proplist.parse(gpa, text, null);
 }
 
-test "the option table matches the stock WindowMaker domain" {
+test "the option table matches the stock Settings domain" {
     const gpa = testing.allocator;
     var d = try Defaults.init(gpa, .{ .screen_width = 1024, .screen_height = 768 });
     defer d.deinit();
@@ -1839,9 +1839,9 @@ test "converting the stock domain, a user domain and a reload" {
     defer tmp.cleanup();
     const global = try stockDomain(gpa);
     defer global.release();
-    try global.writeToFile(io, tmp.dir, "global/WindowMaker");
+    try global.writeToFile(io, tmp.dir, "global/Settings");
     try tmp.dir.createDirPath(io, "user");
-    try tmp.dir.writeFile(io, .{ .sub_path = "user/WindowMaker", .data =
+    try tmp.dir.writeFile(io, .{ .sub_path = "user/Settings", .data =
         \\{
         \\  focusmode = sloppy;
         \\  IconPosition = TRV;
@@ -1861,9 +1861,9 @@ test "converting the stock domain, a user domain and a reload" {
         \\  IconSize = "-5";
         \\}
     });
-    const gpath = try tmp.dir.realPathFileAlloc(io, "global/WindowMaker", gpa);
+    const gpath = try tmp.dir.realPathFileAlloc(io, "global/Settings", gpa);
     defer gpa.free(gpath);
-    const upath = try tmp.dir.realPathFileAlloc(io, "user/WindowMaker", gpa);
+    const upath = try tmp.dir.realPathFileAlloc(io, "user/Settings", gpa);
     defer gpa.free(upath);
 
     var d = try Defaults.load(gpa, io, .{ .screen_width = 1024, .screen_height = 768, .warn = ignoreWarning }, gpath, upath);
@@ -1898,12 +1898,12 @@ test "converting the stock domain, a user domain and a reload" {
     // A non-string font uses the default's text, quotes included.
     try testing.expectEqualStrings("\"Sans:pixelsize=12\"", d.font("MenuTextFont"));
     try testing.expectEqualStrings("Sans:bold:pixelsize=12", d.font("WindowTitleFont"));
-    try testing.expectEqualStrings("~/pixmaps:/usr/local/share/WindowMaker/Pixmaps:" ++
-        "/usr/local/share/WindowMaker/Backgrounds:/usr/local/share/pixmaps", d.pathList("PixmapPath"));
+    try testing.expectEqualStrings("~/pixmaps:/usr/local/share/waystep/Pixmaps:" ++
+        "/usr/local/share/waystep/Backgrounds:/usr/local/share/pixmaps", d.pathList("PixmapPath"));
     try testing.expectEqual(Cursor{ .builtin = 68 }, d.cursor("NormalCursor").?);
 
     // Reload: only changed options convert; removed ones keep their value.
-    try tmp.dir.writeFile(io, .{ .sub_path = "user/WindowMaker", .data = "{FocusMode = Manual; RaiseDelay = 7;}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "user/Settings", .data = "{FocusMode = Manual; RaiseDelay = 7;}" });
     const changes = (try d.reloadFromFiles(io, gpath, upath)).?;
     try testing.expect(changed(changes, "RaiseDelay"));
     try testing.expect(changed(changes, "IconPosition")); // back to the global blh
@@ -1913,6 +1913,6 @@ test "converting the stock domain, a user domain and a reload" {
     // FocusMode is read only at startup, so it stays sloppy.
     try testing.expectEqual(FocusMode.sloppy, d.enumeration("FocusMode", FocusMode));
 
-    try tmp.dir.writeFile(io, .{ .sub_path = "user/WindowMaker", .data = "(not a dictionary)" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "user/Settings", .data = "(not a dictionary)" });
     try testing.expect(try d.reloadFromFiles(io, gpath, upath) == null);
 }

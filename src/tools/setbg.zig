@@ -1,6 +1,6 @@
 //! waystep-setbg: wmsetbg's options (util/wmsetbg.c) for setting the
 //! workspace background. waystep draws the background itself from the
-//! WindowMaker domain, so this only writes WorkspaceBack (or, with -w,
+//! Settings domain, so this only writes WorkspaceBack (or, with -w,
 //! WorkspaceSpecificBack) and SmoothWorkspaceBack, as `wmsetbg -u` does
 //! through wdwrite; the running compositor reloads the domain and redraws.
 //! Without -u the background is saved as well, since there is no root
@@ -30,7 +30,7 @@ fn printHelp(ctx: *Ctx) void {
         \\ -s, --scale                   scale  image (default)
         \\ -a, --maxscale                scale  image and keep aspect ratio
         \\ -f, --fillscale               scale  image to fill screen and keep aspect ratio
-        \\ -u, --update-wmaker           update WindowMaker domain database (always done)
+        \\ -u, --update-wmaker           update Settings domain database (always done)
         \\ -D, --update-domain <domain>  update <domain> database
         \\ -c, --colors <cpc>            ignored
         \\ -p, --parse <texture>         proplist style texture specification
@@ -89,7 +89,7 @@ fn updateDomain(ctx: *Ctx, domain: []const u8, key: []const u8, texture: []const
     return wdefaults.writeKey(ctx, domain, key, texture);
 }
 
-/// changeTextureForWorkspace: sets item `workspace` of the WindowMaker
+/// changeTextureForWorkspace: sets item `workspace` of the Settings
 /// domain's WorkspaceSpecificBack. Past the end it pads with empty
 /// textures up to one before `workspace`, as wmsetbg does.
 fn changeTextureForWorkspace(ctx: *Ctx, domain: []const u8, texture: []const u8, workspace: usize, smooth: bool) !u8 {
@@ -102,7 +102,7 @@ fn changeTextureForWorkspace(ctx: *Ctx, domain: []const u8, texture: []const u8,
         else => return e,
     };
     defer val.release();
-    var array = try valueForKey(ctx, "WindowMaker", "WorkspaceSpecificBack") orelse try PropList.createArray(gpa);
+    var array = try valueForKey(ctx, "Settings", "WorkspaceSpecificBack") orelse try PropList.createArray(gpa);
     defer array.release();
     if (!array.isArray()) {
         array.release();
@@ -142,7 +142,7 @@ pub fn run(ctx: *Ctx, args: []const []const u8) !u8 {
     var style: []const u8 = "spixmap";
     var back_color: []const u8 = "gray20";
     var image_name: ?[]const u8 = null;
-    var domain: []const u8 = "WindowMaker";
+    var domain: []const u8 = "Settings";
     var texture: ?[]const u8 = null;
     var workspace: i32 = -1;
     var smooth = false;
@@ -261,7 +261,7 @@ test "an image becomes WorkspaceBack, found on PixmapPath or made absolute" {
     try t.putDir(".local/share/waystep/Backgrounds");
     try t.put(".local/share/waystep/Backgrounds/sky.jpg", "");
     try testing.expectEqual(0, try run(&t.ctx, &.{ "-u", "-t", "sky.jpg", "-b", "black" }));
-    try t.expectFile(".config/waystep/WindowMaker",
+    try t.expectFile(".config/waystep/Settings",
         \\{
         \\  SmoothWorkspaceBack = NO;
         \\  WorkspaceBack = (tpixmap, sky.jpg, black);
@@ -272,7 +272,7 @@ test "an image becomes WorkspaceBack, found on PixmapPath or made absolute" {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd = buf[0..try std.process.currentPath(testing.io, &buf)];
     try testing.expectEqual(0, try run(&t.ctx, &.{ "-S", "--fillscale", "nowhere.png" }));
-    const dict = try common.proplist.parseFile(testing.allocator, testing.io, t.tmp.dir, ".config/waystep/WindowMaker", null);
+    const dict = try common.proplist.parseFile(testing.allocator, testing.io, t.tmp.dir, ".config/waystep/Settings", null);
     defer dict.release();
     try testing.expectEqualStrings("YES", common.str(dict.getStr("SmoothWorkspaceBack")).?);
     const back = dict.getStr("WorkspaceBack").?;
@@ -287,10 +287,10 @@ test "-w sets one workspace's background, padding as wmsetbg does" {
     try t.init();
     defer t.deinit();
     try t.putDir(".config/waystep");
-    try t.put(".config/waystep/WindowMaker", "{ SmoothWorkspaceBack = yes; WorkspaceSpecificBack = ((solid, red)); }");
+    try t.put(".config/waystep/Settings", "{ SmoothWorkspaceBack = yes; WorkspaceSpecificBack = ((solid, red)); }");
     try testing.expectEqual(0, try run(&t.ctx, &.{ "-w", "3", "-p", "(solid, blue)" }));
     try testing.expectEqual(0, try run(&t.ctx, &.{ "-w", "0", "-p", "(solid, green)" }));
-    const dict = try common.proplist.parseFile(testing.allocator, testing.io, t.tmp.dir, ".config/waystep/WindowMaker", null);
+    const dict = try common.proplist.parseFile(testing.allocator, testing.io, t.tmp.dir, ".config/waystep/Settings", null);
     defer dict.release();
     const want = try common.proplist.parse(testing.allocator, "((solid, green), (), (solid, blue))", null);
     defer want.release();

@@ -1,6 +1,6 @@
 //! waystep-setstyle (util/setstyle.c): merges a style file or a theme
 //! pack (a directory with a `style` file, such as Foo.themed) into the
-//! user's WindowMaker domain. A running waystep sees the file change and
+//! user's Settings domain. A running waystep sees the file change and
 //! applies it, as Window Maker does on the Reconfigure message. Style
 //! options the style leaves out are removed first, so they return to
 //! their defaults instead of keeping an earlier style's values.
@@ -227,10 +227,10 @@ pub fn run(ctx: *Ctx, args: []const []const u8) !u8 {
     const saved = common.setCaseSensitive(false);
     defer _ = common.setCaseSensitive(saved);
 
-    const path = try ctx.userPath("WindowMaker");
+    const path = try ctx.userPath("Settings");
     defer gpa.free(path);
-    const prop = ctx.readDomain("WindowMaker", path) orelse {
-        ctx.print("{s}: could not load WindowMaker configuration file \"{s}\".\n", .{ ctx.prog, path });
+    const prop = ctx.readDomain("Settings", path) orelse {
+        ctx.print("{s}: could not load configuration file \"{s}\".\n", .{ ctx.prog, path });
         return 1;
     };
     defer prop.release();
@@ -282,7 +282,7 @@ pub fn run(ctx: *Ctx, args: []const []const u8) !u8 {
     for (ignore.items) |name| style.removeStr(name);
 
     if (!prop.isDictionary()) {
-        ctx.print("{s}: could not load WindowMaker configuration file \"{s}\".\n", .{ ctx.prog, path });
+        ctx.print("{s}: could not load configuration file \"{s}\".\n", .{ ctx.prog, path });
         return 1;
     }
     // Unlike Window Maker, a style option the style leaves out goes back to
@@ -302,12 +302,12 @@ pub fn run(ctx: *Ctx, args: []const []const u8) !u8 {
 
 const testing = std.testing;
 
-test "a style merges into the user's WindowMaker domain, filling in what old styles lack" {
+test "a style merges into the user's Settings domain, filling in what old styles lack" {
     var t: common.TestHome = undefined;
     try t.init();
     defer t.deinit();
     try t.putDir(".config/waystep");
-    try t.put(".config/waystep/WindowMaker", "{ IconSize = 64; FTitleBack = (solid, red); }");
+    try t.put(".config/waystep/Settings", "{ IconSize = 64; FTitleBack = (solid, red); }");
     try t.put("old.style",
         \\{ FTitleBack = (dgradient, "#102030", "#305070"); FTitleColor = white;
         \\  UTitleBack = (solid, gray); WindowTitleFont = "-*-helvetica-bold-r-normal-*-12-*-*-*-*-*-*-*";
@@ -317,7 +317,7 @@ test "a style merges into the user's WindowMaker domain, filling in what old sty
     defer testing.allocator.free(file);
     try testing.expectEqual(0, try run(&t.ctx, &.{ "--no-cursors", file }));
     // What Window Maker's setstyle writes for the same files.
-    try t.expectFile(".config/waystep/WindowMaker",
+    try t.expectFile(".config/waystep/Settings",
         \\{
         \\  FTitleColor = white;
         \\  ResizebarBack = (solid, gray);
@@ -339,7 +339,7 @@ test "style options a style leaves out return to their defaults, unless ignored"
     try t.init();
     defer t.deinit();
     try t.putDir(".config/waystep");
-    try t.put(".config/waystep/WindowMaker", "{ IconSize = 64; }");
+    try t.put(".config/waystep/Settings", "{ IconSize = 64; }");
     try t.put("grey.style",
         \\{ FrameBorderColor = "#b6b6b3"; FrameFocusedBorderColor = "#b6b6b3";
         \\  MenuTextFont = Cantarell; MenuStyle = flat; }
@@ -351,7 +351,7 @@ test "style options a style leaves out return to their defaults, unless ignored"
     defer testing.allocator.free(plain);
     try testing.expectEqual(0, try run(&t.ctx, &.{grey}));
     try testing.expectEqual(0, try run(&t.ctx, &.{ "--no-fonts", "--ignore", "framefocusedbordercolor", plain }));
-    try t.expectFile(".config/waystep/WindowMaker",
+    try t.expectFile(".config/waystep/Settings",
         \\{
         \\  FTitleColor = white;
         \\  MenuStyle = normal;
@@ -369,7 +369,7 @@ test "a theme pack's files are referred to inside the pack, with ~ for HOME" {
     try t.init();
     defer t.deinit();
     try t.putDir(".config/waystep");
-    try t.put(".config/waystep/WindowMaker", "{}");
+    try t.put(".config/waystep/Settings", "{}");
     try t.putDir("themes/Blue.themed");
     try t.put("themes/Blue.themed/style",
         \\{ WorkspaceBack = (spixmap, back.png, black); MenuStyle = flat;
@@ -381,7 +381,7 @@ test "a theme pack's files are referred to inside the pack, with ~ for HOME" {
     defer testing.allocator.free(pack);
     try testing.expectEqual(0, try run(&t.ctx, &.{ "--ignore", "MenuTextFont", pack }));
     // What Window Maker's setstyle writes for the same pack.
-    try t.expectFile(".config/waystep/WindowMaker",
+    try t.expectFile(".config/waystep/Settings",
         \\{
         \\  MenuStyle = flat;
         \\  ResizebarBack = (solid, black);
@@ -401,12 +401,12 @@ test "a theme pack's files are referred to inside the pack, with ~ for HOME" {
 
     // Outside HOME the real path is kept.
     try t.env.put("HOME", "/nonexistent");
-    try t.put(".config/waystep/WindowMaker", "{}");
+    try t.put(".config/waystep/Settings", "{}");
     const config_home = try t.sub("@H@/.config");
     defer testing.allocator.free(config_home);
     try t.env.put("XDG_CONFIG_HOME", config_home);
     try testing.expectEqual(0, try run(&t.ctx, &.{pack}));
-    const merged = try t.get(".config/waystep/WindowMaker");
+    const merged = try t.get(".config/waystep/Settings");
     defer testing.allocator.free(merged);
     const real = try t.sub("\"@H@/themes/Blue.themed/back.png\"");
     defer testing.allocator.free(real);

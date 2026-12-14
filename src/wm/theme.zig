@@ -126,7 +126,7 @@ pub const Theme = struct {
         return t;
     }
 
-    /// The look the WindowMaker domain sets (the screen and preference
+    /// The look the Settings domain sets (the screen and preference
     /// fields wReadDefaults' update functions fill). Pixmap and textured
     /// gradient textures load their image through `loader`; one that does
     /// not load keeps the stock texture.
@@ -302,7 +302,7 @@ test "stock theme values" {
     try std.testing.expectEqual(raster.Color.rgb(0x66, 0x66, 0x66), t.title_textures[@backingInt(State.pfocused)].normal);
 }
 
-test "the look comes from the WindowMaker domain" {
+test "the look comes from the Settings domain" {
     const gpa = std.testing.allocator;
     const proplist = @import("../config/proplist.zig");
     var d = try defaults.Defaults.init(gpa, .{ .screen_width = 1024, .screen_height = 768 });

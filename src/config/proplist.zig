@@ -534,7 +534,7 @@ pub const PropList = struct {
 
 /// ISSTRINGABLE, plus '$': WINGs writes strings with '$' unquoted
 /// (noquote) but cannot read them back, so a workspace named "x$y" made
-/// the whole WMState file unreadable.
+/// the whole State file unreadable.
 fn isStringable(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '/' or c == '+' or c == '$';
 }

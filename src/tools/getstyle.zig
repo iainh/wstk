@@ -1,5 +1,5 @@
 //! waystep-getstyle (util/getstyle.c): prints the style options of the
-//! WindowMaker domain (the user's merged over the global one), writes them
+//! Settings domain (the user's merged over the global one), writes them
 //! to a file, or makes a theme pack of them, with the images they use, in
 //! $XDG_DATA_HOME/waystep/Themes/NAME.themed.
 
@@ -158,14 +158,14 @@ pub fn run(ctx: *Ctx, args: []const []const u8) !u8 {
     const saved = common.setCaseSensitive(false);
     defer _ = common.setCaseSensitive(saved);
 
-    const path = try ctx.userPath("WindowMaker");
+    const path = try ctx.userPath("Settings");
     defer gpa.free(path);
-    var prop = ctx.readDomain("WindowMaker", path) orelse {
-        ctx.print("{s}: could not load WindowMaker configuration file \"{s}\".\n", .{ ctx.prog, path });
+    var prop = ctx.readDomain("Settings", path) orelse {
+        ctx.print("{s}: could not load configuration file \"{s}\".\n", .{ ctx.prog, path });
         return 1;
     };
     defer prop.release();
-    const global_path = try ctx.globalPath("WindowMaker");
+    const global_path = try ctx.globalPath("Settings");
     defer gpa.free(global_path);
     if (ctx.read(global_path)) |global| {
         if (global.isDictionary() and prop.isDictionary()) {
@@ -175,7 +175,7 @@ pub fn run(ctx: *Ctx, args: []const []const u8) !u8 {
         } else global.release();
     }
     if (!prop.isDictionary()) {
-        ctx.print("{s}: could not load WindowMaker configuration file \"{s}\".\n", .{ ctx.prog, path });
+        ctx.print("{s}: could not load configuration file \"{s}\".\n", .{ ctx.prog, path });
         return 1;
     }
 
@@ -223,9 +223,9 @@ test "the style options come from the user domain over the global one" {
     try t.init();
     defer t.deinit();
     try t.putDir("etc/waystep");
-    try t.put("etc/waystep/WindowMaker", "{ FTitleColor = black; MenuStyle = normal; IconSize = 64; WorkspaceBack = (solid, red); }");
+    try t.put("etc/waystep/Settings", "{ FTitleColor = black; MenuStyle = normal; IconSize = 64; WorkspaceBack = (solid, red); }");
     try t.putDir(".config/waystep");
-    try t.put(".config/waystep/WindowMaker",
+    try t.put(".config/waystep/Settings",
         \\{ ftitlecolor = white; WindowTitleFont = "-*-helvetica-bold-r-normal-*-12-*-*-*-*-*-*-*"; }
     );
     try testing.expectEqual(0, try run(&t.ctx, &.{}));
@@ -257,7 +257,7 @@ test "a theme pack copies the images into the data directory" {
     try t.put("pics/back.png", "BACK");
     try t.putDir(".local/share/waystep/Backgrounds");
     try t.put(".local/share/waystep/Backgrounds/tile.png", "TILE");
-    try t.put(".config/waystep/WindowMaker",
+    try t.put(".config/waystep/Settings",
         \\{ WorkspaceBack = (spixmap, "~/pics/back.png", black);
         \\  FTitleBack = (tpixmap, tile.png, gray); UTitleBack = (tpixmap, missing.png, gray); }
     );
