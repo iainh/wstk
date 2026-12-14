@@ -216,6 +216,44 @@ pub fn output(p: *const Paint, dst: []u8) void {
     }
 }
 
+/// Makes `hole` of `dst`, a finished `output`, transparent, so a surface
+/// placed below the window shows through it, such as a web page. `hole`
+/// is in device pixels; `keep` are logical rectangles painted over the
+/// hole, such as a pop-up menu given to `flush`, which stay as they are.
+pub fn punch(p: *const Paint, dst: []u8, hole: Canvas.Clip, keep: []const Rect) void {
+    const dw: i32 = @intCast(p.deviceWidth());
+    const dh: i32 = @intCast(p.deviceHeight());
+    const dcv: Canvas = .{ .width = 0, .height = 0, .pixels = &.{}, .scale = p.scale };
+    const x0: i32 = @max(hole.x0, 0);
+    const x1: i32 = @min(hole.x1, dw);
+    var y: i32 = @max(hole.y0, 0);
+    while (y < @min(hole.y1, dh)) : (y += 1) {
+        var x: i32 = x0;
+        while (x < x1) {
+            // The next run of pixels on this row that no `keep` covers.
+            var end: i32 = x1;
+            var covered = false;
+            for (keep) |k| {
+                const kx0 = dcv.dev(k.x);
+                const kx1 = dcv.dev(k.x + k.w);
+                if (y < dcv.dev(k.y) or y >= dcv.dev(k.y + k.h) or kx1 <= x) continue;
+                if (kx0 <= x) {
+                    covered = true;
+                    end = kx1;
+                    break;
+                }
+                end = @min(end, kx0);
+            }
+            if (!covered) {
+                const row: usize = @intCast(y * dw);
+                // Premultiplied: transparent is all zero.
+                @memset(dst[(row + @as(usize, @intCast(x))) * 4 .. (row + @as(usize, @intCast(@min(end, x1)))) * 4], 0);
+            }
+            x = @min(end, x1);
+        }
+    }
+}
+
 /// `img` scaled to the logical `r` on `pixels` (`w` x `h` device pixels
 /// at `scale`), inside the logical `clip`, its alpha blended.
 fn blit(p: *Paint, pixels: []u8, w: u32, h: u32, scale: f32, img: *raster.Image, r: Rect, clip: ?Canvas.Clip) void {
@@ -313,5 +351,48 @@ test "a picture in a view lands at the view's place, inside its clip, at any sca
             try std.testing.expectEqual(@as(u8, if (dark) 0 else 0xff), dst[o]);
         };
         cache.sweep();
+    }
+}
+
+test "a hole is transparent except under what was painted over it" {
+    const gpa = std.testing.allocator;
+    var cache: ImageCache = .{ .gpa = gpa };
+    defer cache.deinit();
+    // 10 x 10 logical at 1.5 is 15 x 15 device pixels.
+    var p = try Paint.init(gpa, 10, 10, 1.5, &cache);
+    defer p.deinit();
+    const dst = try gpa.alloc(u8, 15 * 15 * 4);
+    defer gpa.free(dst);
+    p.flush(null);
+    p.output(dst);
+    // A menu from logical (3, 3) to (5, 5) covers device 5 to 8, as
+    // flush rounds it; a strip from (7, 0) to (17, 2) covers device x 11
+    // on and rows 0 to 3.
+    p.punch(dst, .{ .x0 = 2, .y0 = 2, .x1 = 12, .y1 = 12 }, &.{
+        .{ .x = 3, .y = 3, .w = 2, .h = 2 },
+        .{ .x = 7, .y = 0, .w = 10, .h = 2 },
+    });
+    const Expect = enum { clear, solid };
+    const cases = [_]struct { x: usize, y: usize, e: Expect }{
+        .{ .x = 2, .y = 2, .e = .clear },
+        .{ .x = 11, .y = 11, .e = .clear },
+        .{ .x = 12, .y = 12, .e = .solid }, // past the hole
+        .{ .x = 1, .y = 5, .e = .solid },
+        .{ .x = 5, .y = 5, .e = .solid }, // under the menu
+        .{ .x = 7, .y = 7, .e = .solid },
+        .{ .x = 8, .y = 8, .e = .clear },
+        .{ .x = 4, .y = 6, .e = .clear }, // beside the menu on its rows
+        .{ .x = 9, .y = 6, .e = .clear },
+        .{ .x = 10, .y = 2, .e = .clear }, // before the strip
+        .{ .x = 11, .y = 2, .e = .solid }, // under the strip
+        .{ .x = 11, .y = 3, .e = .clear }, // below the strip
+    };
+    for (cases) |k| {
+        const px = dst[(k.y * 15 + k.x) * 4 ..][0..4].*;
+        const want: [4]u8 = if (k.e == .clear) .{ 0, 0, 0, 0 } else .{ 0xff, 0xff, 0xff, 0xff };
+        std.testing.expectEqual(want, px) catch |err| {
+            std.debug.print("pixel ({d}, {d})\n", .{ k.x, k.y });
+            return err;
+        };
     }
 }

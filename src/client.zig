@@ -25,7 +25,8 @@
 //!
 //! The program's "c" module must include the client headers of
 //! xdg-shell, xdg-decoration, viewporter, fractional-scale, cursor-shape
-//! and xdg-activation, and link their glue code.
+//! and xdg-activation, and link their glue code. With linux-dmabuf-v1's
+//! too, the toolkit also shows buffers the GPU made (see `Dmabuf`).
 
 const std = @import("std");
 const c = @import("c");
@@ -115,6 +116,144 @@ pub const Hook = struct {
     /// After each poll, even one that timed out or was interrupted: the
     /// descriptors `prepare` gave, with their `revents` filled in.
     dispatch: *const fn (ctx: *anyopaque, fds: []const c.struct_pollfd) void,
+};
+
+/// The program's "c" module has linux-dmabuf-v1's client header.
+const has_dmabuf = @hasDecl(c, "zwp_linux_dmabuf_v1_interface");
+
+/// Buffers the GPU made, shown by the compositor without a copy
+/// (zwp_linux_dmabuf_v1, version 4 or later): what it accepts, and
+/// `Display.dmabufBuffer` to wrap one in a wl_buffer.
+pub const Dmabuf = struct {
+    pub const Format = struct { fourcc: u32, modifier: u64 };
+
+    pub const Tranche = struct {
+        /// The device to allocate buffers in these formats on (a dev_t).
+        device: u64,
+        /// The compositor can put such a buffer straight on the screen.
+        scanout: bool,
+        formats: []const Format,
+    };
+
+    /// What the compositor accepts, its preferred tranches first.
+    pub const Feedback = struct {
+        /// The device the compositor composites with (a dev_t).
+        main_device: u64 = 0,
+        tranches: []const Tranche = &.{},
+    };
+
+    pub const Plane = struct { fd: i32, offset: u32, stride: u32 };
+};
+
+/// One zwp_linux_dmabuf_feedback_v1, its batches of events gathered into
+/// `current`.
+const FeedbackReader = struct {
+    proxy: *anyopaque,
+    current: Dmabuf.Feedback = .{},
+    /// Told when `current` changes.
+    changed: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, fb: *const Dmabuf.Feedback) void } = null,
+    /// The format table, mapped, kept from batch to batch.
+    table: []align(std.heap.page_size_min) const u8 = &.{},
+    // The batch being read.
+    main_device: u64 = 0,
+    tranches: std.ArrayList(Dmabuf.Tranche) = .empty,
+    device: u64 = 0,
+    scanout: bool = false,
+    formats: std.ArrayList(Dmabuf.Format) = .empty,
+
+    fn create(proxy: *anyopaque) ?*FeedbackReader {
+        const r = gpa.create(FeedbackReader) catch return null;
+        r.* = .{ .proxy = proxy };
+        _ = c.zwp_linux_dmabuf_feedback_v1_add_listener(@ptrCast(proxy), &listener, r);
+        return r;
+    }
+
+    fn destroy(r: *FeedbackReader) void {
+        c.zwp_linux_dmabuf_feedback_v1_destroy(@ptrCast(r.proxy));
+        freeTranches(r.current.tranches);
+        freeTranches(r.tranches.items);
+        r.tranches.deinit(gpa);
+        r.formats.deinit(gpa);
+        if (r.table.len > 0) _ = c.munmap(@constCast(r.table.ptr), r.table.len);
+        gpa.destroy(r);
+    }
+
+    fn freeTranches(ts: []const Dmabuf.Tranche) void {
+        for (ts) |t| gpa.free(t.formats);
+        if (ts.len > 0) gpa.free(ts);
+    }
+
+    fn dev(a: ?*c.struct_wl_array) u64 {
+        const arr = a orelse return 0;
+        if (arr.size < 8) return 0;
+        return std.mem.readInt(u64, @as([*]const u8, @ptrCast(arr.data))[0..8], .little);
+    }
+
+    const listener: c.struct_zwp_linux_dmabuf_feedback_v1_listener = .{
+        .done = onDone,
+        .format_table = onFormatTable,
+        .main_device = onMainDevice,
+        .tranche_done = onTrancheDone,
+        .tranche_target_device = onTargetDevice,
+        .tranche_formats = onFormats,
+        .tranche_flags = onFlags,
+    };
+
+    fn onFormatTable(data: ?*anyopaque, _: ?*c.struct_zwp_linux_dmabuf_feedback_v1, fd: i32, size: u32) callconv(.c) void {
+        const r: *FeedbackReader = @ptrCast(@alignCast(data));
+        defer _ = c.close(fd);
+        if (r.table.len > 0) _ = c.munmap(@constCast(r.table.ptr), r.table.len);
+        r.table = &.{};
+        const p = c.mmap(null, size, c.PROT_READ, c.MAP_PRIVATE, fd, 0);
+        if (p == c.MAP_FAILED) return;
+        r.table = @as([*]align(std.heap.page_size_min) const u8, @ptrCast(@alignCast(p)))[0..size];
+    }
+
+    fn onMainDevice(data: ?*anyopaque, _: ?*c.struct_zwp_linux_dmabuf_feedback_v1, a: ?*c.struct_wl_array) callconv(.c) void {
+        const r: *FeedbackReader = @ptrCast(@alignCast(data));
+        r.main_device = dev(a);
+    }
+
+    fn onTargetDevice(data: ?*anyopaque, _: ?*c.struct_zwp_linux_dmabuf_feedback_v1, a: ?*c.struct_wl_array) callconv(.c) void {
+        const r: *FeedbackReader = @ptrCast(@alignCast(data));
+        r.device = dev(a);
+    }
+
+    fn onFlags(data: ?*anyopaque, _: ?*c.struct_zwp_linux_dmabuf_feedback_v1, flags: u32) callconv(.c) void {
+        const r: *FeedbackReader = @ptrCast(@alignCast(data));
+        r.scanout = flags & c.ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT != 0;
+    }
+
+    /// Indices into the format table, 16 bytes an entry: the fourcc, 4
+    /// bytes of padding and the modifier.
+    fn onFormats(data: ?*anyopaque, _: ?*c.struct_zwp_linux_dmabuf_feedback_v1, a: ?*c.struct_wl_array) callconv(.c) void {
+        const r: *FeedbackReader = @ptrCast(@alignCast(data));
+        const arr = a orelse return;
+        const idx = @as([*]const u16, @ptrCast(@alignCast(arr.data)))[0 .. arr.size / 2];
+        for (idx) |i| {
+            const off = @as(usize, i) * 16;
+            if (off + 16 > r.table.len) continue;
+            r.formats.append(gpa, .{
+                .fourcc = std.mem.readInt(u32, r.table[off..][0..4], .little),
+                .modifier = std.mem.readInt(u64, r.table[off + 8 ..][0..8], .little),
+            }) catch return;
+        }
+    }
+
+    fn onTrancheDone(data: ?*anyopaque, _: ?*c.struct_zwp_linux_dmabuf_feedback_v1) callconv(.c) void {
+        const r: *FeedbackReader = @ptrCast(@alignCast(data));
+        const formats = r.formats.toOwnedSlice(gpa) catch return;
+        r.tranches.append(gpa, .{ .device = r.device, .scanout = r.scanout, .formats = formats }) catch gpa.free(formats);
+        r.scanout = false;
+    }
+
+    fn onDone(data: ?*anyopaque, _: ?*c.struct_zwp_linux_dmabuf_feedback_v1) callconv(.c) void {
+        const r: *FeedbackReader = @ptrCast(@alignCast(data));
+        const tranches = r.tranches.toOwnedSlice(gpa) catch return;
+        freeTranches(r.current.tranches);
+        r.current = .{ .main_device = r.main_device, .tranches = tranches };
+        if (r.changed) |ch| ch.f(ch.ctx, &r.current);
+    }
 };
 
 /// A data offer: the clipboard's contents or a drag's, with its types.
@@ -228,6 +367,77 @@ const Source = struct {
     fn onAction(_: ?*anyopaque, _: ?*c.struct_wl_data_source, _: u32) callconv(.c) void {}
 };
 
+/// Content another program part draws into buffers of its own, such as a
+/// web page, shown in a rectangle of a window: a subsurface below the
+/// window, which leaves the rectangle transparent so it shows through.
+/// Whatever the window paints after `flush` over the rectangle, such as
+/// a pop-up menu, stays on top. It takes no input: the window's handler
+/// gets the pointer over it, and passes on what it likes.
+pub const Embedded = struct {
+    parent: *Surface,
+    wl: *c.struct_wl_surface,
+    sub: *c.struct_wl_subsurface,
+    viewport: ?*c.struct_wp_viewport = null,
+    /// Where it is in the window, laid out; empty hides it.
+    rect: ui.Rect = .{},
+    /// Told when the compositor is ready for the next buffer after one
+    /// `attach` showed, with the frame callback's time.
+    frame: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, time: u32) void } = null,
+
+    /// Moves it to `r` of the window, laid out, from the window's next
+    /// frame. Buffers for it are `deviceSize` pixels.
+    pub fn place(e: *Embedded, r: ui.Rect) void {
+        if (std.meta.eql(r, e.rect)) return;
+        e.rect = r;
+        e.parent.dirty = true;
+        if (r.w <= 0 or r.h <= 0) e.attach(null);
+    }
+
+    /// The size its buffers should be, in device pixels, for the window's
+    /// scale: its hole in the window, exactly.
+    pub fn deviceSize(e: *const Embedded) [2]i32 {
+        const k = e.parent.hole(e.rect);
+        return .{ k.x1 - k.x0, k.y1 - k.y0 };
+    }
+
+    /// Shows `buffer`, or nothing when null, damaged whole. A wl_buffer's
+    /// release says when the compositor is done with it.
+    pub fn attach(e: *Embedded, buffer: ?*c.struct_wl_buffer) void {
+        const s = e.parent;
+        c.wl_surface_attach(e.wl, buffer, 0, 0);
+        if (buffer != null) {
+            if (e.viewport) |v| {
+                c.wp_viewport_set_destination(v, @max(1, s.onScreen(e.rect.w)), @max(1, s.onScreen(e.rect.h)));
+            } else c.wl_surface_set_buffer_scale(e.wl, @intFromFloat(s.scale()));
+            c.wl_surface_damage_buffer(e.wl, 0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
+            const cb = c.wl_surface_frame(e.wl);
+            _ = c.wl_callback_add_listener(cb, &frame_listener, e);
+        }
+        c.wl_surface_commit(e.wl);
+    }
+
+    pub fn destroy(e: *Embedded) void {
+        const s = e.parent;
+        for (s.embeds.items, 0..) |x, i| if (x == e) {
+            _ = s.embeds.swapRemove(i);
+            break;
+        };
+        s.dirty = true;
+        if (e.viewport) |v| c.wp_viewport_destroy(v);
+        c.wl_subsurface_destroy(e.sub);
+        c.wl_surface_destroy(e.wl);
+        gpa.destroy(e);
+    }
+
+    const frame_listener: c.struct_wl_callback_listener = .{ .done = onFrameDone };
+
+    fn onFrameDone(data: ?*anyopaque, cb: ?*c.struct_wl_callback, time: u32) callconv(.c) void {
+        const e: *Embedded = @ptrCast(@alignCast(data));
+        c.wl_callback_destroy(cb);
+        if (e.frame) |f| f.f(f.ctx, time);
+    }
+};
+
 pub const Surface = struct {
     disp: *Display,
     handler: Handler,
@@ -261,6 +471,8 @@ pub const Surface = struct {
     buffers: [2]Buffer = .{ .{}, .{} },
     /// The window is active (has the keyboard).
     focused: bool = false,
+    /// See `embed`.
+    embeds: std.ArrayList(*Embedded) = .empty,
 
     const Buffer = struct {
         wl: ?*c.struct_wl_buffer = null,
@@ -379,8 +591,41 @@ pub const Surface = struct {
         };
     }
 
+    /// A new embedded surface in the window, hidden until `place`d.
+    pub fn embed(s: *Surface) !*Embedded {
+        const d = s.disp;
+        const sc = d.subcompositor orelse return error.NoSubcompositor;
+        const wls = c.wl_compositor_create_surface(d.compositor.?) orelse return error.NoSurface;
+        errdefer c.wl_surface_destroy(wls);
+        const sub = c.wl_subcompositor_get_subsurface(sc, wls, s.wl) orelse return error.NoSurface;
+        c.wl_subsurface_place_below(sub, s.wl);
+        // It shows its own buffers as they come, not with the window's.
+        c.wl_subsurface_set_desync(sub);
+        // An empty input region: the pointer goes through to the window.
+        const region = c.wl_compositor_create_region(d.compositor.?);
+        c.wl_surface_set_input_region(wls, region);
+        c.wl_region_destroy(region);
+        const e = try gpa.create(Embedded);
+        errdefer gpa.destroy(e);
+        e.* = .{ .parent = s, .wl = wls, .sub = sub };
+        if (s.viewport != null) if (d.viewporter) |vp| {
+            e.viewport = c.wp_viewporter_get_viewport(vp, wls);
+        };
+        try s.embeds.append(gpa, e);
+        return e;
+    }
+
+    /// `r` of the window, laid out, in the device pixels of its buffer, as
+    /// `flush` rounds it.
+    fn hole(s: *const Surface, r: ui.Rect) ui.Canvas.Clip {
+        const dcv: ui.Canvas = .{ .width = 0, .height = 0, .pixels = &.{}, .scale = s.scale() };
+        return .{ .x0 = dcv.dev(r.x), .y0 = dcv.dev(r.y), .x1 = dcv.dev(r.x + r.w), .y1 = dcv.dev(r.y + r.h) };
+    }
+
     pub fn destroy(s: *Surface) void {
         const d = s.disp;
+        while (s.embeds.items.len > 0) s.embeds.items[0].destroy();
+        s.embeds.deinit(gpa);
         if (d.pointer_focus == s) d.pointer_focus = null;
         if (d.keyboard_focus == s) d.keyboard_focus = null;
         if (d.dnd_focus == s) d.dnd_focus = null;
@@ -417,8 +662,21 @@ pub const Surface = struct {
         const sc = s.scale();
         var paint = ui.Paint.init(gpa, @intCast(@max(s.width, 1)), @intCast(@max(s.height, 1)), sc, &image_cache) catch return;
         defer paint.deinit();
-        paint.flush(s.handler.paint(s.handler.ctx, &paint));
-        if (s.handler.overlay) |f| if (f(s.handler.ctx, &paint)) |r| paint.flush(r);
+        // What is painted after the rest is flushed lies over embedded
+        // surfaces' holes.
+        var over: [2]ui.Rect = undefined;
+        var n_over: usize = 0;
+        const top = s.handler.paint(s.handler.ctx, &paint);
+        paint.flush(top);
+        if (top) |r| {
+            over[n_over] = r;
+            n_over += 1;
+        }
+        if (s.handler.overlay) |f| if (f(s.handler.ctx, &paint)) |r| {
+            paint.flush(r);
+            over[n_over] = r;
+            n_over += 1;
+        };
         s.showCursor();
         const lw = paint.width;
         const lh = paint.height;
@@ -426,6 +684,21 @@ pub const Surface = struct {
         const dh: i32 = @intCast(paint.deviceHeight());
         const buf = s.buffer(dw, dh) orelse return;
         paint.output(buf.data);
+        if (s.embeds.items.len > 0) {
+            // The holes are transparent, and the rest of the window
+            // opaque, so the compositor need not blend it.
+            const opaque_region = c.wl_compositor_create_region(s.disp.compositor.?);
+            defer c.wl_region_destroy(opaque_region);
+            c.wl_region_add(opaque_region, 0, 0, s.onScreen(@intCast(lw)), s.onScreen(@intCast(lh)));
+            for (s.embeds.items) |e| {
+                const r = e.rect;
+                c.wl_subsurface_set_position(e.sub, s.onScreen(r.x), s.onScreen(r.y));
+                if (r.w <= 0 or r.h <= 0) continue;
+                paint.punch(buf.data, s.hole(r), over[0..n_over]);
+                c.wl_region_subtract(opaque_region, s.onScreen(r.x), s.onScreen(r.y), s.onScreen(r.w), s.onScreen(r.h));
+            }
+            c.wl_surface_set_opaque_region(s.wl, opaque_region);
+        }
         c.wl_surface_attach(s.wl, buf.wl, 0, 0);
         if (s.viewport) |v| {
             c.wp_viewport_set_destination(v, s.onScreen(@intCast(lw)), s.onScreen(@intCast(lh)));
@@ -603,6 +876,11 @@ pub const Display = struct {
     cursor_shape_manager: ?*c.struct_wp_cursor_shape_manager_v1 = null,
     ddm: ?*c.struct_wl_data_device_manager = null,
     activation: ?*c.struct_xdg_activation_v1 = null,
+    subcompositor: ?*c.struct_wl_subcompositor = null,
+    /// zwp_linux_dmabuf_v1 and its default feedback, when the program
+    /// includes the protocol and the compositor offers version 4.
+    dmabuf: ?*anyopaque = null,
+    dmabuf_feedback: ?*FeedbackReader = null,
     data_device: ?*c.struct_wl_data_device = null,
     /// Every global the compositor offers, for those the program binds
     /// itself (see `global`).
@@ -688,8 +966,42 @@ pub const Display = struct {
             d.data_device = c.wl_data_device_manager_get_data_device(d.ddm.?, d.seat.?);
             _ = c.wl_data_device_add_listener(d.data_device.?, &data_device_listener, d);
         }
+        if (comptime has_dmabuf) if (d.dmabuf) |m| {
+            if (c.zwp_linux_dmabuf_v1_get_default_feedback(@ptrCast(m))) |fb| d.dmabuf_feedback = FeedbackReader.create(fb);
+        };
         _ = c.wl_display_roundtrip(display);
         return d;
+    }
+
+    // ---- buffers the GPU made ----
+
+    /// The formats the compositor takes as dmabufs, or null when it takes
+    /// none (or the program left out linux-dmabuf-v1): a headless
+    /// compositor drawing on the CPU, for one.
+    pub fn dmabufFeedback(d: *const Display) ?*const Dmabuf.Feedback {
+        const r = d.dmabuf_feedback orelse return null;
+        if (r.current.tranches.len == 0) return null;
+        return &r.current;
+    }
+
+    /// Tells `f` each time the compositor's formats change, as when a
+    /// window moves to a screen another GPU drives.
+    pub fn onDmabufFeedback(d: *Display, ctx: *anyopaque, f: *const fn (ctx: *anyopaque, fb: *const Dmabuf.Feedback) void) void {
+        const r = d.dmabuf_feedback orelse return;
+        r.changed = .{ .ctx = ctx, .f = f };
+    }
+
+    /// A wl_buffer for a dmabuf of `planes`, which stay the caller's to
+    /// close. Null when the compositor takes no dmabufs. The compositor
+    /// ends the connection if it cannot import the buffer, so pick a
+    /// format and modifier from `dmabufFeedback`.
+    pub fn dmabufBuffer(d: *Display, width: i32, height: i32, fourcc: u32, modifier: u64, planes: []const Dmabuf.Plane) ?*c.struct_wl_buffer {
+        if (comptime !has_dmabuf) return null;
+        const m = d.dmabuf orelse return null;
+        const params = c.zwp_linux_dmabuf_v1_create_params(@ptrCast(m)) orelse return null;
+        defer c.zwp_linux_buffer_params_v1_destroy(params);
+        for (planes, 0..) |p, i| c.zwp_linux_buffer_params_v1_add(params, p.fd, @intCast(i), p.offset, p.stride, @truncate(modifier >> 32), @truncate(modifier));
+        return c.zwp_linux_buffer_params_v1_create_immed(params, width, height, fourcc, 0);
     }
 
     /// The global offering `interface`, such as
@@ -1181,8 +1493,13 @@ pub const Display = struct {
         if (gpa.dupe(u8, iface)) |copy| {
             d.globals.append(gpa, .{ .name = name, .version = version, .interface = copy }) catch gpa.free(copy);
         } else |_| {}
+        if (comptime has_dmabuf) if (eql(u8, iface, "zwp_linux_dmabuf_v1") and version >= 4) {
+            d.dmabuf = bind(reg, name, &c.zwp_linux_dmabuf_v1_interface, 4);
+        };
         if (eql(u8, iface, "wl_compositor")) {
             d.compositor = @ptrCast(bind(reg, name, &c.wl_compositor_interface, @min(version, 6)));
+        } else if (eql(u8, iface, "wl_subcompositor")) {
+            d.subcompositor = @ptrCast(bind(reg, name, &c.wl_subcompositor_interface, 1));
         } else if (eql(u8, iface, "wl_shm")) {
             d.shm = @ptrCast(bind(reg, name, &c.wl_shm_interface, 1));
         } else if (eql(u8, iface, "wl_seat") and d.seat == null) {
