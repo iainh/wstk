@@ -66,7 +66,7 @@
 	IgnoreFocusClick = NO;
 	UseSaveUnders = NO;
 	OpaqueMove = YES;
-	OpaqueResize = NO;
+	OpaqueResize = YES;
 	OpaqueMoveResizeKeyboard = NO;
 	DisableAnimations = NO;
 	DontLinkWorkspaces = YES;
@@ -93,6 +93,8 @@
 	HelpBalloons = NO;
 	EdgeResistance = 30;
 	ResizeIncrement = 0;
+	ResizeEdgeWidth = 8;
+	ResizeSnapDistance = 10;
 	Attraction = NO;
 	DisableBlinking = NO;
 	SingleClickLaunch = NO;
