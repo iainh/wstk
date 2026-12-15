@@ -620,6 +620,13 @@ pub const options = [_]Option{
     .{ .key = "ScreenLockDelay", .default = "0", .kind = .int },
     .{ .key = "LockOnSuspend", .default = "YES", .kind = .boolean },
     .{ .key = "LockCommand", .default = "\"waystep-lock -f\"", .kind = .proplist },
+    // WayStep's own: suspending after idleness, and the power button and
+    // the laptop's lid, which WayStep takes from logind (idle.zig). Delays
+    // are in seconds; 0 never suspends.
+    .{ .key = "SuspendOnBatteryDelay", .default = "900", .kind = .int },
+    .{ .key = "SuspendOnACDelay", .default = "0", .kind = .int },
+    .{ .key = "PowerButtonAction", .default = "Suspend", .kind = .enumeration, .names = &power_actions },
+    .{ .key = "LidCloseAction", .default = "Suspend", .kind = .enumeration, .names = &power_actions },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -662,6 +669,14 @@ const scroll_methods = [_]EnumName{
     .{ .name = "TwoFinger", .value = 0 },
     .{ .name = "Edge", .value = 1 },
     .{ .name = "None", .value = 2 },
+};
+// idle.zig's power button and lid actions.
+const power_actions = [_]EnumName{
+    .{ .name = "Suspend", .value = 0 },
+    .{ .name = "Hibernate", .value = 1 },
+    .{ .name = "PowerOff", .value = 2 },
+    .{ .name = "Lock", .value = 3 },
+    .{ .name = "Nothing", .value = 4 },
 };
 const notification_positions = [_]EnumName{
     .{ .name = "TopRight", .value = 0 },
@@ -814,6 +829,7 @@ pub const DisplayPosition = enum(u8) {
 pub const WorkspaceBorder = packed struct(u8) { left_right: bool, top_bottom: bool, _: u6 = 0 };
 pub const DragMaximized = enum(u8) { move = 0, restore_geometry = 1, unmaximize = 2, no_move = 3, _ };
 pub const BellMode = enum(u8) { visual = 0, sound = 1, none = 2, _ };
+pub const PowerAction = enum(u8) { @"suspend" = 0, hibernate = 1, power_off = 2, lock = 3, nothing = 4, _ };
 
 // Loading and converting.
 
@@ -1808,7 +1824,8 @@ test "the option table matches the stock Settings domain" {
         "TouchpadScrollSpeed",  "TouchpadAcceleration",       "TouchpadMiddleEmulation", "TouchpadTapButtons",
         "Notifications",        "NotificationPosition",       "NotificationTimeout",     "NotificationDoNotDisturb",
         "ScreenBlankDelay",     "ScreenLock",                 "ScreenLockDelay",         "LockOnSuspend",
-        "LockCommand",
+        "LockCommand",          "SuspendOnBatteryDelay",      "SuspendOnACDelay",        "PowerButtonAction",
+        "LidCloseAction",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
