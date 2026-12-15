@@ -70,11 +70,11 @@
 	OpaqueMoveResizeKeyboard = NO;
 	DisableAnimations = NO;
 	DontLinkWorkspaces = YES;
-	WindowSnapping = NO;
+	WindowSnapping = YES;
 	SnapEdgeDetect = 1;
 	SnapCornerDetect = 10;
-	SnapToTopMaximizesFullscreen = NO;
-	DragMaximizedWindow = Move;
+	SnapToTopMaximizesFullscreen = YES;
+	DragMaximizedWindow = RestoreGeometry;
 	MoveHalfMaximizedWindowsBetweenScreens = NO;
 	AlternativeHalfMaximized = NO;
 	PointerWithHalfMaxWindows = NO;
