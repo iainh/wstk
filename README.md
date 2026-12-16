@@ -32,32 +32,41 @@ in `build.zig.zon`:
 zig fetch --save git+https://github.com/iainh/wstk#v0.1.0
 ```
 
-To build against a checkout of wstk instead, such as one with changes
-the program needs before they are released, run
-`zig build --fork=../wstk`.
-
-and, in `build.zig`, takes the `wstk` module and gives it a `c` module of
-its own, so the program and the toolkit see the same C types:
+In `build.zig` it takes the `wstk` module and gives it a `c` module of its
+own, so the program and the toolkit see the same C types:
 
 ```zig
+const wstk_build = @import("wstk");
 const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
-// c.h includes "render/raster/codec.h", fontconfig, FreeType,
-// xkbcommon, libpng, libjpeg and, for `client`, the Wayland client
-// protocol headers client.zig lists.
-tc.addIncludePath(wstk.path("src"));
+// c.h includes "wstk-client.h" first (or "wstk.h", for a program without
+// the toolkit's windows), then its own headers.
+wstk_build.addIncludes(wstk, tc);
 const toolkit = wstk.module("wstk");
 toolkit.addImport("c", c_mod);
 ```
 
-The module links the libraries `build.zig` lists and the image decoders
-(`src/render/raster/codec.c`), which a program links only when it loads
-images.
+`wstk-client.h` has the headers of the libraries wstk uses and of the
+Wayland client protocols `client` needs. wstk generates those protocols'
+headers and glue code, and also linux-dmabuf-v1, ext-session-lock-v1,
+xdg-output-unstable-v1 and alpha-modifier-v1, which a program includes
+when it uses them. For other protocols, `wstk_build.clientProtocols`
+generates the same.
+
+The module links the libraries `build.zig` lists, the protocols' glue
+code and the image decoders (`src/render/raster/codec.c`). The glue code
+and the decoders are static libraries, so a program links only the parts
+it uses.
+
+To build a program against a checkout of wstk instead of its release,
+such as one with changes it needs before they are released, run
+`zig build --fork=../wstk`.
 
 ## Testing
 
-You need Zig 0.17.1 and, found with pkg-config, xkbcommon, FreeType,
-fontconfig, libpng, libjpeg (or libjpeg-turbo), libtiff, libwebp, librsvg
-and libpulse's headers.
+You need Zig 0.17.1, `wayland-scanner` and, found with pkg-config,
+wayland-client, wayland-protocols, xkbcommon, FreeType, fontconfig,
+libpng, libjpeg (or libjpeg-turbo), libtiff, libwebp, librsvg and
+libpulse's headers.
 
 ```sh
 zig build test

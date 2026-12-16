@@ -1,0 +1,23 @@
+/* wstk.h and the Wayland client headers the toolkit's windows
+ * (client.zig) use. wstk generates these protocols' headers and links
+ * their glue code; it also generates linux-dmabuf-v1, ext-session-lock-v1,
+ * xdg-output-unstable-v1 and alpha-modifier-v1, which a program includes
+ * when it uses them. With linux-dmabuf-v1's header, client.zig also shows
+ * buffers the GPU made. */
+#ifndef WSTK_CLIENT_H
+#define WSTK_CLIENT_H
+
+/* For memfd_create and pipe2. Include this before any other header. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "wstk.h"
+#include <wayland-client.h>
+#include "xdg-shell-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
+#include "cursor-shape-v1-client-protocol.h"
+#include "xdg-activation-v1-client-protocol.h"
+
+#endif

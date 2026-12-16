@@ -8,9 +8,8 @@
 //! which is rooted here so that these files may import each other across
 //! src/, and links render/raster/codec.c and their libraries but libpulse,
 //! which a program that plays sounds links itself. The program
-//! provides the "c" module they import (the C headers they use:
-//! fontconfig, FreeType, xkbcommon, libpng, libjpeg, libpulse and
-//! render/raster/codec.h, with src/ on the include path).
+//! provides the "c" module they import, which includes wstk.h (or
+//! wstk-client.h, for `client`) and libpulse's header for `sound`.
 
 pub const ui = @import("ui/public.zig");
 /// Wayland windows for the client programs; needs the client protocol

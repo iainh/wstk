@@ -1,17 +1,40 @@
 const std = @import("std");
 
 /// Libraries wstk links (resolved with pkg-config). The "wstk" module links
-/// them; a program needs only the headers its "c" module includes.
-const system_libs = [_][]const u8{
+/// them, so a program lists only libraries of its own.
+const system_libs = header_libs ++ [_][]const u8{
+    // The image decoders (src/render/raster/codec.c).
+    "libtiff-4",
+    "libwebp",
+    "librsvg-2.0",
+};
+
+/// Libraries whose headers wstk.h and wstk-client.h include.
+const header_libs = [_][]const u8{
+    "wayland-client",
     "xkbcommon",
     "freetype2",
     "fontconfig",
     "libpng",
     "libjpeg",
-    // The image decoders (src/render/raster/codec.c).
-    "libtiff-4",
-    "libwebp",
-    "librsvg-2.0",
+};
+
+/// Wayland client protocols from wayland-protocols that wstk generates
+/// headers and glue code for: the ones client.zig needs, then ones its
+/// programs use, which their c.h includes when they do.
+const client_protocols = [_]struct { []const u8, []const u8 }{
+    .{ "stable/xdg-shell/xdg-shell.xml", "xdg-shell" },
+    .{ "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml", "xdg-decoration-unstable-v1" },
+    .{ "stable/viewporter/viewporter.xml", "viewporter" },
+    .{ "staging/fractional-scale/fractional-scale-v1.xml", "fractional-scale-v1" },
+    .{ "staging/cursor-shape/cursor-shape-v1.xml", "cursor-shape-v1" },
+    .{ "staging/xdg-activation/xdg-activation-v1.xml", "xdg-activation-v1" },
+    // cursor-shape's glue code refers to the tablet tool interface.
+    .{ "stable/tablet/tablet-v2.xml", "tablet-v2" },
+    .{ "stable/linux-dmabuf/linux-dmabuf-v1.xml", "linux-dmabuf-v1" },
+    .{ "staging/ext-session-lock/ext-session-lock-v1.xml", "ext-session-lock-v1" },
+    .{ "unstable/xdg-output/xdg-output-unstable-v1.xml", "xdg-output-unstable-v1" },
+    .{ "staging/alpha-modifier/alpha-modifier-v1.xml", "alpha-modifier-v1" },
 };
 
 /// wstk is the module "wstk", which programs build from source and give a
@@ -29,7 +52,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     tc.addIncludePath(b.path("src"));
-    for (system_libs) |lib| tc.linkSystemLibrary(lib, .{});
+    for (header_libs) |lib| tc.linkSystemLibrary(lib, .{});
     // libpulse's headers, for sound.zig; the tests do not call it.
     tc.linkSystemLibrary("libpulse", .{});
 
@@ -43,6 +66,22 @@ pub fn build(b: *std.Build) void {
     for (system_libs) |lib| codec.root_module.linkSystemLibrary(lib, .{});
     codec.root_module.addCSourceFile(.{ .file = b.path("src/render/raster/codec.c") });
 
+    // The client protocols' headers, for programs' "c" modules (see
+    // addIncludes), and their glue code, also a static library so that a
+    // program links only the interfaces it uses.
+    const wp = std.mem.trimEnd(u8, b.run(&.{ "pkg-config", "--variable=pkgdatadir", "wayland-protocols" }), "\n");
+    var xmls: [client_protocols.len]Protocol = undefined;
+    for (client_protocols, &xmls) |p, *x| x.* = .{ .{ .cwd_relative = b.pathJoin(&.{ wp, p[0] }) }, p[1] };
+    const protocols = clientProtocols(b, &xmls);
+    b.addNamedLazyPath("protocols", protocols.include);
+    const glue = b.addLibrary(.{
+        .name = "wstk-protocols",
+        .linkage = .static,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    glue.root_module.linkSystemLibrary("wayland-client", .{});
+    for (protocols.glue) |g| glue.root_module.addCSourceFile(.{ .file = g });
+
     // The toolkit. A program adds the "c" import itself, so that it and
     // the toolkit see the same C types.
     const toolkit = b.addModule("wstk", .{
@@ -51,6 +90,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    toolkit.linkLibrary(glue);
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
@@ -65,4 +105,42 @@ pub fn build(b: *std.Build) void {
     }
     const tests = b.addTest(.{ .root_module = mod });
     b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
+}
+
+/// Puts wstk's headers on a program's "c" module: wstk.h, wstk-client.h
+/// and the protocol headers wstk generates, with the include paths of
+/// the libraries they name. `wstk` is the program's dependency on wstk.
+pub fn addIncludes(wstk: *std.Build.Dependency, tc: *std.Build.Step.TranslateC) void {
+    tc.addIncludePath(wstk.path("src"));
+    tc.addIncludePath(wstk.namedLazyPath("protocols"));
+    for (header_libs) |lib| tc.linkSystemLibrary(lib, .{});
+}
+
+/// A Wayland protocol's XML file and the name of the files generated
+/// from it, such as "xdg-shell" for xdg-shell-client-protocol.h and
+/// xdg-shell-protocol.c.
+pub const Protocol = struct { std.Build.LazyPath, []const u8 };
+
+pub const ClientProtocols = struct {
+    /// The directory holding the client headers.
+    include: std.Build.LazyPath,
+    /// The glue code, one C file for each protocol.
+    glue: []const std.Build.LazyPath,
+};
+
+/// Client headers and glue code for Wayland protocols, with
+/// wayland-scanner: wstk's own, and those a program uses beyond them.
+pub fn clientProtocols(b: *std.Build, protocols: []const Protocol) ClientProtocols {
+    const dir = b.addWriteFiles();
+    const glue = b.allocator.alloc(std.Build.LazyPath, protocols.len) catch @panic("OOM");
+    for (protocols, glue) |p, *g| {
+        const header = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
+        header.addFileArg(p[0]);
+        const h = b.fmt("{s}-client-protocol.h", .{p[1]});
+        _ = dir.addCopyFile(header.addOutputFileArg(h), h);
+        const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
+        code.addFileArg(p[0]);
+        g.* = code.addOutputFileArg(b.fmt("{s}-protocol.c", .{p[1]}));
+    }
+    return .{ .include = dir.getDirectory(), .glue = glue };
 }

@@ -23,10 +23,11 @@
 //! descriptors a program watches, and can run another event loop inside
 //! it, such as GLib's for a library built on it (see `Hook`).
 //!
-//! The program's "c" module must include the client headers of
-//! xdg-shell, xdg-decoration, viewporter, fractional-scale, cursor-shape
-//! and xdg-activation, and link their glue code. With linux-dmabuf-v1's
-//! too, the toolkit also shows buffers the GPU made (see `Dmabuf`).
+//! The program's "c" module must include wstk-client.h, which has the
+//! client headers of xdg-shell, xdg-decoration, viewporter,
+//! fractional-scale, cursor-shape and xdg-activation; wstk links their
+//! glue code. With linux-dmabuf-v1's header too, the toolkit also shows
+//! buffers the GPU made (see `Dmabuf`).
 
 const std = @import("std");
 const c = @import("c");
