@@ -59,6 +59,10 @@ pub const ScrollerParts = widgets.ScrollerParts;
 pub const ScrollerArrow = widgets.ScrollerArrow;
 pub const scrollerParts = widgets.scrollerParts;
 pub const paintScroller = widgets.paintScroller;
+pub const ArrowPlacement = widgets.ArrowPlacement;
+/// Where every scroller in the program puts its arrows: set it at start
+/// with `ui.scroller_arrows.* = .read(gpa, io, env)`.
+pub const scroller_arrows = &widgets.scroller_arrows;
 pub const Layout = @import("Layout.zig");
 
 // ---- long lists ----

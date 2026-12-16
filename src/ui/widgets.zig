@@ -12,6 +12,9 @@ const keys = @import("keys.zig");
 const look = @import("look.zig");
 const font = @import("../render/font.zig");
 const raster = @import("../render/raster.zig");
+const proplist = @import("../config/proplist.zig");
+const xdg_paths = @import("../config/xdg_paths.zig");
+const gnustep_paths = @import("../config/gnustep_paths.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -58,22 +61,62 @@ pub const ScrollerParts = struct { trough: Rect, knob: ?Rect, less: Rect, more: 
 /// A scroller's arrow, such as the one held down.
 pub const ScrollerArrow = enum { none, less, more };
 
+/// Where scrollers put their arrows: one at each end, as Haiku does, or
+/// both together at the bottom of a vertical scroller and the left of a
+/// horizontal one, as NeXTSTEP does.
+pub const ArrowPlacement = enum {
+    apart,
+    together,
+
+    /// The Global domain's key, with the value "Apart" or "Together".
+    pub const key = "ScrollerArrows";
+
+    pub fn parse(s: []const u8) ArrowPlacement {
+        return if (std.ascii.eqlIgnoreCase(s, "Together")) .together else .apart;
+    }
+
+    pub fn name(a: ArrowPlacement) []const u8 {
+        return if (a == .together) "Together" else "Apart";
+    }
+
+    /// The placement the user chose: `key` in their Global domain.
+    pub fn read(gpa: Allocator, io: std.Io, env: *const std.process.Environ.Map) ArrowPlacement {
+        const path = xdg_paths.userDefaultsPath(gpa, env, gnustep_paths.homeDir(env), "Global") catch return .apart;
+        defer gpa.free(path);
+        const d = proplist.parseFile(gpa, io, .cwd(), path, null) catch return .apart;
+        defer d.release();
+        if (!d.isDictionary()) return .apart;
+        const v = d.getStr(key) orelse return .apart;
+        return parse(v.getString() orelse return .apart);
+    }
+};
+
+/// Where every scroller in the program puts its arrows. A program sets
+/// it at start, from `ArrowPlacement.read`.
+pub var scroller_arrows: ArrowPlacement = .apart;
+
 /// A scroller's parts in `r` when it shows `visible` of `total` from
-/// `pos`: an arrow at each end, as Haiku puts them, the trough between,
-/// and the knob in it (none when all of it shows). The knob travels the
-/// whole trough; the arrows, knob and trough share their outlines.
+/// `pos`: the arrows placed as `scroller_arrows` says, the trough beside
+/// them, and the knob in it (none when all of it shows). The knob
+/// travels the whole trough; the arrows, knob and trough share their
+/// outlines.
 pub fn scrollerParts(r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i32) ScrollerParts {
     const vertical = axis == .vertical;
-    const a = scroller_width - 1;
+    const a: i32 = scroller_width - 1;
+    const together = scroller_arrows == .together;
     var p: ScrollerParts = undefined;
     if (vertical) {
-        p.less = .{ .x = r.x, .y = r.y, .w = r.w, .h = a };
+        // Together, both arrows at the bottom, the up arrow first.
+        const less_y = if (together) r.y + r.h - 2 * a else r.y;
+        p.less = .{ .x = r.x, .y = less_y, .w = r.w, .h = a };
         p.more = .{ .x = r.x, .y = r.y + r.h - a, .w = r.w, .h = a };
-        p.trough = .{ .x = r.x, .y = r.y + a, .w = r.w, .h = r.h - 2 * a };
+        p.trough = .{ .x = r.x, .y = if (together) r.y else r.y + a, .w = r.w, .h = r.h - 2 * a };
     } else {
+        // Together, both arrows at the left, the left arrow first.
+        const more_x = if (together) r.x + a else r.x + r.w - a;
         p.less = .{ .x = r.x, .y = r.y, .w = a, .h = r.h };
-        p.more = .{ .x = r.x + r.w - a, .y = r.y, .w = a, .h = r.h };
-        p.trough = .{ .x = r.x + a, .y = r.y, .w = r.w - 2 * a, .h = r.h };
+        p.more = .{ .x = more_x, .y = r.y, .w = a, .h = r.h };
+        p.trough = .{ .x = r.x + if (together) 2 * a else a, .y = r.y, .w = r.w - 2 * a, .h = r.h };
     }
     p.knob = null;
     if (total > visible and visible > 0) {
@@ -92,8 +135,9 @@ pub fn scrollerParts(r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i
 /// Paints the scroller `scrollerParts` lays out: a light trough in an
 /// outline, a knob with grip lines, and arrow buttons whose arrows are
 /// dimmed when there is nothing to scroll; the `pressed` arrow is drawn
-/// pushed in. Each arrow's face reaches a pixel into the trough, so its
-/// edge is the knob's when they meet.
+/// pushed in. Each arrow's face reaches a pixel into what follows it
+/// towards the trough, so it shares its edge with the knob, or with the
+/// other arrow when they are together.
 pub fn paintScroller(cv: font.Canvas, pal: *const wings.Palette, r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
     const vertical = axis == .vertical;
     const p = scrollerParts(r, axis, pos, visible, total);
@@ -107,7 +151,11 @@ pub fn paintScroller(cv: font.Canvas, pal: *const wings.Palette, r: Rect, axis: 
     inline for (.{ p.less, p.more }, .{ true, false }) |ar, less| {
         var f = ar;
         if (vertical) f.h += 1 else f.w += 1;
-        if (!less) {
+        // Apart, the trough is after the less arrow and before the more
+        // one. Together it is before both arrows of a vertical scroller
+        // and after both of a horizontal one.
+        const back = if (scroller_arrows == .together) vertical else !less;
+        if (back) {
             if (vertical) f.y -= 1 else f.x -= 1;
         }
         const held = pressed == (if (less) ScrollerArrow.less else ScrollerArrow.more);
@@ -131,6 +179,27 @@ pub fn fit(f: *font.WMFont, s: []const u8, w: i32, buf: *[256]u8) []const u8 {
         if (wings.textWidth(f, buf[0 .. n + 3]) <= w) return buf[0 .. n + 3];
     }
     return "";
+}
+
+test "together, a scroller's arrows are at its bottom or left, next to each other, and the knob starts at the far end" {
+    const saved = scroller_arrows;
+    defer scroller_arrows = saved;
+    scroller_arrows = .together;
+    const a = scroller_width - 1;
+    const v = scrollerParts(.{ .x = 10, .y = 20, .w = scroller_width, .h = 200 }, .vertical, 0, 10, 40);
+    try std.testing.expectEqual(@as(i32, 20 + 200 - 2 * a), v.less.y);
+    try std.testing.expectEqual(v.less.y + a, v.more.y);
+    try std.testing.expectEqual(@as(i32, 20 + 200), v.more.y + v.more.h);
+    try std.testing.expectEqual(@as(i32, 20), v.trough.y);
+    try std.testing.expectEqual(v.less.y, v.trough.y + v.trough.h);
+    try std.testing.expectEqual(@as(i32, 20), v.knob.?.y);
+    const h = scrollerParts(.{ .x = 10, .y = 20, .w = 200, .h = scroller_width }, .horizontal, 30, 10, 40);
+    try std.testing.expectEqual(@as(i32, 10), h.less.x);
+    try std.testing.expectEqual(@as(i32, 10 + a), h.more.x);
+    try std.testing.expectEqual(@as(i32, 10 + 2 * a), h.trough.x);
+    try std.testing.expectEqual(@as(i32, 10 + 200), h.trough.x + h.trough.w);
+    // Scrolled to the end, the knob reaches the right end.
+    try std.testing.expectEqual(@as(i32, 10 + 200), h.knob.?.x + h.knob.?.w);
 }
 
 test "the widgets compile" {
