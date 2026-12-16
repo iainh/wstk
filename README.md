@@ -25,14 +25,16 @@ Public License, version 2 or later. See `COPYING` and `LICENSING.md`.
 
 ## Using it
 
-wstk is a Zig module built from source. A program adds it to
-`build.zig.zon`, usually from a checkout beside its own:
+wstk is a Zig module built from source. A program pins a release of it
+in `build.zig.zon`:
 
-```zig
-.dependencies = .{
-    .wstk = .{ .path = "../wstk" },
-},
+```sh
+zig fetch --save git+https://github.com/iainh/wstk#v0.1.0
 ```
+
+To build against a checkout of wstk instead, such as one with changes
+the program needs before they are released, run
+`zig build --fork=../wstk`.
 
 and, in `build.zig`, takes the `wstk` module and gives it a `c` module of
 its own, so the program and the toolkit see the same C types:

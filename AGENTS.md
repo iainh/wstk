@@ -7,7 +7,8 @@ WINGs and wrlib. Licence: GPL-2.0-or-later, like Window Maker.
 
 It must not link wlroots. Its programs live beside it (../waystep and
 ../waystep-*, and Zigonaut's WayStep frontend); a change to its API needs
-their builds checked too.
+their builds checked too. They pin a released version, so check them
+against this checkout with `zig build --fork=../wstk`.
 
 ## File safety (mandatory)
 
