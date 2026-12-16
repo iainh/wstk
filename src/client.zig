@@ -693,6 +693,18 @@ pub const Surface = struct {
         const sc = s.scale();
         var paint = ui.Paint.init(gpa, @intCast(@max(s.width, 1)), @intCast(@max(s.height, 1)), sc, &image_cache) catch return;
         defer paint.deinit();
+        const lw = paint.width;
+        const lh = paint.height;
+        const dw: i32 = @intCast(paint.deviceWidth());
+        const dh: i32 = @intCast(paint.deviceHeight());
+        // While the compositor holds both buffers the frame waits, still
+        // dirty, for the release that frees one: painted now, it would be
+        // lost, and the window would show an older frame until something
+        // else changed.
+        const buf = s.buffer(dw, dh) orelse {
+            s.dirty = true;
+            return;
+        };
         // What is painted after the rest is flushed lies over embedded
         // surfaces' holes.
         var over: [2]ui.Rect = undefined;
@@ -709,11 +721,6 @@ pub const Surface = struct {
             n_over += 1;
         };
         s.showCursor();
-        const lw = paint.width;
-        const lh = paint.height;
-        const dw: i32 = @intCast(paint.deviceWidth());
-        const dh: i32 = @intCast(paint.deviceHeight());
-        const buf = s.buffer(dw, dh) orelse return;
         paint.output(buf.data);
         if (s.embeds.items.len > 0) {
             // The holes are transparent, and the rest of the window
