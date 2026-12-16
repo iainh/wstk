@@ -92,7 +92,12 @@ pub fn loadImage(gpa: std.mem.Allocator, path: [:0]const u8, opts: LoadOptions) 
 
 /// Writes the image as a PNG file, keeping its alpha channel.
 pub fn savePng(img: *const Image, path: [:0]const u8) bool {
-    return c.ws_raster_save_png(path.ptr, img.width, img.height, @intFromBool(img.hasAlpha()), img.pixels().ptr) == c.WS_RASTER_OK;
+    return savePngText(img, path, &.{});
+}
+
+/// savePng with tEXt chunks, each a key and its text.
+pub fn savePngText(img: *const Image, path: [:0]const u8, text: []const [2][*:0]const u8) bool {
+    return c.ws_raster_save_png(path.ptr, img.width, img.height, @intFromBool(img.hasAlpha()), img.pixels().ptr, @ptrCast(text.ptr), @intCast(text.len)) == c.WS_RASTER_OK;
 }
 
 /// Copies a codec.c result into an Image and frees it.

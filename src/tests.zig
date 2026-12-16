@@ -16,6 +16,7 @@ test {
     _ = @import("config/defaults/window_attributes.zig");
     _ = @import("render/raster.zig");
     _ = @import("render/raster/blur.zig");
+    _ = @import("render/raster/thumbnails.zig");
     _ = @import("lock/password.zig");
     _ = @import("lock/background.zig");
     _ = @import("wm/pixmaps.zig");

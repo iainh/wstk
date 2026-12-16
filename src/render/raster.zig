@@ -71,6 +71,7 @@ pub const LoadOptions = load.LoadOptions;
 pub const FileFormat = load.FileFormat;
 pub const loadImage = load.loadImage;
 pub const savePng = load.savePng;
+pub const savePngText = load.savePngText;
 pub const identifyFormat = load.identifyFormat;
 pub const formatName = load.formatName;
 pub const pngScreenGammaFromEnv = load.pngScreenGammaFromEnv;
@@ -78,6 +79,8 @@ pub const loadXpm = @import("raster/load_xpm.zig").loadXpm;
 pub const loadPpm = @import("raster/load_ppm.zig").loadPpm;
 /// A fast blur of a shrunk picture, for lock and login screens.
 pub const blur = @import("raster/blur.zig");
+/// Thumbnails of pictures, kept as the freedesktop specification keeps them.
+pub const thumbnails = @import("raster/thumbnails.zig");
 
 test {
     _ = @import("raster/golden_test.zig");

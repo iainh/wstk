@@ -129,7 +129,8 @@ int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded
 	return WS_RASTER_OK;
 }
 
-int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int alpha, const uint8_t *data)
+int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int alpha, const uint8_t *data,
+	const char *const *text, int ntext)
 {
 	FILE *volatile f;
 	png_structp png;
@@ -157,6 +158,14 @@ int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int al
 	png_init_io(png, f);
 	png_set_IHDR(png, info, width, height, 8, alpha ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB,
 		PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+	for (int i = 0; i < ntext; i++) {
+		png_text t;
+		memset(&t, 0, sizeof t);
+		t.compression = PNG_TEXT_COMPRESSION_NONE;
+		t.key = (png_charp)text[2 * i];
+		t.text = (png_charp)text[2 * i + 1];
+		png_set_text(png, info, &t, 1);
+	}
 	png_write_info(png, info);
 	for (y = 0; y < height; y++)
 		png_write_row(png, (png_const_bytep)(data + y * line));
