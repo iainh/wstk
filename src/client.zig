@@ -80,6 +80,27 @@ pub const Precise = union(enum) {
     };
 };
 
+/// The `ui` event for `ev`, with `u.pointer` moved to where it happened
+/// (off the surface when the pointer left it); null for a change of
+/// focus, which `ui` has no event for.
+pub fn uiEvent(u: *ui.Context, ev: Input) ?ui.Event {
+    switch (ev) {
+        .motion => |m| u.pointer = .{ .x = m.x, .y = m.y },
+        .leave => u.pointer = .{ .x = -1, .y = -1 },
+        .press => |p| u.pointer = .{ .x = p.x, .y = p.y },
+        .release => |r| u.pointer = .{ .x = r.x, .y = r.y },
+        .scroll, .key, .focus => {},
+    }
+    return switch (ev) {
+        .motion, .leave => .motion,
+        .press => |p| .{ .press = .{ .button = p.button, .time = p.time } },
+        .release => |r| .{ .release = r.button },
+        .scroll => |s| .{ .scroll = s.steps },
+        .key => |k| .{ .key = .{ .key = .fromKeysym(k.sym, k.utf8), .mods = k.mods } },
+        .focus => null,
+    };
+}
+
 pub const Action = enum { none, copy, move, link };
 
 /// A drag over a surface, from the data device or followed by hand.
@@ -541,6 +562,13 @@ pub const Surface = struct {
 
     pub fn redraw(s: *Surface) void {
         s.dirty = true;
+    }
+
+    /// After a `ui` pass for `e`: redraws when the pass changed something
+    /// or `e` was more than the pointer moving, and clears `u.changed`.
+    pub fn redrawAfter(s: *Surface, u: *ui.Context, e: ui.Event) void {
+        if (u.changed or e != .motion) s.redraw();
+        u.changed = false;
     }
 
     pub fn setTitle(s: *Surface, title: []const u8) void {
