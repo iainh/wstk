@@ -40,7 +40,8 @@ own, so the program and the toolkit see the same C types:
 const wstk_build = @import("wstk");
 const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
 // c.h includes "wstk-client.h" first (or "wstk.h", for a program without
-// the toolkit's windows), then its own headers.
+// the toolkit's windows, or "wstk-lock.h", for a lock screen's
+// lock.display), then its own headers.
 wstk_build.addIncludes(wstk, tc);
 const toolkit = wstk.module("wstk");
 toolkit.addImport("c", c_mod);
@@ -50,7 +51,7 @@ toolkit.addImport("c", c_mod);
 Wayland client protocols `client` needs. wstk generates those protocols'
 headers and glue code, and also linux-dmabuf-v1, ext-session-lock-v1,
 xdg-output-unstable-v1 and alpha-modifier-v1, which a program includes
-when it uses them. For other protocols, `wstk_build.clientProtocols`
+when it uses them; `wstk-lock.h` includes the three `lock.display` uses. For other protocols, `wstk_build.clientProtocols`
 generates the same.
 
 The module links the libraries `build.zig` lists, the protocols' glue

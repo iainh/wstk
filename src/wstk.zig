@@ -34,10 +34,12 @@ pub const xdgmenu = @import("wm/xdgmenu.zig");
 pub const sound = @import("sound.zig");
 
 /// What WayStep's screen locker and login screen share: the password
-/// being typed, and the blurred workspace background behind it.
+/// being typed, the blurred workspace background behind it, and the
+/// session lock's surfaces and input (wstk-lock.h).
 pub const lock = struct {
     pub const password = @import("lock/password.zig");
     pub const background = @import("lock/background.zig");
+    pub const display = @import("lock/display.zig");
 };
 
 /// The retained WINGs widgets WayStep's own panels are built from, and
