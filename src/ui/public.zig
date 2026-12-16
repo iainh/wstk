@@ -18,6 +18,8 @@ pub const Mods = widgets.Mods;
 pub const Key = widgets.Key;
 pub const Id = widgets.Id;
 pub const look = @import("look.zig");
+/// Tabs over a page, as Activity Monitor switches its pages.
+pub const tabs = @import("tabs.zig");
 pub const TextField = @import("TextField.zig");
 
 // ---- values ----
