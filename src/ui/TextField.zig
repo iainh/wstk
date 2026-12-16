@@ -29,6 +29,9 @@ hidden: bool = false,
 /// WMSetTextFieldSecure: each character is drawn as an asterisk, and
 /// the text cannot be copied or cut.
 secure: bool = false,
+/// The scale of the output it was last drawn on, which `look.textField`
+/// sets: clicks and scrolling measure the text as it was drawn there.
+scale: f32 = 1,
 
 pub fn init(f: *WMFont, rect: Rect) TextField {
     return .{ .rect = rect, .font = f };
@@ -113,11 +116,27 @@ fn usableWidth(t: *const TextField) i32 {
     return t.rect.w - 2 * t.offsetWidth();
 }
 
-/// The width of the text from `start` to `end`, as it is drawn.
+/// The width of the text from `start` to `end`, as it is drawn, to the
+/// nearest logical pixel.
 pub fn widthFrom(t: *const TextField, start: usize, end: usize) i32 {
-    if (t.secure) return @as(i32, @intCast(charCount(t.text.items[start..end]))) * textWidth(t.font, t.mask());
+    return @intFromFloat(@round(t.advance(start, end)));
+}
+
+/// The width of the text from `start` to `end` in logical pixels, as it
+/// is drawn: on a scaled output, as the font at that scale lays it out,
+/// which can differ from the 1x font by a pixel or more.
+pub fn advance(t: *const TextField, start: usize, end: usize) f32 {
+    if (t.secure) return @as(f32, @floatFromInt(charCount(t.text.items[start..end]))) * t.measure(t.mask());
     var buf: [256]u8 = undefined;
-    return textWidth(t.font, t.shown(start, end, &buf));
+    return t.measure(t.shown(start, end, &buf));
+}
+
+fn measure(t: *const TextField, s: []const u8) f32 {
+    if (t.scale != 1) if (t.font.scaled(t.scale)) |sf| {
+        const e = sf.textExtentsUtf8(s) catch return 0;
+        return @as(f32, @floatFromInt(e.x_off)) / t.scale;
+    } else |_| {};
+    return @floatFromInt(textWidth(t.font, s));
 }
 
 /// What a secure field shows for each character: a black circle, as
@@ -617,7 +636,7 @@ test "the selection is drawn on the selection colour and the rest on white" {
     try std.testing.expectEqual(white, get(cv, tx + t.widthFrom(0, 9) + 2, y));
 }
 
-test "on a scaled output a selection changes the text's background, not its ink" {
+test "on a scaled output the selection and cursor sit on the glyphs, drawn once" {
     const Paint = @import("Paint.zig");
     var tf: TestField = undefined;
     try tf.init(200, "aaaa bbbb cccc");
@@ -625,29 +644,50 @@ test "on a scaled output a selection changes the text's background, not its ink"
     const t = &tf.t;
     var cache: Paint.ImageCache = .{ .gpa = test_gpa };
     defer cache.deinit();
-    // The field painted at twice the size, with no selection and with
-    // "bbbb" selected, in device pixels (B, G, R, X).
-    var shots: [2][]u8 = .{ &.{}, &.{} };
+    // The field painted at twice the size in device pixels (B, G, R, X):
+    // plain, with "bbbb" selected, and with the cursor after "aaaa".
+    var shots: [3][]u8 = .{ &.{}, &.{}, &.{} };
     defer for (shots) |s| test_gpa.free(s);
-    for (&shots, [_]bool{ false, true }) |*shot, selected| {
-        if (selected) t.select(5, 9) else t.select(0, 0);
+    for (&shots, 0..) |*shot, i| {
+        t.select(if (i == 1) 5 else 4, if (i == 1) 9 else 4);
         var p = try Paint.init(test_gpa, 200, 20, 2, &cache);
         defer p.deinit();
-        @import("look.zig").textField(p.canvas(), &.default, t, .{});
+        @import("look.zig").textField(p.canvas(), &.default, t, .{ .focused = i == 2 });
         p.flush(null);
         shot.* = try test_gpa.alloc(u8, @as(usize, p.deviceWidth()) * p.deviceHeight() * 4);
         p.output(shot.*);
     }
-    // Where the unselected field is plain white inside the selection's
-    // box, the selected one shows only the selection colour: no ink of
-    // the text drawn a second time.
-    const x0: usize = @intCast(2 * (t.offsetWidth() + 1 + t.widthFrom(0, 5)));
-    const x1: usize = @intCast(2 * (t.offsetWidth() + 1 + t.widthFrom(0, 9)));
-    const y0: usize = @intCast(2 * t.offsetWidth());
-    const y1 = y0 + 2 * t.font.height;
-    for (y0..y1) |y| for (x0..x1) |x| {
-        const o = (y * 400 + x) * 4;
-        if (!std.mem.eql(u8, shots[0][o..][0..3], &.{ 0xff, 0xff, 0xff })) continue;
-        try std.testing.expectEqualSlices(u8, &.{ selection_back.b, selection_back.g, selection_back.r }, shots[1][o..][0..3]);
-    };
+    const px = struct {
+        fn at(s: []const u8, x: i32, y: i32) [3]u8 {
+            const o = (@as(usize, @intCast(y)) * 400 + @as(usize, @intCast(x))) * 4;
+            return .{ s[o + 2], s[o + 1], s[o] };
+        }
+    }.at;
+    const sel: [3]u8 = .{ selection_back.r, selection_back.g, selection_back.b };
+    const paper: [3]u8 = .{ 0xff, 0xff, 0xff };
+    // Where the glyphs end, as the font at twice the size lays them out.
+    const sf = try tf.f.scaled(2);
+    const ox = 2 * (t.offsetWidth() + 1);
+    const left = ox + (try sf.textExtentsUtf8("aaaa ")).x_off;
+    const right = ox + (try sf.textExtentsUtf8("aaaa bbbb")).x_off;
+    const cursor = ox + (try sf.textExtentsUtf8("aaaa")).x_off;
+    // The bottom row of the text, where no glyph has ink.
+    const yb = 2 * (t.offsetWidth() + @as(i32, @intCast(t.font.height))) - 1;
+    try std.testing.expectEqual(paper, px(shots[1], left - 1, yb));
+    try std.testing.expectEqual(sel, px(shots[1], left, yb));
+    try std.testing.expectEqual(sel, px(shots[1], right - 1, yb));
+    try std.testing.expectEqual(paper, px(shots[1], right, yb));
+    try std.testing.expectEqual(paper, px(shots[2], cursor - 1, yb));
+    try std.testing.expectEqual([3]u8{ 0, 0, 0 }, px(shots[2], cursor, yb));
+    try std.testing.expectEqual([3]u8{ 0, 0, 0 }, px(shots[2], cursor + 1, yb));
+    try std.testing.expectEqual(paper, px(shots[2], cursor + 2, yb));
+    // Inside the selection, where the plain field is white the selected
+    // one is the selection colour: no ink of the text drawn twice.
+    var y = 2 * t.offsetWidth();
+    while (y <= yb) : (y += 1) {
+        var x = left;
+        while (x < right) : (x += 1) {
+            if (std.mem.eql(u8, &px(shots[0], x, y), &paper)) try std.testing.expectEqual(sel, px(shots[1], x, y));
+        }
+    }
 }

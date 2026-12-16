@@ -105,6 +105,11 @@ pub const Canvas = struct {
         return a;
     }
 
+    /// The scale text drawn on it lands at: the log's when it is logged.
+    pub fn textScale(cv: Canvas) f32 {
+        return if (cv.log) |l| l.scale else cv.scale;
+    }
+
     /// A logical coordinate or length in device pixels.
     pub fn dev(cv: Canvas, v: i32) i32 {
         if (cv.scale == 1) return v;
@@ -815,6 +820,8 @@ pub const Library = struct {
 pub const DeviceLog = struct {
     gpa: Allocator,
     ops: std.ArrayList(Op) = .empty,
+    /// The scale it is drawn again at: device pixels per logical pixel.
+    scale: f32 = 1,
 
     pub const Op = union(enum) {
         text: struct { font: *WMFont, color: Color, x: i32, y: i32, text: []u8, clip: ?Canvas.Clip },

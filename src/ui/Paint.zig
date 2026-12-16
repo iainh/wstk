@@ -114,7 +114,7 @@ pub fn init(gpa: Allocator, width: u32, height: u32, scale: f32, cache: *ImageCa
     const dw: usize = if (scale == 1) 0 else devSize(w, scale);
     const dh: usize = if (scale == 1) 0 else devSize(h, scale);
     const device = try gpa.alloc(u8, dw * dh * 4);
-    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .pixels = pixels, .log = .{ .gpa = gpa }, .device = device, .cache = cache };
+    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .pixels = pixels, .log = .{ .gpa = gpa, .scale = scale }, .device = device, .cache = cache };
 }
 
 pub fn deinit(p: *Paint) void {
@@ -184,7 +184,7 @@ pub fn flush(p: *Paint, region: ?Rect) void {
     p.pictures.clearRetainingCapacity();
     p.log.replay(dcv.clipped(k.x0, k.y0, k.x1, k.y1), 0, 0);
     p.log.deinit();
-    p.log = .{ .gpa = p.gpa };
+    p.log = .{ .gpa = p.gpa, .scale = p.scale };
 }
 
 /// The finished window in `dst`, `deviceWidth()` x `deviceHeight()`
