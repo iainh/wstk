@@ -115,23 +115,36 @@ fn usableWidth(t: *const TextField) i32 {
 
 /// The width of the text from `start` to `end`, as it is drawn.
 pub fn widthFrom(t: *const TextField, start: usize, end: usize) i32 {
+    if (t.secure) return @as(i32, @intCast(charCount(t.text.items[start..end]))) * textWidth(t.font, t.mask());
     var buf: [256]u8 = undefined;
     return textWidth(t.font, t.shown(start, end, &buf));
 }
 
-/// The text from `start` to `end` as drawn: in a secure field, an
-/// asterisk for each character (at most `buf.len`).
-/// The text from `start` to `end` as it is drawn: asterisks when secure.
-pub fn shown(t: *const TextField, start: usize, end: usize, buf: *[256]u8) []const u8 {
-    const s = t.text.items[start..end];
-    if (!t.secure) return s;
+/// What a secure field shows for each character: a black circle, as
+/// GTK and macOS show passwords, or an asterisk when the font has no
+/// circle.
+fn mask(t: *const TextField) []const u8 {
+    const has = (t.font.font.charIndex(0x25CF) catch 0) != 0;
+    return if (has) "\u{25CF}" else "*";
+}
+
+fn charCount(s: []const u8) usize {
     var n: usize = 0;
     for (s) |ch| {
         if (ch & 0xc0 != 0x80) n += 1;
     }
-    n = @min(n, buf.len);
-    @memset(buf[0..n], '*');
-    return buf[0..n];
+    return n;
+}
+
+/// The text from `start` to `end` as it is drawn: in a secure field, a
+/// mask for each character, as many as `buf` holds.
+pub fn shown(t: *const TextField, start: usize, end: usize, buf: *[256]u8) []const u8 {
+    const s = t.text.items[start..end];
+    if (!t.secure) return s;
+    const m = t.mask();
+    const n = @min(charCount(s), buf.len / m.len);
+    for (0..n) |i| @memcpy(buf[i * m.len ..][0..m.len], m);
+    return buf[0 .. n * m.len];
 }
 
 fn charForward(s: []const u8, pos: usize, limit: usize) usize {
@@ -469,6 +482,26 @@ test "the control keys select all and ask for the clipboard" {
         try std.testing.expectEqual(.ignored, try t.key(test_gpa, k[0], k[1]));
     try std.testing.expectEqual(.paste, try t.key(test_gpa, .{ .char = 'v' }, ctrl));
     try std.testing.expectEqualStrings("one two", t.text.items);
+}
+
+test "a secure field shows a circle for each character, and long passwords keep their width" {
+    var tf: TestField = undefined;
+    try tf.init(200, "aé€1");
+    defer tf.deinit();
+    const t = &tf.t;
+    t.secure = true;
+    // DejaVu and Noto Sans have the circle; a font without it shows
+    // asterisks rather than empty boxes.
+    const circle = (t.font.font.charIndex(0x25CF) catch 0) != 0;
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(if (circle) "●●●●" else "****", t.shown(0, t.text.items.len, &buf));
+    // Past what a 256-byte buffer could draw, the width still counts
+    // every character, so the field scrolls to the cursor.
+    const long: [120]u8 = @splat('x');
+    try t.setText(test_gpa, &long);
+    const one = t.widthFrom(0, 1);
+    try std.testing.expect(one > 0);
+    try std.testing.expectEqual(120 * one, t.widthFrom(0, long.len));
 }
 
 test "Control with Left and Right moves by words as WINGs does" {
