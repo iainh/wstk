@@ -16,8 +16,11 @@
 #include <dirent.h>
 #include <poll.h>
 #include <pwd.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/timerfd.h>
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>

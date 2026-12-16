@@ -31,6 +31,13 @@ pub const outputscale = @import("wm/outputscale.zig");
 pub const xdgmenu = @import("wm/xdgmenu.zig");
 pub const sound = @import("sound.zig");
 
+/// What WayStep's screen locker and login screen share: the password
+/// being typed, and the blurred workspace background behind it.
+pub const lock = struct {
+    pub const password = @import("lock/password.zig");
+    pub const background = @import("lock/background.zig");
+};
+
 /// The retained WINGs widgets WayStep's own panels are built from, and
 /// what they share with the immediate-mode widgets; programs use `ui`.
 pub const wings = @import("ui/wings.zig");

@@ -76,6 +76,8 @@ pub const formatName = load.formatName;
 pub const pngScreenGammaFromEnv = load.pngScreenGammaFromEnv;
 pub const loadXpm = @import("raster/load_xpm.zig").loadXpm;
 pub const loadPpm = @import("raster/load_ppm.zig").loadPpm;
+/// A fast blur of a shrunk picture, for lock and login screens.
+pub const blur = @import("raster/blur.zig");
 
 test {
     _ = @import("raster/golden_test.zig");
