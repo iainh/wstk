@@ -37,6 +37,9 @@ pub const FontConfig = wings.FontConfig;
 pub const Fonts = wings.Fonts;
 pub const Theme = @import("Theme.zig");
 pub const Palette = Theme.Palette;
+/// The accent the user chose; give a theme its colours with
+/// `theme.palette = .withAccent(ui.readAccent(gpa, io, env))`.
+pub const readAccent = widgets.readAccent;
 pub const textWidth = wings.textWidth;
 pub const textHeight = wings.textHeight;
 pub const fit = widgets.fit;

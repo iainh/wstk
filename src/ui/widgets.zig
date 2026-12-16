@@ -81,15 +81,30 @@ pub const ArrowPlacement = enum {
 
     /// The placement the user chose: `key` in their Global domain.
     pub fn read(gpa: Allocator, io: std.Io, env: *const std.process.Environ.Map) ArrowPlacement {
-        const path = xdg_paths.userDefaultsPath(gpa, env, gnustep_paths.homeDir(env), "Global") catch return .apart;
-        defer gpa.free(path);
-        const d = proplist.parseFile(gpa, io, .cwd(), path, null) catch return .apart;
-        defer d.release();
-        if (!d.isDictionary()) return .apart;
-        const v = d.getStr(key) orelse return .apart;
-        return parse(v.getString() orelse return .apart);
+        var buf: [32]u8 = undefined;
+        return parse(readGlobal(gpa, io, env, key, &buf) orelse return .apart);
     }
 };
+
+/// The accent the user chose: `AccentColor` in their Global domain.
+pub fn readAccent(gpa: Allocator, io: std.Io, env: *const std.process.Environ.Map) wings.Palette.Accent {
+    var buf: [32]u8 = undefined;
+    return .parse(readGlobal(gpa, io, env, wings.Palette.Accent.key, &buf) orelse return .blue);
+}
+
+/// The string value of `name` in the user's Global domain, copied into
+/// `buf`; null when it is not set or does not fit.
+fn readGlobal(gpa: Allocator, io: std.Io, env: *const std.process.Environ.Map, name: []const u8, buf: []u8) ?[]const u8 {
+    const path = xdg_paths.userDefaultsPath(gpa, env, gnustep_paths.homeDir(env), "Global") catch return null;
+    defer gpa.free(path);
+    const d = proplist.parseFile(gpa, io, .cwd(), path, null) catch return null;
+    defer d.release();
+    if (!d.isDictionary()) return null;
+    const s = (d.getStr(name) orelse return null).getString() orelse return null;
+    if (s.len > buf.len) return null;
+    @memcpy(buf[0..s.len], s);
+    return buf[0..s.len];
+}
 
 /// Where every scroller in the program puts its arrows. A program sets
 /// it at start, from `ArrowPlacement.read`.
