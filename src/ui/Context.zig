@@ -699,6 +699,9 @@ pub const Row = struct {
 pub const ListOptions = struct {
     /// Each row's height; null for the theme's row height.
     row_height: ?i32 = null,
+    /// Leave the box's corners square, as when the list is part of a
+    /// larger box that rounds its own, such as a table under a header.
+    square: bool = false,
 };
 
 /// A list of `count` rows with a scroller on the left when they do
@@ -712,6 +715,9 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
     const sw: i32 = if (scrolls) scroller_width - 1 else 0;
     const inner = r.inset(2).cutLeft(sw);
     const max_top = count -| visible;
+    // The box's corners, rounded once its rows and scroller are drawn.
+    const corners: ?wings.Corners = if (ui.painting() and !o.square) wings.Corners.save(ui.canvas(), r.x, r.y, r.w, r.h) else null;
+    defer if (corners) |k| k.round(ui.canvas(), ui.theme.palette.outline);
     if (ui.painting()) {
         ui.fill(r, ui.theme.palette.white);
         wings.well(ui.canvas(), &ui.theme.palette, r.x, r.y, r.w, r.h, false);
@@ -789,6 +795,9 @@ pub fn grid(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, cells: 
     const cols: i32 = @intCast(g.cols);
     const pitch = @divTrunc(inner.w, cols);
     const max_top = g.rows -| visible;
+    // The box's corners, rounded once its rows and scroller are drawn.
+    const corners: ?wings.Corners = if (ui.painting()) wings.Corners.save(ui.canvas(), r.x, r.y, r.w, r.h) else null;
+    defer if (corners) |k| k.round(ui.canvas(), ui.theme.palette.outline);
     if (ui.painting()) {
         ui.fill(r, ui.theme.palette.white);
         wings.well(ui.canvas(), &ui.theme.palette, r.x, r.y, r.w, r.h, false);
@@ -857,6 +866,9 @@ pub const ScrollerOptions = struct {
     total: usize,
     /// How far an arrow steps.
     step: usize = 1,
+    /// Round all four corners: a scroller standing on its own, not on
+    /// a list's outline, whose box rounds the corners it shares.
+    rounded: bool = false,
 };
 
 /// A vertical scroller: the knob shows `o.visible` of `o.total` rows,
@@ -889,7 +901,9 @@ pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, o: ScrollerOptions) 
             .more
         else
             .none;
+        const corners = wings.Corners.save(ui.canvas(), r.x, r.y, r.w, r.h);
         paintScroller(ui.canvas(), &ui.theme.palette, r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total), held);
+        if (o.rounded) corners.round(ui.canvas(), ui.theme.palette.outline);
     }
 }
 
@@ -1012,7 +1026,7 @@ pub fn endScroll(ui: *Context, s: Scroll) void {
             ui.changed = true;
         }
         const sr: Rect = .{ .x = s.rect.x + s.rect.w - scroller_width, .y = s.rect.y, .w = scroller_width, .h = s.rect.h };
-        ui.scroller(s.id, sr, s.top, .{ .visible = s.visible, .total = s.total });
+        ui.scroller(s.id, sr, s.top, .{ .visible = s.visible, .total = s.total, .rounded = true });
     }
 }
 
@@ -1183,6 +1197,7 @@ pub fn Rows(comptime Heights: type) type {
                 .total = @intCast(total),
                 // A row, as Qt's and Haiku's lists step.
                 .step = @intCast(@max(1, v.extents.estimate)),
+                .rounded = true,
             });
             if (top != before) v.scrollTo(@intCast(top));
         }

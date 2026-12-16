@@ -105,6 +105,11 @@ pub fn well(cv: Canvas, pal: *const Palette, r: Rect, focused: bool) void {
     wings.well(cv, pal, r.x, r.y, r.w, r.h, focused);
 }
 
+/// What is under a box's corners, saved before it is drawn so `round`
+/// can round them afterwards, smooth on scaled outputs: for a box made
+/// of several parts, such as a table's header, rows and scroller.
+pub const Corners = wings.Corners;
+
 /// A solid triangle pointing `dir`, `size` pixels across, centred in `r`.
 pub const arrow = wings.arrow;
 
