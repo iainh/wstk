@@ -122,6 +122,9 @@ pub const Corners = struct {
         return k;
     }
 
+    /// The corners' radius, in logical pixels.
+    pub const radius = 3;
+
     /// Corner `i`'s pixel and the direction into the box from it.
     fn corner(k: Corners, i: usize) [4]i32 {
         const right = i & 1 != 0;
@@ -134,22 +137,50 @@ pub const Corners = struct {
         };
     }
 
-    /// Rounds the box's one-pixel outline (`edge`) off each corner: the
-    /// corner pixel shows what was under it, the outline turns on the
-    /// pixel diagonally inside, and the two pixels beside the corner
-    /// blend the outline with what was under.
+    /// Rounds the box's one-pixel outline (`edge`) off each corner along
+    /// an antialiased curve, showing what was under the box outside it;
+    /// smooth on scaled outputs too.
     pub fn round(k: Corners, cv: Canvas, edge: Rgb) void {
-        if (k.w < 4 or k.h < 4) return;
+        const r: f32 = @floatFromInt(@min(radius, @divTrunc(@min(k.w, k.h), 2)));
+        if (r < 2) return;
         for (k.under, 0..) |u, i| {
             const p = k.corner(i);
-            const m = mix(u, edge, 1, 2);
-            put(cv, p[0], p[1], u);
-            put(cv, p[0] + p[2], p[1], m);
-            put(cv, p[0], p[1] + p[3], m);
-            put(cv, p[0] + p[2], p[1] + p[3], edge);
+            // The box's outer corner: past the corner pixel on the
+            // right and bottom.
+            const x: f32 = @floatFromInt(if (p[2] < 0) p[0] + 1 else p[0]);
+            const y: f32 = @floatFromInt(if (p[3] < 0) p[1] + 1 else p[1]);
+            cv.corner(x, y, @floatFromInt(p[2]), @floatFromInt(p[3]), .{ .radius = r, .edge = edge, .under = u });
         }
     }
 };
+
+test "a rounded corner shows what was under it at the corner, the outline along the curve and the face inside" {
+    var px: [12 * 12 * 4]u8 = @splat(0xff);
+    const cv: Canvas = .{ .width = 12, .height = 12, .pixels = &px };
+    const blue: Rgb = .hex(0x0000ff);
+    const red: Rgb = .hex(0xff0000);
+    const k = Corners.save(cv, 1, 1, 10, 10);
+    fill(cv, 1, 1, 10, 10, blue);
+    rectangle(cv, 1, 1, 9, 9, red);
+    k.round(cv, red);
+    // Each corner pixel is mostly what was under it again, not the
+    // outline the box drew there.
+    for ([_][2]i32{ .{ 1, 1 }, .{ 10, 1 }, .{ 1, 10 }, .{ 10, 10 } }) |p| {
+        const c = get(cv, p[0], p[1]);
+        try std.testing.expect(c.g >= 0xe0 and c.b >= 0xe0);
+    }
+    // The pixel diagonally inside the corner pixel is on the curve:
+    // mostly outline, some face, none of what was under.
+    const d = get(cv, 2, 2);
+    try std.testing.expect(d.r > d.b and d.b > 0 and d.g < 0x20);
+    // Beside the corner along the top: between the two, antialiased.
+    const s = get(cv, 2, 1);
+    try std.testing.expect(s.r == 0xff and s.g > 0x20 and s.g < 0xe0);
+    // Past the curve the straight outline and the face are untouched.
+    try std.testing.expectEqual(red, get(cv, 5, 1));
+    try std.testing.expectEqual(blue, get(cv, 5, 5));
+    try std.testing.expectEqual(blue, get(cv, 3, 3));
+}
 
 /// A white well (a text field, a list) in a square outline, with a
 /// one-pixel inner shadow along its top and left, or a two-pixel focus

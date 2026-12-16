@@ -384,6 +384,71 @@ pub const Canvas = struct {
         }
     }
 
+    /// How `corner` rounds a box's corner.
+    pub const Corner = struct {
+        /// The radius, in logical pixels.
+        radius: f32,
+        /// The box's outline, one logical pixel wide.
+        edge: Rgb,
+        /// What shows outside the curve.
+        under: Rgb,
+    };
+
+    /// Rounds the corner of a box drawn with square corners: (x, y) is
+    /// the box's outer corner in logical pixels and (sx, sy), each 1 or
+    /// -1, the direction into the box. In the square `o.radius` across
+    /// there, `o.under` shows outside the curve, `o.edge` along it, and
+    /// what is already drawn inside it; antialiased and drawn at device
+    /// pixels as `line` is.
+    pub fn corner(cv: Canvas, x: f32, y: f32, sx: f32, sy: f32, o: Corner) void {
+        if (cv.moved()) {
+            const p = cv.originF();
+            return cv.absolute().corner(x + p[0], y + p[1], sx, sy, o);
+        }
+        if (cv.log) |l| {
+            const lx: f32 = @floatFromInt(cv.log_x);
+            const ly: f32 = @floatFromInt(cv.log_y);
+            l.ops.append(l.gpa, .{ .corner = .{ .x = x + lx, .y = y + ly, .sx = sx, .sy = sy, .o = o, .clip = cv.logClip() } }) catch {};
+            return;
+        }
+        const s = cv.scale;
+        const r = o.radius * s;
+        if (r <= 0) return;
+        // The curve's centre, in device pixels.
+        const cx = (x + sx * o.radius) * s;
+        const cy = (y + sy * o.radius) * s;
+        const b = cv.bounds();
+        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(@min(x * s, cx)))));
+        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(y * s, cy)))));
+        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(x * s, cx)))));
+        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(y * s, cy)))));
+        var py = py0;
+        while (py < py1) : (py += 1) {
+            const dy = @as(f32, @floatFromInt(py)) + 0.5 - cy;
+            var px = px0;
+            while (px < px1) : (px += 1) {
+                const dx = @as(f32, @floatFromInt(px)) + 0.5 - cx;
+                const d = @sqrt(dx * dx + dy * dy);
+                // How much of the pixel is inside the curve, and inside
+                // its edge.
+                const outer = std.math.clamp(r + 0.5 - d, 0, 1);
+                const inner = std.math.clamp(r - s + 0.5 - d, 0, 1);
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+                const dst = cv.pixels[off..][0..4];
+                const old: [3]u8 = .{ dst[0], dst[1], dst[2] };
+                const edge: [3]u8 = .{ o.edge.r, o.edge.g, o.edge.b };
+                const under: [3]u8 = .{ o.under.r, o.under.g, o.under.b };
+                for (0..3) |i| {
+                    const v = @as(f32, @floatFromInt(old[i])) * inner +
+                        @as(f32, @floatFromInt(edge[i])) * (outer - inner) +
+                        @as(f32, @floatFromInt(under[i])) * (1 - outer);
+                    dst[i] = @intFromFloat(@round(std.math.clamp(v, 0, 255)));
+                }
+                dst[3] = 0xff;
+            }
+        }
+    }
+
     /// The canvas with text and lines clipped to the logical rectangle as well.
     pub fn clipped(cv: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) Canvas {
         var r = cv;
@@ -757,6 +822,7 @@ pub const DeviceLog = struct {
         triangle: struct { p: [3][2]f32, rgb: Rgb, clip: ?Canvas.Clip },
         rect: struct { x0: f32, y0: f32, x1: f32, y1: f32, ramp: Canvas.Ramp, clip: ?Canvas.Clip },
         box: struct { x0: f32, y0: f32, x1: f32, y1: f32, o: Canvas.Box, clip: ?Canvas.Clip },
+        corner: struct { x: f32, y: f32, sx: f32, sy: f32, o: Canvas.Corner, clip: ?Canvas.Clip },
     };
 
     fn addText(l: *DeviceLog, f: *WMFont, color: Color, x: i32, y: i32, text: []const u8, clip: ?Canvas.Clip) Error!void {
@@ -797,6 +863,10 @@ pub const DeviceLog = struct {
                 const dst = if (n.clip) |k| plain.clipped(k.x0 + dx, k.y0 + dy, k.x1 + dx, k.y1 + dy) else plain;
                 dst.box(n.x0 + fx, n.y0 + fy, n.x1 + fx, n.y1 + fy, n.o);
             },
+            .corner => |n| {
+                const dst = if (n.clip) |k| plain.clipped(k.x0 + dx, k.y0 + dy, k.x1 + dx, k.y1 + dy) else plain;
+                dst.corner(n.x + fx, n.y + fy, n.sx, n.sy, n.o);
+            },
         };
     }
 
@@ -806,7 +876,7 @@ pub const DeviceLog = struct {
                 l.gpa.free(t.text);
                 t.font.release();
             },
-            .line, .triangle, .rect, .box => {},
+            .line, .triangle, .rect, .box, .corner => {},
         };
         l.ops.deinit(l.gpa);
     }
