@@ -4,12 +4,13 @@
 //! Maker's textures and themes, and the configuration tools' code. None of
 //! it links wlroots.
 //!
-//! A program imports this as a module rooted here, so that these files
-//! may import each other across src/. It provides the "c" module they
-//! import (the C headers they use: fontconfig, FreeType, xkbcommon,
-//! libpng, libjpeg, libpulse and render/raster/codec.h, with src/ on the
-//! include path), links their libraries, and compiles
-//! render/raster/codec.c.
+//! A program imports this as the module "wstk" that build.zig exports,
+//! which is rooted here so that these files may import each other across
+//! src/, and links render/raster/codec.c and their libraries but libpulse,
+//! which a program that plays sounds links itself. The program
+//! provides the "c" module they import (the C headers they use:
+//! fontconfig, FreeType, xkbcommon, libpng, libjpeg, libpulse and
+//! render/raster/codec.h, with src/ on the include path).
 
 pub const ui = @import("ui/public.zig");
 /// Wayland windows for the client programs; needs the client protocol

@@ -34,8 +34,8 @@ wstk is a Zig module built from source. A program adds it to
 },
 ```
 
-and builds the module in `build.zig` with a `c` module of its own, so the
-program and the toolkit see the same C types:
+and, in `build.zig`, takes the `wstk` module and gives it a `c` module of
+its own, so the program and the toolkit see the same C types:
 
 ```zig
 const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
@@ -43,18 +43,13 @@ const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
 // xkbcommon, libpng, libjpeg and, for `client`, the Wayland client
 // protocol headers client.zig lists.
 tc.addIncludePath(wstk.path("src"));
-const toolkit = b.createModule(.{
-    .root_source_file = wstk.path("src/wstk.zig"),
-    .target = target,
-    .optimize = optimize,
-    .link_libc = true,
-    .imports = &.{.{ .name = "c", .module = c_mod }},
-});
-for (system_libs) |lib| toolkit.linkSystemLibrary(lib, .{});
-toolkit.addCSourceFile(.{ .file = wstk.path("src/render/raster/codec.c") });
+const toolkit = wstk.module("wstk");
+toolkit.addImport("c", c_mod);
 ```
 
-`build.zig` lists the libraries it links.
+The module links the libraries `build.zig` lists and the image decoders
+(`src/render/raster/codec.c`), which a program links only when it loads
+images.
 
 ## Testing
 
