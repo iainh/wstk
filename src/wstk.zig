@@ -1,14 +1,15 @@
-//! The libraries WayStep's own client programs build on, such as the
-//! control centre: the user interface toolkit (`ui`), text and raster
-//! images, the defaults domains, Window Maker's
-//! textures and themes, and the configuration tools' code. None of it
-//! links wlroots.
+//! wstk, the WayStep Toolkit: the libraries WayStep and its programs,
+//! such as the control centre, build on. It has the user interface
+//! toolkit (`ui`), text and raster images, the defaults domains, Window
+//! Maker's textures and themes, and the configuration tools' code. None of
+//! it links wlroots.
 //!
-//! A client imports this as a module rooted here, so that these files may
-//! import each other across src/. It provides the modules they import:
-//! "c" (the C headers they use: fontconfig, FreeType, xkbcommon, libpng,
-//! libjpeg, libpulse and render/raster/codec.h) and "build_options" (with
-//! at least `leak_check`), and compiles render/raster/codec.c.
+//! A program imports this as a module rooted here, so that these files
+//! may import each other across src/. It provides the "c" module they
+//! import (the C headers they use: fontconfig, FreeType, xkbcommon,
+//! libpng, libjpeg, libpulse and render/raster/codec.h, with src/ on the
+//! include path), links their libraries, and compiles
+//! render/raster/codec.c.
 
 pub const ui = @import("ui/public.zig");
 /// Wayland windows for the client programs; needs the client protocol
@@ -27,6 +28,13 @@ pub const wsback = @import("wm/wsback.zig");
 pub const outputscale = @import("wm/outputscale.zig");
 pub const xdgmenu = @import("wm/xdgmenu.zig");
 pub const sound = @import("sound.zig");
+
+/// The retained WINGs widgets WayStep's own panels are built from, and
+/// what they share with the immediate-mode widgets; programs use `ui`.
+pub const wings = @import("ui/wings.zig");
+pub const widgets = @import("ui/widgets.zig");
+/// Window Maker's built-in pixmaps, for WayStep's title bars and menus.
+pub const pixmaps = @import("wm/pixmaps.zig");
 
 /// The configuration tools (waystep-setstyle and the rest), run in-process
 /// with a `tools.common.Ctx`.

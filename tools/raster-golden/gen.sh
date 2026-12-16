@@ -1,7 +1,9 @@
 #!/bin/sh
 # Regenerates src/render/raster/golden.zig and the generated PNG and JPEG
 # files in src/render/raster/testdata from the real libwraster in
-# deps/wmaker-prefix, on a private Xwayland with a fresh HOME.
+# $WMAKER_PREFIX (default: ../waystep/deps/wmaker-prefix, which WayStep's
+# scripts/build-ref-wmaker.sh builds), on a private Xwayland with a fresh
+# HOME.
 #
 # Usage: tools/raster-golden/gen.sh <rgb.txt>
 # rgb.txt is xorg's (https://gitlab.freedesktop.org/xorg/app/rgb), the
@@ -11,7 +13,7 @@ set -eu
 RGB=$(realpath "$1")
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-PREFIX=$ROOT/deps/wmaker-prefix
+PREFIX=${WMAKER_PREFIX:-$ROOT/../waystep/deps/wmaker-prefix}
 DATA=$ROOT/src/render/raster/testdata
 mkdir -p "$ROOT/.amp/in"
 TMP=$(mktemp -d "$ROOT/.amp/in/rastergen.XXXXXX")
