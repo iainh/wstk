@@ -144,20 +144,21 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: F
     const visible = t.shown(t.view_position, t.text.items.len, &buf);
     const tx = t.offsetWidth() + 1;
     const ty = t.offsetWidth();
-    if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
-    if (st.placeholder) |s| if (t.text.items.len == 0 and !st.focused) {
-        const f = v.clipped(tx, 0, w - 2, h);
-        wings.drawString(f, t.font, pal.dark_gray, tx + 4, ty, s);
-    };
-    // The selection, from the view's start at most: its text again,
-    // on gray (WMDrawImageString with screen->gray).
+    // The selection's background, from the view's start at most, under
+    // the text, which is drawn once: on a scaled output the text is
+    // drawn after the fills, so a second pass over the selection would
+    // show beside the first rather than cover it.
     const sel = t.selection();
     const start = @max(sel.start, t.view_position);
     if (sel.end > start) {
         const rx = tx + t.widthFrom(t.view_position, start);
         wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), pal.selection);
-        wings.drawString(v, t.font, pal.black, rx, ty, t.shown(start, sel.end, &buf));
     }
+    if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
+    if (st.placeholder) |s| if (t.text.items.len == 0 and !st.focused) {
+        const f = v.clipped(tx, 0, w - 2, h);
+        wings.drawString(f, t.font, pal.dark_gray, tx + 4, ty, s);
+    };
     wings.well(v, pal, 0, 0, w, h, st.focused);
     corners.round(v, if (st.focused) pal.focus else pal.outline);
     if (st.focused and st.cursor_on) {

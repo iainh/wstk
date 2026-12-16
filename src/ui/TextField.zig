@@ -616,3 +616,38 @@ test "the selection is drawn on the selection colour and the rest on white" {
     // Past the selection's end it is white again.
     try std.testing.expectEqual(white, get(cv, tx + t.widthFrom(0, 9) + 2, y));
 }
+
+test "on a scaled output a selection changes the text's background, not its ink" {
+    const Paint = @import("Paint.zig");
+    var tf: TestField = undefined;
+    try tf.init(200, "aaaa bbbb cccc");
+    defer tf.deinit();
+    const t = &tf.t;
+    var cache: Paint.ImageCache = .{ .gpa = test_gpa };
+    defer cache.deinit();
+    // The field painted at twice the size, with no selection and with
+    // "bbbb" selected, in device pixels (B, G, R, X).
+    var shots: [2][]u8 = .{ &.{}, &.{} };
+    defer for (shots) |s| test_gpa.free(s);
+    for (&shots, [_]bool{ false, true }) |*shot, selected| {
+        if (selected) t.select(5, 9) else t.select(0, 0);
+        var p = try Paint.init(test_gpa, 200, 20, 2, &cache);
+        defer p.deinit();
+        @import("look.zig").textField(p.canvas(), &.default, t, .{});
+        p.flush(null);
+        shot.* = try test_gpa.alloc(u8, @as(usize, p.deviceWidth()) * p.deviceHeight() * 4);
+        p.output(shot.*);
+    }
+    // Where the unselected field is plain white inside the selection's
+    // box, the selected one shows only the selection colour: no ink of
+    // the text drawn a second time.
+    const x0: usize = @intCast(2 * (t.offsetWidth() + 1 + t.widthFrom(0, 5)));
+    const x1: usize = @intCast(2 * (t.offsetWidth() + 1 + t.widthFrom(0, 9)));
+    const y0: usize = @intCast(2 * t.offsetWidth());
+    const y1 = y0 + 2 * t.font.height;
+    for (y0..y1) |y| for (x0..x1) |x| {
+        const o = (y * 400 + x) * 4;
+        if (!std.mem.eql(u8, shots[0][o..][0..3], &.{ 0xff, 0xff, 0xff })) continue;
+        try std.testing.expectEqualSlices(u8, &.{ selection_back.b, selection_back.g, selection_back.r }, shots[1][o..][0..3]);
+    };
+}
