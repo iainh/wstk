@@ -763,6 +763,9 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
             const rr: Rect = .{ .x = inner.x, .y = y, .w = inner.w, .h = @min(row_h, inner.y + inner.h - y) };
             const sel = st.selected == i;
             const saved = ui.surface.?.canvas;
+            // The selection reaches the outline, or the scroller, on
+            // both sides, over the pixel of white or shadow inside them.
+            if (sel) wings.fill(saved, rr.x - 1, rr.y, rr.w + 2, rr.h, ui.theme.palette.selection);
             const row = saved.view(rr);
             ui.surface.?.canvas = row;
             defer ui.surface.?.canvas = saved;
