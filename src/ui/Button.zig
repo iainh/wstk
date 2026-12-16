@@ -98,7 +98,8 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
     const f = b.font orelse fonts.normal;
     const mark: Mark = switch (b.kind) {
         .push => {
-            fill(v, 0, 0, w, h, pal.gray);
+            // No fill first: the rounded corners show what the button is
+            // drawn over, which need not be the panel's gray.
             // A default button's ring, with a pixel of the panel inside it.
             const inset: i32 = if (st.default) 2 else 0;
             if (st.default) {
