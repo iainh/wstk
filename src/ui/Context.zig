@@ -1254,7 +1254,11 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool
             wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, pal.outline);
         }
         const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
-        wings.controlFace(cvs, &pal, knob.x, knob.y, knob.w, knob.h, if (ui.active == id) .pushed else .normal, .horizontal);
+        const face: wings.Face = if (ui.active == id) .pushed else .normal;
+        const corners = wings.Corners.save(cvs, knob.x, knob.y, knob.w, knob.h);
+        wings.controlFace(cvs, &pal, knob.x, knob.y, knob.w, knob.h, face, .horizontal);
+        // Only slightly round: the thumb is small.
+        corners.roundTo(cvs, if (face == .pushed) pal.face_pushed.edge else pal.face.edge, 2);
         wings.grip(cvs, &pal, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, .horizontal, 2);
     }
     return changed;
@@ -1605,14 +1609,14 @@ test "a check box's mark and the room for it grow with the font" {
     var small = try Context.init(gpa, &lib, .{});
     defer small.deinit();
     try std.testing.expectEqual(@as(i32, 14), wings.Button.markSize(&small.theme.fonts));
-    try std.testing.expectEqual(16 + 5 + 8 + small.textWidth(null, "Nice"), small.checkWidth("Nice"));
+    try std.testing.expectEqual(16 + 8 + small.textWidth(null, "Nice"), small.checkWidth("Nice"));
 
     // At 29 pixels a mark of 14 * 29 / 12, and its label after it.
     var ui = try Context.init(gpa, &lib, .{ .default_font_size = 29 });
     defer ui.deinit();
     const n = wings.Button.markSize(&ui.theme.fonts);
     try std.testing.expectEqual(@as(i32, 34), n);
-    try std.testing.expectEqual(n + 2 + 5 + 8 + ui.textWidth(null, "Nice"), ui.checkWidth("Nice"));
+    try std.testing.expectEqual(n + 2 + 8 + ui.textWidth(null, "Nice"), ui.checkWidth("Nice"));
 
     // Painted that size: its outline's right edge at n - 1, the panel
     // just past it, where a 14-pixel mark would have left the panel.

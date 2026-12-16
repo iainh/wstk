@@ -1278,13 +1278,13 @@ test "a wrapping check box is a row high while its label fits, and taller as it 
     const one = try wide.wrapCheckBox(wide.root, text, .{ .@"align" = .start });
     wide.solve();
     try testing.expectEqual(row_h, wide.rect(one).h);
-    // A third as wide: the label, 21 pixels in after the mark and 4 from
+    // A third as wide: the label, 16 pixels in for the mark and 4 from
     // each side, takes its wrapped lines and the row's padding.
     const narrow_w = @divTrunc(wide_w, 3);
     var narrow: Layout = try .init(arena.allocator(), &theme, .{ .w = narrow_w, .h = 500 }, .{ .@"align" = .start });
     const many = try narrow.wrapCheckBox(narrow.root, text, .{ .@"align" = .start });
     narrow.solve();
-    const lines = @divTrunc(wings.textHeight(f, text, narrow_w - 29, true), fh);
+    const lines = @divTrunc(wings.textHeight(f, text, narrow_w - 24, true), fh);
     try testing.expect(lines >= 3);
     try testing.expectEqual(lines * fh + row_h - fh, narrow.rect(many).h);
     try testing.expectEqual(narrow_w, narrow.rect(many).w);

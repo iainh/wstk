@@ -83,10 +83,10 @@ pub fn markSize(fonts: *const Fonts) i32 {
 
 /// Where a check box's or radio button's label starts: the slot its mark
 /// is drawn in, a pixel wider each side than the mark, as WINGs' 16-pixel
-/// switch image held its 14, and 5 after it. The label leaves 4 more
-/// each side of its text.
+/// switch image held its 14. The label leaves 4 more each side of its
+/// text, so the text starts 6 pixels after the mark.
 pub fn labelIndent(fonts: *const Fonts) i32 {
-    return markSize(fonts) + 2 + 5;
+    return markSize(fonts) + 2;
 }
 
 pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Canvas) void {
