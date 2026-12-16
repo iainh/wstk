@@ -11,7 +11,8 @@ frontend. It has:
 - `font` and `raster`: Xft-compatible text and Window Maker's wrlib
   images (PNG, JPEG, TIFF, WebP, SVG, XPM and PNM)
 - `proplist`, `defaults` and the XDG and GNUstep paths: property lists
-  and the defaults domains
+  and the defaults domains, and `store`, which finds, reads and writes
+  them as WayStep does
 - `texture`, `theme` and `wsback`: Window Maker's textures, themes and
   workspace backgrounds
 - `tools`: the code of the configuration tools (`waystep-setstyle` and
