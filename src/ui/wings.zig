@@ -141,7 +141,13 @@ pub const Corners = struct {
     /// an antialiased curve, showing what was under the box outside it;
     /// smooth on scaled outputs too.
     pub fn round(k: Corners, cv: Canvas, edge: Rgb) void {
-        const r: f32 = @floatFromInt(@min(radius, @divTrunc(@min(k.w, k.h), 2)));
+        k.roundTo(cv, edge, radius);
+    }
+
+    /// `round` with a radius of `to` logical pixels, such as a smaller
+    /// one for a small box.
+    pub fn roundTo(k: Corners, cv: Canvas, edge: Rgb, to: i32) void {
+        const r: f32 = @floatFromInt(@min(to, @divTrunc(@min(k.w, k.h), 2)));
         if (r < 2) return;
         for (k.under, 0..) |u, i| {
             const p = k.corner(i);

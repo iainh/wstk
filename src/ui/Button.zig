@@ -136,8 +136,11 @@ pub fn paintMark(cv: Canvas, pal: *const Palette, m: Mark, x: i32, y: i32, n: i3
     const edge = if (enabled) pal.outline else pal.disabled;
     switch (m) {
         .check => {
+            const corners = Corners.save(cv, x, y, n, n);
             gradient(cv, x + 1, y + 1, n - 2, n - 2, top, bottom, .vertical);
             rectangle(cv, x, y, n - 1, n - 1, edge);
+            // Less round than a button: the box is small.
+            corners.roundTo(cv, edge, 2);
             if (on) checkMark(cv, x, y, n, if (enabled) pal.mark else pal.disabled);
         },
         .radio => {
