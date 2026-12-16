@@ -142,8 +142,8 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: F
     wings.fill(v, 0, 0, w, h, pal.white);
     var buf: [256]u8 = undefined;
     const visible = t.shown(t.view_position, t.text.items.len, &buf);
-    const tx = t.offset_width + 1;
-    const ty = t.offset_width;
+    const tx = t.offsetWidth() + 1;
+    const ty = t.offsetWidth();
     if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
     if (st.placeholder) |s| if (t.text.items.len == 0 and !st.focused) {
         const f = v.clipped(tx, 0, w - 2, h);
@@ -162,9 +162,9 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *const TextField, st: F
     corners.round(v, if (st.focused) pal.focus else pal.outline);
     if (st.focused and st.cursor_on) {
         // XOR with white.
-        const cx = t.widthFrom(t.view_position, t.cursor) + t.offset_width + 1;
-        var y = t.offset_width;
-        while (y <= h - t.offset_width - 1) : (y += 1) {
+        const cx = t.widthFrom(t.view_position, t.cursor) + t.offsetWidth() + 1;
+        var y = t.offsetWidth();
+        while (y <= h - t.offsetWidth() - 1) : (y += 1) {
             if (cx < 0 or cx >= w or y < 0 or y >= h) continue;
             const p = wings.get(v, cx, y);
             wings.put(v, cx, y, .{ .r = p.r ^ 0xff, .g = p.g ^ 0xff, .b = p.b ^ 0xff });

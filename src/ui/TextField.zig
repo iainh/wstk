@@ -25,18 +25,13 @@ text: std.ArrayList(u8) = .empty,
 cursor: usize = 0,
 anchor: usize = 0,
 view_position: usize = 0,
-/// offsetWidth, computed from the default height at creation and
-/// again on resize.
-offset_width: i32 = 1,
 hidden: bool = false,
 /// WMSetTextFieldSecure: each character is drawn as an asterisk, and
 /// the text cannot be copied or cut.
 secure: bool = false,
 
 pub fn init(f: *WMFont, rect: Rect) TextField {
-    var t: TextField = .{ .rect = rect, .font = f };
-    t.offset_width = @max(@divTrunc(rect.h - @as(i32, @intCast(f.height)), 2), 1);
-    return t;
+    return .{ .rect = rect, .font = f };
 }
 
 pub fn deinit(t: *TextField, gpa: Allocator) void {
@@ -46,7 +41,14 @@ pub fn deinit(t: *TextField, gpa: Allocator) void {
 /// Draws the text in `f` from now on (WMSetTextFieldFont).
 pub fn setFont(t: *TextField, f: *WMFont) void {
     t.font = f;
-    t.offset_width = @max(@divTrunc(t.rect.h - @as(i32, @intCast(f.height)), 2), 1);
+}
+
+/// offsetWidth: how far the text is inset from the field's top and,
+/// with a pixel more, from its left, centring it top to bottom. Worked
+/// out from the field's current rect, which an immediate-mode widget
+/// sets on every pass.
+pub fn offsetWidth(t: *const TextField) i32 {
+    return @max(@divTrunc(t.rect.h - @as(i32, @intCast(t.font.height)), 2), 1);
 }
 
 pub const Range = struct { start: usize, end: usize };
@@ -108,7 +110,7 @@ pub fn drag(t: *TextField, x: i32) void {
 }
 
 fn usableWidth(t: *const TextField) i32 {
-    return t.rect.w - 2 * t.offset_width;
+    return t.rect.w - 2 * t.offsetWidth();
 }
 
 /// The width of the text from `start` to `end`, as it is drawn.
@@ -235,7 +237,7 @@ pub fn delete(t: *TextField, pos: usize, count: usize) void {
 /// pointToCursorPosition: the cursor position for a click `x` pixels
 /// into the field.
 pub fn pointToCursor(t: *const TextField, x_: i32) usize {
-    const x = x_ - 2;
+    const x = x_ - t.offsetWidth() - 1;
     const items = t.text.items;
     if (t.widthFrom(t.view_position, items.len) <= x) return items.len;
     var prev = t.view_position;
@@ -535,6 +537,32 @@ test "pasted text goes on one line and replaces the selection" {
     try std.testing.expectEqual(t.text.items.len, t.cursor);
 }
 
+test "the text is centred in the field's rect as it is now, not as it was made" {
+    var tf: TestField = undefined;
+    try tf.init(200, "Hg Hg Hg");
+    defer tf.deinit();
+    const t = &tf.t;
+    // As an immediate-mode widget sets it on each pass, after creation.
+    t.rect = .{ .w = 200, .h = 40 };
+    const px = try test_gpa.alloc(u8, 200 * 40 * 4);
+    defer test_gpa.free(px);
+    const cv: Canvas = .{ .width = 200, .height = 40, .pixels = px };
+    @import("look.zig").textField(cv, &.default, t, .{});
+    // The rows below the inner shadow and above the centred text are
+    // white; the middle rows have ink.
+    var inked_middle = false;
+    for (3..100) |x| {
+        for (3..8) |y| try std.testing.expectEqual(white, get(cv, @intCast(x), @intCast(y)));
+        for (15..26) |y| if (!std.meta.eql(get(cv, @intCast(x), @intCast(y)), white)) {
+            inked_middle = true;
+        };
+    }
+    try std.testing.expect(inked_middle);
+    // A click just past the first "Hg" puts the cursor after it.
+    t.press(t.offsetWidth() + 1 + t.widthFrom(0, 2) + 1);
+    try std.testing.expectEqual(@as(usize, 2), t.cursor);
+}
+
 test "the selection is drawn on the selection colour and the rest on white" {
     var tf: TestField = undefined;
     try tf.init(200, "aaaa bbbb");
@@ -546,8 +574,8 @@ test "the selection is drawn on the selection colour and the rest on white" {
     const cv: Canvas = .{ .width = 200, .height = 20, .pixels = px };
     @import("look.zig").textField(cv, &.default, t, .{});
     // The bottom row of the text, where neither word has ink.
-    const y = t.offset_width + @as(i32, @intCast(t.font.height)) - 1;
-    const tx = t.offset_width + 1;
+    const y = t.offsetWidth() + @as(i32, @intCast(t.font.height)) - 1;
+    const tx = t.offsetWidth() + 1;
     const a_mid = tx + @divTrunc(t.widthFrom(0, 4), 2);
     const b_mid = tx + t.widthFrom(0, 5) + @divTrunc(t.widthFrom(5, 9), 2);
     try std.testing.expectEqual(white, get(cv, a_mid, y));
