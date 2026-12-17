@@ -106,7 +106,7 @@ fn support(f: ScalingFilter) f64 {
     };
 }
 
-const Contrib = struct { pixel: isize, weight: f64 };
+const Contrib = struct { pixel: usize, weight: f32 };
 
 /// Filter weights for each output pixel along one axis, in one flat list.
 const Contribs = struct {
@@ -119,157 +119,107 @@ const Contribs = struct {
     }
 };
 
-fn contributions(gpa: std.mem.Allocator, f: ScalingFilter, new_size: u32, src_size: u32, scale: f64, stride: isize) !Contribs {
-    const fwidth = support(f);
-    const down = scale < 1.0;
-    const width = if (down) fwidth / scale else fwidth;
-    const fscale = 1.0 / scale;
-    const per: usize = @intFromFloat(@ceil(madd(f64, width, 2, 1)));
-    var list = try gpa.alloc(Contrib, per * new_size);
+/// The weights of the source pixels under each of `new_size` pixels, as
+/// offsets of `stride` bytes. Pixels are sampled at their centres, the
+/// filter is widened to cover the source pixels each output pixel spans
+/// when shrinking, and the weights are clipped to the image and made to
+/// sum to 1, so a flat colour stays the same at the edges too.
+fn contributions(gpa: std.mem.Allocator, f: ScalingFilter, new_size: u32, src_size: u32, stride: usize) !Contribs {
+    const scale = @as(f64, @floatFromInt(new_size)) / @as(f64, @floatFromInt(src_size));
+    const stretch = @max(1.0, 1.0 / scale);
+    const width = support(f) * stretch;
+    const per: usize = @intFromFloat(@ceil(2 * width) + 2);
+    const list = try gpa.alloc(Contrib, per * new_size);
     errdefer gpa.free(list);
-    var start = try gpa.alloc(usize, new_size + 1);
+    const start = try gpa.alloc(usize, new_size + 1);
     errdefer gpa.free(start);
-    var n_total: usize = 0;
-    const size: i32 = @intCast(src_size);
+    const last: f64 = @floatFromInt(src_size - 1);
+    var n: usize = 0;
     for (0..new_size) |i| {
-        start[i] = n_total;
-        const center = @as(f64, @floatFromInt(i)) / scale;
-        const left: i32 = @intFromFloat(@ceil(center - width));
-        const right = @floor(center + width);
-        var j = left;
-        while (@as(f64, @floatFromInt(j)) <= right) : (j += 1) {
-            var w = center - @as(f64, @floatFromInt(j));
-            w = if (down) filterValue(f, w / fscale) / fscale else filterValue(f, w);
-            const n: i32 = if (j < 0) -j else if (j >= size) (size - j) + size - 1 else j;
-            list[n_total] = .{ .pixel = n * stride, .weight = w };
-            n_total += 1;
+        start[i] = n;
+        const center = (@as(f64, @floatFromInt(i)) + 0.5) / scale;
+        const left: usize = @intFromFloat(@max(0, @floor(center - width)));
+        const right: usize = @intFromFloat(@min(last, @ceil(center + width)));
+        var sum: f64 = 0;
+        for (left..right + 1) |j| {
+            const w = filterValue(f, (@as(f64, @floatFromInt(j)) + 0.5 - center) / stretch);
+            if (w == 0) continue;
+            list[n] = .{ .pixel = j * stride, .weight = @floatCast(w) };
+            sum += w;
+            n += 1;
+        }
+        if (sum == 0) {
+            // A filter that misses every pixel here: the nearest one.
+            list[n] = .{ .pixel = @as(usize, @intFromFloat(@min(last, @floor(center)))) * stride, .weight = 1 };
+            n += 1;
+        } else for (list[start[i]..n]) |*c| {
+            c.weight = @floatCast(c.weight / sum);
         }
     }
-    start[new_size] = n_total;
+    start[new_size] = n;
     return .{ .list = list, .start = start };
 }
 
-inline fn clampByte(v: f64) u8 {
-    const c = if (v < 0) 0 else if (v > 255) 255 else v;
-    return @intFromFloat(c);
-}
-
-/// Sums weighted samples of `buf` at base + pixel. C reads whatever memory
-/// lies there when the mirrored edge index leaves the row; inside the
-/// buffer this reads the same bytes, outside it reads 0.
-inline fn sample(buf: []const u8, base: usize, pixel: isize) f64 {
-    const idx = @as(isize, @intCast(base)) + pixel;
-    if (idx < 0 or idx >= buf.len) return 0;
-    return @floatFromInt(buf[@intCast(idx)]);
-}
-
-/// RSmoothScaleImage. An image without alpha is scaled as wrlib scales
-/// it, byte for byte. wrlib drops an image's alpha here, which drew
-/// transparent pixels, usually black, around icons; an image with alpha
-/// keeps it, scaled as its colour is.
+/// RSmoothScaleImage, corrected: wrlib sampled pixels at their left
+/// edges, which shifted the image by half a pixel, let its weights sum to
+/// less than 1 and truncated each pass, which darkened it, and read
+/// outside small images. This samples pixel centres with weights that
+/// sum to 1, in floats until the end. Colour is premultiplied by alpha,
+/// so a transparent pixel's colour does not bleed into its neighbours.
 pub fn smoothScaleImage(src: *const Image, new_width: u32, new_height: u32, filter: ScalingFilter) Error!*Image {
-    if (src.hasAlpha()) return smoothScaleRgba(src, new_width, new_height, filter);
     const gpa = src.allocator;
-    const sch: usize = src.channels();
-    const dst = try Image.create(gpa, new_width, new_height, false);
-    errdefer dst.release();
-    const tmp = try Image.create(gpa, new_width, src.height, false);
-    defer tmp.release();
-    const xscale = @as(f64, @floatFromInt(new_width)) / @as(f64, @floatFromInt(src.width));
-    const yscale = @as(f64, @floatFromInt(new_height)) / @as(f64, @floatFromInt(src.height));
-
-    {
-        const cx = try contributions(gpa, filter, new_width, src.width, xscale, @intCast(sch));
-        defer cx.deinit(gpa);
-        const src_px = src.pixels();
-        var p: usize = 0;
-        for (0..tmp.height) |k| {
-            const base = src.width * k * sch;
-            for (0..tmp.width) |i| {
-                var w = [3]f64{ 0, 0, 0 };
-                for (cx.list[cx.start[i]..cx.start[i + 1]]) |c| {
-                    inline for (0..3) |ch| w[ch] = madd(f64, sample(src_px, base, c.pixel + ch), c.weight, w[ch]);
-                }
-                inline for (0..3) |ch| tmp.data[p + ch] = clampByte(w[ch]);
-                p += 3;
-            }
-        }
-    }
-
-    const cy = try contributions(gpa, filter, new_height, tmp.height, yscale, 3);
-    defer cy.deinit(gpa);
-    const col = try gpa.alloc(u8, @as(usize, tmp.height) * 3);
-    defer gpa.free(col);
-    for (0..new_width) |k| {
-        for (0..tmp.height) |r| @memcpy(col[r * 3 ..][0..3], tmp.data[(r * tmp.width + k) * 3 ..][0..3]);
-        var p: usize = k * 3;
-        for (0..new_height) |i| {
-            var w = [3]f64{ 0, 0, 0 };
-            for (cy.list[cy.start[i]..cy.start[i + 1]]) |c| {
-                inline for (0..3) |ch| w[ch] = madd(f64, sample(col, 0, c.pixel + ch), c.weight, w[ch]);
-            }
-            inline for (0..3) |ch| dst.data[p + ch] = clampByte(w[ch]);
-            p += new_width * 3;
-        }
-    }
-    return dst;
-}
-
-/// smoothScaleImage for an image with alpha: the same filters over colour
-/// premultiplied by alpha, so a transparent pixel's colour does not bleed
-/// into its neighbours, with each pass kept in floats.
-fn smoothScaleRgba(src: *const Image, new_width: u32, new_height: u32, filter: ScalingFilter) Error!*Image {
-    const gpa = src.allocator;
+    const alpha = src.hasAlpha();
+    const ch: usize = src.channels();
     const sw: usize = src.width;
     const sh: usize = src.height;
     const nw: usize = new_width;
-    const dst = try Image.create(gpa, new_width, new_height, true);
+    const dst = try Image.create(gpa, new_width, new_height, alpha);
     errdefer dst.release();
-    const pre = try gpa.alloc(f32, sw * sh * 4);
+    const pre = try gpa.alloc(f32, sw * sh * ch);
     defer gpa.free(pre);
     const sp = src.pixels();
     for (0..sw * sh) |i| {
-        const a: f32 = @floatFromInt(sp[i * 4 + 3]);
-        inline for (0..3) |ch| pre[i * 4 + ch] = @as(f32, @floatFromInt(sp[i * 4 + ch])) * a / 255;
-        pre[i * 4 + 3] = a;
+        const a: f32 = if (alpha) @floatFromInt(sp[i * 4 + 3]) else 255;
+        for (0..3) |c| pre[i * ch + c] = @as(f32, @floatFromInt(sp[i * ch + c])) * a / 255;
+        if (alpha) pre[i * 4 + 3] = a;
     }
-    const tmp = try gpa.alloc(f32, nw * sh * 4);
+    const tmp = try gpa.alloc(f32, nw * sh * ch);
     defer gpa.free(tmp);
-    const xscale = @as(f64, @floatFromInt(new_width)) / @as(f64, @floatFromInt(src.width));
-    const yscale = @as(f64, @floatFromInt(new_height)) / @as(f64, @floatFromInt(src.height));
     {
-        const cx = try contributions(gpa, filter, new_width, src.width, xscale, 4);
+        const cx = try contributions(gpa, filter, new_width, src.width, ch);
         defer cx.deinit(gpa);
         for (0..sh) |k| for (0..nw) |i| {
             var acc = [4]f32{ 0, 0, 0, 0 };
+            const row = pre[k * sw * ch ..];
             for (cx.list[cx.start[i]..cx.start[i + 1]]) |c| {
-                inline for (0..4) |ch| acc[ch] += sampleF(pre, k * sw * 4, c.pixel + ch) * @as(f32, @floatCast(c.weight));
+                for (0..ch) |j| acc[j] += row[c.pixel + j] * c.weight;
             }
-            @memcpy(tmp[(k * nw + i) * 4 ..][0..4], &acc);
+            @memcpy(tmp[(k * nw + i) * ch ..][0..ch], acc[0..ch]);
         };
     }
-    const cy = try contributions(gpa, filter, new_height, src.height, yscale, @intCast(nw * 4));
+    const cy = try contributions(gpa, filter, new_height, src.height, nw * ch);
     defer cy.deinit(gpa);
     const dp = dst.pixels();
     for (0..nw) |k| for (0..new_height) |i| {
         var acc = [4]f32{ 0, 0, 0, 0 };
+        const col = tmp[k * ch ..];
         for (cy.list[cy.start[i]..cy.start[i + 1]]) |c| {
-            inline for (0..4) |ch| acc[ch] += sampleF(tmp, k * 4, c.pixel + ch) * @as(f32, @floatCast(c.weight));
+            for (0..ch) |j| acc[j] += col[c.pixel + j] * c.weight;
         }
-        const d = (i * nw + k) * 4;
-        const a = std.math.clamp(acc[3], 0, 255);
+        const d = (i * nw + k) * ch;
+        if (!alpha) {
+            for (0..3) |j| dp[d + j] = toByte(acc[j]);
+            continue;
+        }
         // Back to straight colour; none where nothing shows.
-        inline for (0..3) |ch| dp[d + ch] = if (acc[3] >= 0.5) @intFromFloat(@round(std.math.clamp(acc[ch] * 255 / acc[3], 0, 255))) else 0;
-        dp[d + 3] = @intFromFloat(@round(a));
+        for (0..3) |j| dp[d + j] = if (acc[3] >= 0.5) toByte(acc[j] * 255 / acc[3]) else 0;
+        dp[d + 3] = toByte(acc[3]);
     };
     return dst;
 }
 
-/// `sample` for the float buffers.
-inline fn sampleF(buf: []const f32, base: usize, pixel: isize) f32 {
-    const idx = @as(isize, @intCast(base)) + pixel;
-    if (idx < 0 or idx >= buf.len) return 0;
-    return buf[@intCast(idx)];
+inline fn toByte(v: f32) u8 {
+    return @intFromFloat(@round(std.math.clamp(v, 0, 255)));
 }
 
 test "smooth scaling keeps alpha, and transparent pixels lend no colour" {
@@ -293,4 +243,27 @@ test "smooth scaling keeps alpha, and transparent pixels lend no colour" {
             if (p[3] > 10) try std.testing.expect(p[0] > 240 and p[1] < 15 and p[2] < 15);
         }
     };
+}
+
+test "smooth scaling keeps flat colours and leaves edges where they were" {
+    const gpa = std.testing.allocator;
+    // A flat grey, opaque, comes out the same grey at any size, including
+    // a single pixel enlarged and an image shrunk to one.
+    const sizes = [_][2]u32{ .{ 96, 48 }, .{ 48, 96 }, .{ 100, 48 }, .{ 48, 72 }, .{ 1, 5 }, .{ 2, 1 } };
+    for ([_]ScalingFilter{ .box, .triangle, .mitchell, .lanczos3 }) |f| for (sizes) |s| {
+        const src = try Image.create(gpa, s[0], s[0], false);
+        defer src.release();
+        @memset(src.pixels(), 228);
+        const out = try smoothScaleImage(src, s[1], s[1], f);
+        defer out.release();
+        for (out.pixels()) |b| try std.testing.expectEqual(@as(u8, 228), b);
+    };
+    // Black then grey, halved by a box: each output pixel is the mean of
+    // the two under it, so the edge stays between pixels 23 and 24.
+    const step = try Image.create(gpa, 96, 1, false);
+    defer step.release();
+    for (0..96) |x| @memset(step.pixels()[x * 3 ..][0..3], if (x >= 48) 200 else 0);
+    const half = try smoothScaleImage(step, 48, 1, .box);
+    defer half.release();
+    for (0..48) |x| try std.testing.expectEqual(@as(u8, if (x >= 24) 200 else 0), half.pixels()[x * 3]);
 }

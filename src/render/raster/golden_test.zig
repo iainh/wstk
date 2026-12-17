@@ -20,20 +20,21 @@ fn fnv(h0: u64, bytes: []const u8) u64 {
 const fnv0: u64 = 0xcbf29ce484222325;
 
 /// golden.zig was captured from libwraster built by gcc on aarch64, where it
-/// fuses multiply-adds (see fp_contract in image.zig). Smooth scaling and
-/// combining at partial opacity go through those float paths, so on other
-/// architectures their results legitimately differ from the golden hashes.
+/// fuses multiply-adds (see fp_contract in image.zig). Combining at
+/// partial opacity goes through those float paths, so on other
+/// architectures its results legitimately differ from the golden hashes.
 fn fusedOnly(name: []const u8) bool {
     if (@import("image.zig").fp_contract) return false;
-    if (std.mem.startsWith(u8, name, "smooth ")) return true;
     const op = std.mem.startsWith(u8, name, "careaop ") or std.mem.startsWith(u8, name, "combineop ");
     return op and !std.mem.endsWith(u8, name, " o0") and !std.mem.endsWith(u8, name, " o255");
 }
 
-/// Where WayStep differs from wrlib on purpose: smooth scaling keeps an
-/// image's alpha, which wrlib drops (scale.zig tests it instead).
+/// Where WayStep differs from wrlib on purpose: smooth scaling samples
+/// pixel centres with weights that sum to 1 and keeps an image's alpha,
+/// where wrlib shifted, darkened and dropped it (scale.zig tests it
+/// instead).
 fn intended(name: []const u8) bool {
-    return std.mem.startsWith(u8, name, "smooth ") and std.mem.indexOf(u8, name, " a1 ") != null;
+    return std.mem.startsWith(u8, name, "smooth ");
 }
 
 const Checker = struct {
