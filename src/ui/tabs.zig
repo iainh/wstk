@@ -165,10 +165,11 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
     }
     if (!ui.painting()) return action;
 
-    // Paint: the panel behind the tabs, the page raised under them, the
-    // tabs behind, then the chosen one over the page's top edge.
+    // Paint: a darker band behind the tabs, as WayStep for Firefox draws
+    // its tab strip, the page raised under them, the tabs behind, then
+    // the chosen one over the page's top edge.
     const cv = ui.canvas();
-    cv.fill(.{ .x = r.x, .y = r.y, .w = r.w, .h = th - 1 }, pal.gray);
+    cv.fill(.{ .x = r.x, .y = r.y, .w = r.w, .h = th - 1 }, pal.shade);
     const page: Rect = .{ .x = r.x, .y = r.y + th - 1, .w = r.w, .h = r.h - th + 1 };
     cv.fill(page, pal.gray);
     cv.outline(page, pal.outline);
