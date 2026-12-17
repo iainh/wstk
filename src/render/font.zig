@@ -701,6 +701,10 @@ pub const Library = struct {
         /// WINGs' AntialiasedText; when false every WMFont name gets
         /// ":antialias=false".
         antialiased_text: bool = true,
+        /// Draw a character the font lacks with the next font fontconfig
+        /// ranks for it that has it, as Pango does. Xft draws the font's
+        /// empty box instead.
+        fallback_fonts: bool = true,
     };
 
     /// The library must stay at the same address while fonts are open.
@@ -1182,8 +1186,26 @@ pub const Font = struct {
     pages: []?*[glyph_page]?Glyph,
     chars: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     scratch: std.ArrayList(u32) = .empty,
+    runs: std.ArrayList(Run) = .empty,
+    /// The fonts for characters this font lacks, found on first need.
+    fallback: ?Fallback = null,
 
     const glyph_page = 64;
+
+    /// The glyphs in `scratch` before `end` and after the previous run's
+    /// end, drawn with `font`.
+    const Run = struct { font: *Font, end: usize };
+
+    const Fallback = struct {
+        /// The fonts fontconfig ranks for this font's family and style,
+        /// best first.
+        set: *c.FcFontSet,
+        /// The set's fonts, each opened when a character first needs it.
+        fonts: []?*Font,
+        /// The font each character this font lacks is drawn with: this
+        /// font itself when no font has the character.
+        chars: std.AutoHashMapUnmanaged(u32, *Font) = .empty,
+    };
 
     /// XftFontOpenPattern. Takes ownership of `pattern`, a matched pattern
     /// such as Library.matchPattern returns, even on failure.
@@ -1370,6 +1392,13 @@ pub const Font = struct {
         gpa.free(font.pages);
         font.chars.deinit(gpa);
         font.scratch.deinit(gpa);
+        font.runs.deinit(gpa);
+        if (font.fallback) |*fb| {
+            for (fb.fonts) |f| if (f) |o| o.deinit();
+            gpa.free(fb.fonts);
+            fb.chars.deinit(gpa);
+            c.FcFontSetDestroy(fb.set);
+        }
         if (font.charset) |cs| c.FcCharSetDestroy(cs);
         _ = c.FT_Done_Face(font.face);
         c.FcPatternDestroy(font.pattern);
@@ -1384,33 +1413,135 @@ pub const Font = struct {
     }
 
     /// XftCharIndex: the glyph for a code point, or 0 (.notdef) when the
-    /// font lacks it. Xft has no fallback fonts.
+    /// font lacks it. Only this font is asked, not its fallbacks.
     pub fn charIndex(font: *Font, ucs4: u32) Error!u32 {
-        const cs = font.charset orelse return 0;
-        if (c.FcCharSetHasChar(cs, ucs4) == c.FcFalse) return 0;
+        if (!font.hasChar(ucs4)) return 0;
         const gop = try font.chars.getOrPut(font.lib.gpa, ucs4);
         if (!gop.found_existing) gop.value_ptr.* = c.FcFreeTypeCharIndex(font.face, ucs4);
         return gop.value_ptr.*;
     }
 
+    fn hasChar(font: *const Font, ucs4: u32) bool {
+        const cs = font.charset orelse return false;
+        return c.FcCharSetHasChar(cs, ucs4) != c.FcFalse;
+    }
+
+    /// The font a character is drawn with: this font when it has the
+    /// character, else the best ranked fallback that does, else this font,
+    /// which draws its empty box.
+    fn fontFor(font: *Font, ucs4: u32) Error!*Font {
+        if (!font.lib.opts.fallback_fonts or font.hasChar(ucs4)) return font;
+        const gpa = font.lib.gpa;
+        const fb = try font.fallbacks();
+        const gop = try fb.chars.getOrPut(gpa, ucs4);
+        if (gop.found_existing) return gop.value_ptr.*;
+        gop.value_ptr.* = font;
+        for (fb.fonts, 0..) |*slot, i| {
+            const candidate = fb.set.fonts[i];
+            var cs: ?*c.FcCharSet = null;
+            if (c.FcPatternGetCharSet(candidate, c.FC_CHARSET, 0, &cs) != c.FcResultMatch or
+                c.FcCharSetHasChar(cs, ucs4) == c.FcFalse) continue;
+            if (slot.* == null) {
+                // The fallback keeps this font's size and rendering.
+                const pattern = c.FcFontRenderPrepare(font.lib.config, font.pattern, candidate) orelse {
+                    _ = fb.chars.remove(ucs4);
+                    return error.OutOfMemory;
+                };
+                slot.* = Font.open(font.lib, pattern) catch |err| switch (err) {
+                    error.OutOfMemory => {
+                        _ = fb.chars.remove(ucs4);
+                        return err;
+                    },
+                    else => continue,
+                };
+            }
+            gop.value_ptr.* = slot.*.?;
+            break;
+        }
+        return gop.value_ptr.*;
+    }
+
+    /// The fonts fontconfig ranks for this font's family, style and size,
+    /// as it ranks them for a name that asks for them.
+    fn fallbacks(font: *Font) Error!*Fallback {
+        if (font.fallback) |*fb| return fb;
+        const lib = font.lib;
+        const request = c.FcPatternCreate() orelse return error.OutOfMemory;
+        defer c.FcPatternDestroy(request);
+        for ([_][*:0]const u8{ c.FC_FAMILY, c.FC_WEIGHT, c.FC_SLANT, c.FC_WIDTH, c.FC_PIXEL_SIZE }) |object| {
+            var value: c.FcValue = undefined;
+            var i: c_int = 0;
+            while (c.FcPatternGet(font.pattern, object, i, &value) == c.FcResultMatch) : (i += 1)
+                if (c.FcPatternAdd(request, object, value, c.FcTrue) == c.FcFalse) return error.OutOfMemory;
+        }
+        if (c.FcConfigSubstitute(lib.config, request, c.FcMatchPattern) == c.FcFalse) return error.OutOfMemory;
+        c.FcDefaultSubstitute(request);
+        var result: c.FcResult = undefined;
+        const set = c.FcFontSort(lib.config, request, c.FcTrue, null, &result) orelse
+            c.FcFontSetCreate() orelse return error.OutOfMemory;
+        errdefer c.FcFontSetDestroy(set);
+        const fonts = try lib.gpa.alloc(?*Font, @intCast(set.*.nfont));
+        @memset(fonts, null);
+        font.fallback = .{ .set = set, .fonts = fonts };
+        return &font.fallback.?;
+    }
+
     /// The glyphs of a UTF-8 string, as XftDrawStringUtf8 maps it: decoding
-    /// stops at the first invalid sequence. Valid until the next call.
-    fn glyphsUtf8(font: *Font, text: []const u8) Error![]const u32 {
+    /// stops at the first invalid sequence. The glyphs are in `scratch`,
+    /// split into runs by the font each is drawn with. Valid until the
+    /// next call.
+    fn glyphsUtf8(font: *Font, text: []const u8) Error![]const Run {
+        const gpa = font.lib.gpa;
         font.scratch.clearRetainingCapacity();
+        font.runs.clearRetainingCapacity();
         var rest = text;
         while (rest.len > 0) {
             var ucs4: c.FcChar32 = undefined;
             const l = c.FcUtf8ToUcs4(rest.ptr, &ucs4, @intCast(@min(rest.len, std.math.maxInt(c_int))));
             if (l <= 0) break;
-            try font.scratch.append(font.lib.gpa, try font.charIndex(ucs4));
+            const f = try font.fontFor(ucs4);
+            try font.scratch.append(gpa, try f.charIndex(ucs4));
+            const runs = font.runs.items;
+            if (runs.len > 0 and runs[runs.len - 1].font == f)
+                runs[runs.len - 1].end = font.scratch.items.len
+            else
+                try font.runs.append(gpa, .{ .font = f, .end = font.scratch.items.len });
             rest = rest[@intCast(l)..];
         }
-        return font.scratch.items;
+        return font.runs.items;
     }
 
-    /// XftTextExtentsUtf8.
+    /// XftTextExtentsUtf8, with each run measured in its own font and the
+    /// runs laid end to end.
     pub fn textExtentsUtf8(font: *Font, text: []const u8) Error!GlyphInfo {
-        return font.glyphExtents(try font.glyphsUtf8(text));
+        const runs = try font.glyphsUtf8(text);
+        if (runs.len == 0) return .{};
+        if (runs.len == 1) return runs[0].font.glyphExtents(font.scratch.items);
+        var x: i32 = 0;
+        var y: i32 = 0;
+        var left: i32 = std.math.maxInt(i32);
+        var top: i32 = std.math.maxInt(i32);
+        var right: i32 = std.math.minInt(i32);
+        var bottom: i32 = std.math.minInt(i32);
+        var start: usize = 0;
+        for (runs) |r| {
+            const e = try r.font.glyphExtents(font.scratch.items[start..r.end]);
+            start = r.end;
+            left = @min(left, x - e.x);
+            top = @min(top, y - e.y);
+            right = @max(right, x - e.x + e.width);
+            bottom = @max(bottom, y - e.y + e.height);
+            x += e.x_off;
+            y += e.y_off;
+        }
+        return .{
+            .x = @truncate(-left),
+            .y = @truncate(-top),
+            .width = @truncate(@as(u32, @bitCast(right - left))),
+            .height = @truncate(@as(u32, @bitCast(bottom - top))),
+            .x_off = @truncate(x),
+            .y_off = @truncate(y),
+        };
     }
 
     /// XftGlyphExtents.
@@ -1457,10 +1588,23 @@ pub const Font = struct {
         };
     }
 
-    /// XftDrawStringUtf8: draws with the baseline origin at (x, y).
+    /// XftDrawStringUtf8: draws with the baseline origin at (x, y), each run
+    /// in its own font.
     pub fn drawStringUtf8(font: *Font, canvas: Canvas, color: Color, x: i32, y: i32, text: []const u8) Error!void {
         if (text.len == 0) return;
-        try font.drawGlyphs(canvas, color, x, y, try font.glyphsUtf8(text));
+        const runs = try font.glyphsUtf8(text);
+        var pen_x = x;
+        var pen_y = y;
+        var start: usize = 0;
+        for (runs, 0..) |r, i| {
+            const glyphs = font.scratch.items[start..r.end];
+            start = r.end;
+            try r.font.drawGlyphs(canvas, color, pen_x, pen_y, glyphs);
+            if (i + 1 == runs.len) break;
+            const e = try r.font.glyphExtents(glyphs);
+            pen_x += e.x_off;
+            pen_y += e.y_off;
+        }
     }
 
     /// XftDrawGlyphs onto a canvas, as XftGlyphRender sends it and the X
@@ -1929,9 +2073,11 @@ fn coverage(g: *const Glyph, i: usize) @Vector(4, u8) {
 
 const golden = @import("font/golden.zig");
 
+/// A library that renders as the Xft the golden results came from, with
+/// no fallback fonts.
 fn testLibrary() !Library {
     try skipWithoutGoldenFonts();
-    return Library.init(std.testing.allocator, .{ .dpi = golden.dpi, .system_config_only = true });
+    return Library.init(std.testing.allocator, .{ .dpi = golden.dpi, .system_config_only = true, .fallback_fonts = false });
 }
 
 /// Skips a test whose expected results come from font/golden.zig unless
@@ -1993,6 +2139,43 @@ test "fonts, extents and drawing match Xft on a software X server" {
             return err;
         };
     }
+}
+
+test "characters the font lacks are drawn with the font fontconfig ranks next" {
+    const gpa = std.testing.allocator;
+    var lib = try Library.init(gpa, .{ .system_config_only = true });
+    defer lib.deinit();
+    // Liberation Sans has no Braille; DejaVu Sans is the first font after
+    // it in fontconfig's ranking that does.
+    const font = try lib.openName("Sans:bold:pixelsize=12");
+    defer font.deinit();
+    const dejavu = try lib.openName("DejaVu Sans:bold:pixelsize=12");
+    defer dejavu.deinit();
+    if (!std.mem.eql(u8, font.file(), "/usr/share/fonts/liberation-fonts/LiberationSans-Bold.ttf") or
+        !std.mem.eql(u8, dejavu.file(), "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf")) return error.SkipZigTest;
+    try std.testing.expectEqual(@as(u32, 0), try font.charIndex(0x28F6));
+
+    // The Braille cell advances and draws as DejaVu Sans Bold's does, at
+    // the same size and weight, between Liberation's letters.
+    const a = (try font.textExtentsUtf8("a")).x_off;
+    const braille = (try dejavu.textExtentsUtf8("\u{28F6}")).x_off;
+    try std.testing.expectEqual(a + braille + a, (try font.textExtentsUtf8("a\u{28F6}a")).x_off);
+
+    const w = 60;
+    const h = 20;
+    const got = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(got);
+    const want = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(want);
+    @memset(got, 0xff);
+    @memset(want, 0xff);
+    const black: Color = .{ .red = 0, .green = 0, .blue = 0, .alpha = 0xffff };
+    try font.drawStringUtf8(.{ .width = w, .height = h, .pixels = got }, black, 2, 14, "a\u{28F6}a");
+    const want_canvas: Canvas = .{ .width = w, .height = h, .pixels = want };
+    try font.drawStringUtf8(want_canvas, black, 2, 14, "a");
+    try dejavu.drawStringUtf8(want_canvas, black, 2 + a, 14, "\u{28F6}");
+    try font.drawStringUtf8(want_canvas, black, 2 + a + braille, 14, "a");
+    try std.testing.expectEqualSlices(u8, want, got);
 }
 
 test "WINGs font names resolve as WMCreateFont does" {
