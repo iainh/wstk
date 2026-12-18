@@ -635,6 +635,12 @@ pub const options = [_]Option{
     .{ .key = "CriticalBatteryLevel", .default = "5", .kind = .int },
     .{ .key = "CriticalBatteryAction", .default = "Suspend", .kind = .enumeration, .names = &power_actions },
     .{ .key = "PowerSaverOnLowBattery", .default = "YES", .kind = .boolean },
+    // WayStep's own: the keyboard's backlight (kbdlight.zig): its level in
+    // percent, whether the light sensor turns it on only in low light,
+    // and the seconds without input before it turns off (0 never).
+    .{ .key = "KeyboardBacklight", .default = "50", .kind = .int },
+    .{ .key = "KeyboardBacklightAuto", .default = "YES", .kind = .boolean },
+    .{ .key = "KeyboardBacklightIdleDelay", .default = "30", .kind = .int },
 };
 
 // Enumeration names and values (WindowMaker.h). Aliases are accepted but
@@ -1834,7 +1840,8 @@ test "the option table matches the stock Settings domain" {
         "ScreenBlankDelay",      "ScreenDim",                  "ScreenLock",              "ScreenLockDelay",
         "LockOnSuspend",         "LockCommand",                "SuspendOnBatteryDelay",   "SuspendOnACDelay",
         "PowerButtonAction",     "LidCloseAction",             "LowBatteryLevel",         "CriticalBatteryLevel",
-        "CriticalBatteryAction", "PowerSaverOnLowBattery",
+        "CriticalBatteryAction", "PowerSaverOnLowBattery",     "KeyboardBacklight",       "KeyboardBacklightAuto",
+        "KeyboardBacklightIdleDelay",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a
