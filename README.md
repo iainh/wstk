@@ -30,7 +30,7 @@ wstk is a Zig module built from source. A program pins a release of it
 in `build.zig.zon`:
 
 ```sh
-zig fetch --save git+https://github.com/iainh/wstk#v0.2.3
+zig fetch --save git+https://github.com/iainh/wstk#v0.2.4
 ```
 
 In `build.zig` it takes the `wstk` module and gives it a `c` module of its
