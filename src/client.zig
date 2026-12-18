@@ -436,6 +436,8 @@ pub const Embedded = struct {
     /// Told when the compositor is ready for the next buffer after one
     /// `attach` showed, with the frame callback's time.
     frame: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, time: u32) void } = null,
+    /// The frame callback asked for by the last `attach`, until it is done.
+    frame_cb: ?*c.struct_wl_callback = null,
 
     /// Moves it to `r` of the window, laid out, from the window's next
     /// frame. Buffers for it are `deviceSize` pixels.
@@ -463,8 +465,11 @@ pub const Embedded = struct {
                 c.wp_viewport_set_destination(v, @max(1, s.onScreen(e.rect.w)), @max(1, s.onScreen(e.rect.h)));
             } else c.wl_surface_set_buffer_scale(e.wl, @intFromFloat(s.scale()));
             c.wl_surface_damage_buffer(e.wl, 0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
-            const cb = c.wl_surface_frame(e.wl);
-            _ = c.wl_callback_add_listener(cb, &frame_listener, e);
+            // Only the newest frame callback is kept: it comes no earlier
+            // than an older one would.
+            if (e.frame_cb) |old| c.wl_callback_destroy(old);
+            e.frame_cb = c.wl_surface_frame(e.wl);
+            _ = c.wl_callback_add_listener(e.frame_cb, &frame_listener, e);
         }
         c.wl_surface_commit(e.wl);
     }
@@ -476,6 +481,8 @@ pub const Embedded = struct {
             break;
         };
         s.dirty = true;
+        // A callback still pending would be told of a frame after `e` is gone.
+        if (e.frame_cb) |cb| c.wl_callback_destroy(cb);
         if (e.viewport) |v| c.wp_viewport_destroy(v);
         c.wl_subsurface_destroy(e.sub);
         c.wl_surface_destroy(e.wl);
@@ -487,6 +494,7 @@ pub const Embedded = struct {
     fn onFrameDone(data: ?*anyopaque, cb: ?*c.struct_wl_callback, time: u32) callconv(.c) void {
         const e: *Embedded = @ptrCast(@alignCast(data));
         c.wl_callback_destroy(cb);
+        e.frame_cb = null;
         if (e.frame) |f| f.f(f.ctx, time);
     }
 };
@@ -520,7 +528,8 @@ pub const Surface = struct {
     scale120: u32 = 120,
     configured: bool = false,
     dirty: bool = true,
-    frame_pending: bool = false,
+    /// The frame callback for the buffer last shown, until it is done.
+    frame_cb: ?*c.struct_wl_callback = null,
     buffers: [2]Buffer = .{ .{}, .{} },
     /// The window is active (has the keyboard).
     focused: bool = false,
@@ -706,6 +715,8 @@ pub const Surface = struct {
             c.wl_buffer_destroy(w);
             _ = c.munmap(b.data.ptr, b.data.len);
         };
+        // A callback still pending would be told of a frame after `s` is gone.
+        if (s.frame_cb) |cb| c.wl_callback_destroy(cb);
         if (s.fractional) |f| c.wp_fractional_scale_v1_destroy(f);
         if (s.viewport) |v| c.wp_viewport_destroy(v);
         if (s.decoration) |dd| c.zxdg_toplevel_decoration_v1_destroy(dd);
@@ -773,9 +784,8 @@ pub const Surface = struct {
             c.wl_surface_set_buffer_scale(s.wl, @intFromFloat(sc));
         }
         c.wl_surface_damage_buffer(s.wl, 0, 0, dw, dh);
-        const cb = c.wl_surface_frame(s.wl);
-        _ = c.wl_callback_add_listener(cb, &frame_listener, s);
-        s.frame_pending = true;
+        s.frame_cb = c.wl_surface_frame(s.wl);
+        _ = c.wl_callback_add_listener(s.frame_cb, &frame_listener, s);
         buf.busy = true;
         c.wl_surface_commit(s.wl);
     }
@@ -802,7 +812,7 @@ pub const Surface = struct {
     fn onFrameDone(data: ?*anyopaque, cb: ?*c.struct_wl_callback, _: u32) callconv(.c) void {
         const s: *Surface = @ptrCast(@alignCast(data));
         c.wl_callback_destroy(cb);
-        s.frame_pending = false;
+        s.frame_cb = null;
     }
 
     const xdg_surface_listener: c.struct_xdg_surface_listener = .{ .configure = onSurfaceConfigure };
@@ -1232,7 +1242,7 @@ pub const Display = struct {
         while (d.running) {
             d.runPending();
             if (!d.running) break;
-            for (d.surfaces.items) |s| if (s.dirty and s.configured and !s.frame_pending) s.present();
+            for (d.surfaces.items) |s| if (s.dirty and s.configured and s.frame_cb == null) s.present();
             while (c.wl_display_prepare_read(d.display) != 0) _ = c.wl_display_dispatch_pending(d.display);
             _ = c.wl_display_flush(d.display);
             // Drop the watches removed since the last poll.
