@@ -1,6 +1,6 @@
 .{
     .name = .wstk,
-    .version = "0.2.7",
+    .version = "0.2.8",
     .fingerprint = 0x10289512adeb69f8,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},
