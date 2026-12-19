@@ -587,6 +587,13 @@ pub const Surface = struct {
         c.xdg_toplevel_set_title(t, z.ptr);
     }
 
+    /// Makes this window a child of `parent`, such as a program's settings
+    /// window of its main one, so the compositor can keep it over it.
+    pub fn setParent(s: *Surface, parent: *Surface) void {
+        const t = s.toplevel orelse return;
+        c.xdg_toplevel_set_parent(t, parent.toplevel);
+    }
+
     /// Asks for a new size (the compositor is not told; the next frame has
     /// it, as a client-chosen size). A fixed window keeps it as its only
     /// size.
