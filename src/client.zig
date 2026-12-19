@@ -1114,6 +1114,10 @@ pub const Display = struct {
         /// submenu); false: below the anchor's top left corner (a menu at
         /// the pointer).
         beside: bool = false,
+        /// Growing to the left: below the anchor with right edges level,
+        /// as a menu under a button at the end of a toolbar opens, or
+        /// with `beside`, to the anchor's left, as its submenus open.
+        end: bool = false,
     };
 
     /// A pop-up over `parent`, `width` x `height`. With `grab`, it takes
@@ -1129,8 +1133,11 @@ pub const Display = struct {
         for (&a) |*v| v.* = parent.onScreen(v.*);
         c.xdg_positioner_set_anchor_rect(pos, a[0], a[1], @max(a[2], 1), @max(a[3], 1));
         if (place.beside) {
+            c.xdg_positioner_set_anchor(pos, if (place.end) c.XDG_POSITIONER_ANCHOR_TOP_LEFT else c.XDG_POSITIONER_ANCHOR_TOP_RIGHT);
+            c.xdg_positioner_set_gravity(pos, if (place.end) c.XDG_POSITIONER_GRAVITY_BOTTOM_LEFT else c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        } else if (place.end) {
             c.xdg_positioner_set_anchor(pos, c.XDG_POSITIONER_ANCHOR_TOP_RIGHT);
-            c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+            c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_LEFT);
         } else {
             c.xdg_positioner_set_anchor(pos, c.XDG_POSITIONER_ANCHOR_TOP_LEFT);
             c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);

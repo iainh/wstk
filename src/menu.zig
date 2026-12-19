@@ -1,6 +1,7 @@
 //! Pop-up menus in the toolkit's look: the menu colours and system font,
 //! separators, check marks, icons, shortcuts on the right, group titles,
-//! submenus cascading to the right, and a list too long for the screen
+//! submenus cascading to the right (to the left in menus opened with
+//! `Placement.end`, at the end of a toolbar), and a list too long for the screen
 //! scrolled by the wheel or the keys. A submenu may also be built when it
 //! opens, from a folder's contents (`Item.nav`): the navigation menus of
 //! BeOS's Tracker. Each menu is an xdg pop-up that grabs the pointer, so a
@@ -203,6 +204,9 @@ pub const Menus = struct {
     /// The pointer moved onto an entry since the menus opened, so a release
     /// chooses: the press that opened them may still be held.
     armed: bool = false,
+    /// The menus opened growing to the left (`Placement.end`), so their
+    /// submenus open to the left too.
+    end: bool = false,
 
     pub fn init(disp: *client.Display, theme: *const ui.Theme) Menus {
         return .{ .disp = disp, .theme = theme, .arena = .init(gpa) };
@@ -228,6 +232,7 @@ pub const Menus = struct {
         }
         m.target = target;
         m.armed = false;
+        m.end = place.end;
         const w = m.openAt(parent, place, items, 0, min_w) orelse return m.close();
         if (highlighted) |h| if (h < items.len) {
             w.highlighted = h;
@@ -316,7 +321,9 @@ pub const Menus = struct {
         const empty = [_]Item{.{ .label = "(empty)", .enabled = false }};
         const shown: []const Item = if (items.len == 0) m.alloc().dupe(Item, &empty) catch return else items;
         const y = w.itemY(i) orelse return;
-        if (m.openAt(w.surface, .{ .anchor = .{ 0, y - 1, w.width + 1, w.entry_h }, .beside = true }, shown, w.level + 1, 0) != null) w.open_sub = i;
+        // Beside the entry, the borders overlapping on either side.
+        const anchor: [4]i32 = if (m.end) .{ 1, y - 1, w.width, w.entry_h } else .{ 0, y - 1, w.width + 1, w.entry_h };
+        if (m.openAt(w.surface, .{ .anchor = anchor, .beside = true, .end = m.end }, shown, w.level + 1, 0) != null) w.open_sub = i;
     }
 
     fn choose(m: *Menus, w: *Win, i: usize) void {
@@ -456,9 +463,12 @@ pub const Menus = struct {
             if (it.key) |k| {
                 cv.text(f, .{ .x = r.x + r.w - 8 - ui.textWidth(f, k), .y = ty }, col, k);
             } else if (cascades(it)) {
+                // Pointing the way the submenu opens.
                 const ax: f32 = @floatFromInt(r.x + r.w - 12);
                 const ay: f32 = @floatFromInt(r.y + @divTrunc(r.h, 2));
-                cv.triangle(.{ .{ ax, ay - 4 }, .{ ax + 5, ay }, .{ ax, ay + 4 } }, col);
+                if (w.menus.end) {
+                    cv.triangle(.{ .{ ax + 5, ay - 4 }, .{ ax, ay }, .{ ax + 5, ay + 4 } }, col);
+                } else cv.triangle(.{ .{ ax, ay - 4 }, .{ ax + 5, ay }, .{ ax, ay + 4 } }, col);
             }
         }
         // Where a long list is scrolled to.
