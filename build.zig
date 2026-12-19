@@ -37,6 +37,16 @@ const client_protocols = [_]struct { []const u8, []const u8 }{
     .{ "staging/alpha-modifier/alpha-modifier-v1.xml", "alpha-modifier-v1" },
 };
 
+/// Client protocols from this tree's protocol/ that WayStep's programs
+/// use: WayStep's own Dock protocol, which the compositor builds its
+/// server side from too (wstk.path("protocol/waystep-dock-v1.xml")), and
+/// wlroots protocols that wayland-protocols lacks.
+const own_protocols = [_][]const u8{
+    "waystep-dock-v1",
+    "wlr-foreign-toplevel-management-unstable-v1",
+    "wlr-output-management-unstable-v1",
+};
+
 /// wstk is the module "wstk", which programs build from source and give a
 /// "c" module of their own; see the README. This build also runs its unit
 /// tests.
@@ -70,8 +80,9 @@ pub fn build(b: *std.Build) void {
     // addIncludes), and their glue code, also a static library so that a
     // program links only the interfaces it uses.
     const wp = std.mem.trimEnd(u8, b.run(&.{ "pkg-config", "--variable=pkgdatadir", "wayland-protocols" }), "\n");
-    var xmls: [client_protocols.len]Protocol = undefined;
-    for (client_protocols, &xmls) |p, *x| x.* = .{ .{ .cwd_relative = b.pathJoin(&.{ wp, p[0] }) }, p[1] };
+    var xmls: [client_protocols.len + own_protocols.len]Protocol = undefined;
+    for (client_protocols, xmls[0..client_protocols.len]) |p, *x| x.* = .{ .{ .cwd_relative = b.pathJoin(&.{ wp, p[0] }) }, p[1] };
+    for (own_protocols, xmls[client_protocols.len..]) |name, *x| x.* = .{ b.path(b.fmt("protocol/{s}.xml", .{name})), name };
     const protocols = clientProtocols(b, &xmls);
     b.addNamedLazyPath("protocols", protocols.include);
     const glue = b.addLibrary(.{

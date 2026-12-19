@@ -8,6 +8,7 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "protocol",
         "COPYING",
         "COPYING.WTFPL",
         "LICENSING.md",

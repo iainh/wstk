@@ -2,8 +2,11 @@
  * (client.zig) use. wstk generates these protocols' headers and links
  * their glue code; it also generates linux-dmabuf-v1, ext-session-lock-v1,
  * xdg-output-unstable-v1 and alpha-modifier-v1, which a program includes
- * when it uses them (wstk-lock.h includes the last three). With linux-dmabuf-v1's header, client.zig also shows
- * buffers the GPU made. */
+ * when it uses them (wstk-lock.h includes the last three), and the
+ * protocols in protocol/: waystep-dock-v1,
+ * wlr-foreign-toplevel-management-unstable-v1 and
+ * wlr-output-management-unstable-v1. With linux-dmabuf-v1's header,
+ * client.zig also shows buffers the GPU made. */
 #ifndef WSTK_CLIENT_H
 #define WSTK_CLIENT_H
 

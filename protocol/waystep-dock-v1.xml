@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="waystep_dock_v1">
+  <copyright>
+    Copyright © 2026 Iain H
+    SPDX-License-Identifier: GPL-2.0-or-later
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+  </copyright>
+
+  <description summary="Wayland programs that live in the Dock">
+    WayStep's Dock is a column of tiles. Docked applications show their
+    icon on one, and X dockapps draw into one through Xwayland. This
+    protocol lets a Wayland program take one or more tiles side by side
+    and draw into them, as the system tray does.
+
+    The program gives an xdg_toplevel the dock item role before the
+    toplevel has a buffer. From then on WayStep shows it in the Dock
+    instead of as a window: without a frame, a title bar or a window
+    menu, and without a place in the window list or Alt+Tab. Pop-ups
+    made with xdg_popup on it, such as menus, work as on any toplevel.
+
+    The program asks for a number of tiles. WayStep chooses which slots
+    they take and shows the surface there, and the toplevel's configure
+    events give the size of the tiles it granted. The program draws the
+    whole of each tile, background included, so it should draw the
+    IconBack texture from the user's WindowMaker domain to match the
+    tiles around it.
+
+    The user moves a dock item as they move docked icons, by dragging
+    it with the modifier held, and WayStep remembers where it was by
+    the toplevel's app_id, as it remembers docked applications. The
+    program may also start the move itself with xdg_toplevel.move.
+
+    Warning! The protocol described in this file is a draft. Backward
+    incompatible changes may be made until it is declared stable.
+  </description>
+
+  <interface name="waystep_dock_manager_v1" version="1">
+    <description summary="gives toplevels the dock item role">
+      The global WayStep offers when it can show Wayland programs in
+      the Dock.
+    </description>
+
+    <enum name="error">
+      <entry name="already_constructed" value="0"
+        summary="the toplevel already has a dock item"/>
+      <entry name="already_mapped" value="1"
+        summary="the toplevel already has a buffer"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Destroys the manager. Dock items made with it are not affected.
+      </description>
+    </request>
+
+    <request name="get_dock_item">
+      <description summary="show a toplevel in the Dock">
+        Gives the toplevel the dock item role. It must not have a dock
+        item already (already_constructed), and no buffer may have been
+        committed to its surface (already_mapped).
+
+        WayStep replies with tile_size and orientation, then configures
+        the toplevel with the size of one tile. It ignores the
+        toplevel's decoration mode, maximized, fullscreen and minimized
+        requests, and its minimum and maximum sizes.
+      </description>
+      <arg name="id" type="new_id" interface="waystep_dock_item_v1"/>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+    </request>
+  </interface>
+
+  <interface name="waystep_dock_item_v1" version="1">
+    <description summary="a toplevel shown on tiles in the Dock">
+      An xdg_toplevel shown in the Dock. Destroying it before the
+      toplevel turns the toplevel back into a window, unmapped until the
+      program commits a new buffer after the next configure.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_tile_count" value="0"
+        summary="the tile count is 0"/>
+      <entry name="defunct_toplevel" value="1"
+        summary="the toplevel was destroyed before the dock item"/>
+    </enum>
+
+    <enum name="orientation">
+      <entry name="vertical" value="0"
+        summary="tiles stack downwards, as in the Dock"/>
+      <entry name="horizontal" value="1"
+        summary="tiles run sideways, as in a drawer"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="take the toplevel out of the Dock">
+        Takes the toplevel out of the Dock. The toplevel must still
+        exist (defunct_toplevel).
+      </description>
+    </request>
+
+    <request name="set_tile_count">
+      <description summary="ask for a number of tiles">
+        Asks for `count` tiles, at least 1 (invalid_tile_count), side by
+        side in the orientation WayStep gave. It is double-buffered
+        state, applied on the next commit of the toplevel's surface,
+        and starts at 1.
+
+        WayStep answers with a configure whose size is the tiles it
+        granted: tile_size times the number of tiles along the
+        orientation, and tile_size across it. It may grant fewer than
+        asked for when the Dock has no room, so the program should lay
+        itself out for the size it is given.
+      </description>
+      <arg name="count" type="uint" summary="the number of tiles wanted"/>
+    </request>
+
+    <event name="tile_size">
+      <description summary="the size of one tile">
+        The size of one tile in surface-local coordinates, IconSize in
+        WayStep's preferences (64 by default). It comes before the
+        configure that grants tiles of that size, and again when the
+        user changes it.
+      </description>
+      <arg name="size" type="uint" summary="width and height of a tile"/>
+    </event>
+
+    <event name="orientation">
+      <description summary="which way further tiles run">
+        Which way tiles after the first run, given before the configure
+        that places them: downwards in the Dock, sideways in a drawer.
+        It changes when the user moves the item between the two.
+      </description>
+      <arg name="orientation" type="uint" enum="orientation"/>
+    </event>
+  </interface>
+</protocol>

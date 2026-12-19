@@ -57,6 +57,11 @@ Parts of wrlib carry their own origins, which the port keeps:
   >
   > Except as contained in this notice, the name of The Open Group shall not be used in advertising or otherwise to promote the sale, use or other dealings in this Software without prior written authorization from The Open Group.
 
+## Wayland protocols
+
+- `protocol/waystep-dock-v1.xml` is WayStep's own protocol, under wstk's licence (GPL-2.0-or-later), as the file states.
+- `protocol/wlr-foreign-toplevel-management-unstable-v1.xml` (Copyright 2018 Ilia Bozhinov) and `protocol/wlr-output-management-unstable-v1.xml` (Copyright 2019 Purism SPC) come from wlroots' wlr-protocols, under the MIT-style licences stated in each file.
+
 ## Images
 
 - `GNUstepGlow.xpm` (the Dock's icon) and `Shell.png`, in `src/render/raster/testdata/`, are by Banlu Kemiyatorn and come from Window Maker, which distributes them under the "do What The Fuck you want to Public License" version 1.0 (Copyright (C) 2000 Banlu Kemiyatorn; `COPYING.WTFPL` holds the licence).
