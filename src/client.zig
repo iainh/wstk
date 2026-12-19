@@ -528,6 +528,11 @@ pub const Surface = struct {
     scale120: u32 = 120,
     configured: bool = false,
     dirty: bool = true,
+    /// A frame has been committed, so pop-ups on it can be placed.
+    shown: bool = false,
+    /// A pop-up opened before its parent showed a frame: where it goes,
+    /// asked for once the parent shows one (see `Display.popup`).
+    waiting: ?struct { place: Display.Placement, grab: bool } = null,
     /// The frame callback for the buffer last shown, until it is done.
     frame_cb: ?*c.struct_wl_callback = null,
     buffers: [2]Buffer = .{ .{}, .{} },
@@ -794,6 +799,41 @@ pub const Surface = struct {
         s.frame_cb = c.wl_surface_frame(s.wl);
         _ = c.wl_callback_add_listener(s.frame_cb, &frame_listener, s);
         buf.busy = true;
+        c.wl_surface_commit(s.wl);
+        if (!s.shown) {
+            s.shown = true;
+            for (s.disp.surfaces.items) |x| if (x.parent == s) if (x.waiting) |w| {
+                x.waiting = null;
+                x.placePopup(w.place, w.grab) catch {};
+            };
+        }
+    }
+
+    /// Makes `s` a pop-up over its parent, at `place`.
+    fn placePopup(s: *Surface, place: Display.Placement, grab: bool) !void {
+        const d = s.disp;
+        const parent = s.parent.?;
+        const pos = c.xdg_wm_base_create_positioner(d.wm_base.?) orelse return error.NoPositioner;
+        defer c.xdg_positioner_destroy(pos);
+        c.xdg_positioner_set_size(pos, s.width, s.height);
+        // The anchor is in the parent's layout, which may be zoomed.
+        var a = place.anchor;
+        for (&a) |*v| v.* = parent.onScreen(v.*);
+        c.xdg_positioner_set_anchor_rect(pos, a[0], a[1], @max(a[2], 1), @max(a[3], 1));
+        if (place.beside) {
+            c.xdg_positioner_set_anchor(pos, if (place.end) c.XDG_POSITIONER_ANCHOR_TOP_LEFT else c.XDG_POSITIONER_ANCHOR_TOP_RIGHT);
+            c.xdg_positioner_set_gravity(pos, if (place.end) c.XDG_POSITIONER_GRAVITY_BOTTOM_LEFT else c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        } else if (place.end) {
+            c.xdg_positioner_set_anchor(pos, c.XDG_POSITIONER_ANCHOR_TOP_RIGHT);
+            c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_LEFT);
+        } else {
+            c.xdg_positioner_set_anchor(pos, c.XDG_POSITIONER_ANCHOR_TOP_LEFT);
+            c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        }
+        c.xdg_positioner_set_constraint_adjustment(pos, c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y);
+        s.popup = c.xdg_surface_get_popup(s.xdg_surface, parent.xdg_surface, pos);
+        _ = c.xdg_popup_add_listener(s.popup.?, &popup_listener, s);
+        if (grab) if (d.seat) |seat| c.xdg_popup_grab(s.popup.?, seat, d.input_serial);
         c.wl_surface_commit(s.wl);
     }
 
@@ -1132,28 +1172,10 @@ pub const Display = struct {
     pub fn popup(d: *Display, parent: *Surface, handler: Handler, width: i32, height: i32, place: Placement, grab: bool) !*Surface {
         const s = try d.newSurface(handler, width, height);
         s.parent = parent;
-        const pos = c.xdg_wm_base_create_positioner(d.wm_base.?) orelse return error.NoPositioner;
-        defer c.xdg_positioner_destroy(pos);
-        c.xdg_positioner_set_size(pos, width, height);
-        // The anchor is in the parent's layout, which may be zoomed.
-        var a = place.anchor;
-        for (&a) |*v| v.* = parent.onScreen(v.*);
-        c.xdg_positioner_set_anchor_rect(pos, a[0], a[1], @max(a[2], 1), @max(a[3], 1));
-        if (place.beside) {
-            c.xdg_positioner_set_anchor(pos, if (place.end) c.XDG_POSITIONER_ANCHOR_TOP_LEFT else c.XDG_POSITIONER_ANCHOR_TOP_RIGHT);
-            c.xdg_positioner_set_gravity(pos, if (place.end) c.XDG_POSITIONER_GRAVITY_BOTTOM_LEFT else c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
-        } else if (place.end) {
-            c.xdg_positioner_set_anchor(pos, c.XDG_POSITIONER_ANCHOR_TOP_RIGHT);
-            c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_LEFT);
-        } else {
-            c.xdg_positioner_set_anchor(pos, c.XDG_POSITIONER_ANCHOR_TOP_LEFT);
-            c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
-        }
-        c.xdg_positioner_set_constraint_adjustment(pos, c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y);
-        s.popup = c.xdg_surface_get_popup(s.xdg_surface, parent.xdg_surface, pos);
-        _ = c.xdg_popup_add_listener(s.popup.?, &Surface.popup_listener, s);
-        if (grab) if (d.seat) |seat| c.xdg_popup_grab(s.popup.?, seat, d.input_serial);
-        c.wl_surface_commit(s.wl);
+        // The compositor keeps a pop-up on screen by where its parent is,
+        // which it knows once the parent has shown a frame: a submenu
+        // opened with its menu would go by a menu not yet placed.
+        if (parent.shown) try s.placePopup(place, grab) else s.waiting = .{ .place = place, .grab = grab };
         return s;
     }
 
