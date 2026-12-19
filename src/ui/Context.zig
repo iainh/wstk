@@ -158,6 +158,14 @@ active: ?Id = null,
 press: Point = .{},
 /// The text field with the keyboard.
 focus: ?Id = null,
+/// The clipboard the text fields' clipboard keys use: the display gives
+/// a window's context its own (see client.zig). Without one, they do
+/// nothing, and the program may handle them itself.
+clipboard: ?Clipboard = null,
+/// The text field a paste was asked for, and the text once it arrives,
+/// which the field takes on its next pass if it still has the keyboard.
+paste_to: ?Id = null,
+pasted: ?[]u8 = null,
 /// The open pop-up menu, painted over everything at the end of a pass.
 menu: ?Menu = null,
 /// A choice made in a pop-up menu, given to its button on the next
@@ -175,6 +183,15 @@ changed: bool = false,
 measuring: bool = false,
 /// The largest sizes of the layouts solved since the pass began.
 measured: Layout.Measured = .{},
+
+pub const Clipboard = struct {
+    ctx: *anyopaque,
+    /// Puts `data`, text, on the clipboard.
+    set: *const fn (ctx: *anyopaque, data: []const u8) void,
+    /// Asks for the clipboard's text, which comes to `received` on `ui`
+    /// later, or at once, with the window drawn again.
+    request: *const fn (ctx: *anyopaque, ui: *Context) void,
+};
 
 pub const Menu = struct {
     id: Id,
@@ -239,6 +256,7 @@ pub fn init(gpa: Allocator, lib: *font.Library, config: wings.FontConfig) !Conte
 
 pub fn deinit(ui: *Context) void {
     if (ui.menu) |*m| m.deinit(ui.gpa);
+    if (ui.pasted) |p| ui.gpa.free(p);
     ui.theme.deinit();
     ui.arena.deinit();
     ui.* = undefined;
@@ -598,7 +616,48 @@ pub const FieldOptions = struct {
     placeholder: ?[]const u8 = null,
 };
 
-/// A text field. Clicking gives it the keyboard; Return submits.
+/// Puts `t`'s selection on the clipboard, and takes it out of the field
+/// when `cut`; nothing for a secure field. Returns whether `t`'s text
+/// changed. The clipboard keys do this themselves; it is for a field's
+/// menu.
+pub fn copySelection(ui: *Context, t: *wings.TextField, cut: bool) bool {
+    const cb = ui.clipboard orelse return false;
+    const s = t.selectedText();
+    if (s.len == 0 or t.secure) return false;
+    cb.set(cb.ctx, s);
+    if (!cut) return false;
+    t.replaceSelection(ui.gpa, "") catch return false;
+    return true;
+}
+
+/// Pastes the clipboard's text into text field `id` once it arrives: on
+/// its next pass, the field takes it over its selection and reports
+/// `.edited`, as typing would. The clipboard keys do this themselves;
+/// it is for a field's menu.
+pub fn pasteInto(ui: *Context, id: Id) void {
+    const cb = ui.clipboard orelse return;
+    ui.paste_to = id;
+    cb.request(cb.ctx, ui);
+}
+
+/// The clipboard's text, which `pasteInto` asked for.
+pub fn received(ui: *Context, data: []const u8) void {
+    if (ui.paste_to == null) return;
+    if (ui.pasted) |p| ui.gpa.free(p);
+    ui.pasted = null;
+    if (data.len == 0) {
+        ui.paste_to = null;
+        return;
+    }
+    ui.pasted = ui.gpa.dupe(u8, data) catch {
+        ui.paste_to = null;
+        return;
+    };
+    ui.changed = true;
+}
+
+/// A text field. Clicking gives it the keyboard; Return submits. Its
+/// clipboard keys use the context's clipboard, when it has one.
 pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOptions) Allocator.Error!FieldResult {
     t.rect = r;
     var result: FieldResult = .none;
@@ -615,6 +674,17 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOpt
     // An I-beam over the field, and while a selection is dragged.
     if (ui.active == id or ui.hovers(id, r)) ui.cursor = .text;
     const has_focus = ui.focus == id;
+    // A paste it asked for: taken while it still has the keyboard.
+    if (!ui.measuring and ui.paste_to == id) if (ui.pasted) |data| {
+        ui.paste_to = null;
+        ui.pasted = null;
+        defer ui.gpa.free(data);
+        if (has_focus) {
+            try t.paste(ui.gpa, data);
+            result = .edited;
+            ui.changed = true;
+        }
+    };
     if (has_focus) switch (ui.event) {
         .key => |k| {
             if (k.key == .enter) {
@@ -625,7 +695,15 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOpt
                 const before_hash = std.hash.Wyhash.hash(0, t.text.items);
                 switch (try t.key(ui.gpa, k.key, k.mods)) {
                     .handled => ui.event = .none,
-                    else => {},
+                    .copy, .cut => |what| if (ui.clipboard != null) {
+                        ui.event = .none;
+                        _ = ui.copySelection(t, what == .cut);
+                    },
+                    .paste => if (ui.clipboard != null) {
+                        ui.event = .none;
+                        ui.pasteInto(id);
+                    },
+                    .ignored => {},
                 }
                 if (t.text.items.len != before or std.hash.Wyhash.hash(0, t.text.items) != before_hash) result = .edited;
                 ui.changed = true;
@@ -1706,6 +1784,78 @@ test "a text field asks for the I-beam where the pointer is over it" {
     ui.endScroll(s);
     ui.end();
     try std.testing.expectEqual(Cursor.default, ui.cursor);
+}
+
+test "a text field's clipboard keys copy, cut and paste through the context's clipboard" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    // A clipboard that answers later, as another program's does.
+    const Board = struct {
+        text: std.ArrayList(u8) = .empty,
+        asked: ?*Context = null,
+        fn set(ctx: *anyopaque, data: []const u8) void {
+            const b: *@This() = @ptrCast(@alignCast(ctx));
+            b.text.clearRetainingCapacity();
+            b.text.appendSlice(std.testing.allocator, data) catch {};
+        }
+        fn request(ctx: *anyopaque, u: *Context) void {
+            const b: *@This() = @ptrCast(@alignCast(ctx));
+            b.asked = u;
+        }
+    };
+    var board: Board = .{};
+    defer board.text.deinit(gpa);
+    ui.clipboard = .{ .ctx = &board, .set = Board.set, .request = Board.request };
+    var a = wings.TextField.init(ui.theme.fonts.normal, .{});
+    defer a.text.deinit(gpa);
+    var b = wings.TextField.init(ui.theme.fonts.normal, .{});
+    defer b.text.deinit(gpa);
+    try a.setText(gpa, "hello world");
+    const Pass = struct {
+        fn run(u: *Context, fa: *wings.TextField, fb: *wings.TextField, ev: Event) ![2]FieldResult {
+            u.begin(ev, null);
+            defer u.end();
+            return .{ try u.textField(.of("a", 0), fa, .{ .w = 100, .h = 20 }, .{}), try u.textField(.of("b", 0), fb, .{ .y = 30, .w = 100, .h = 20 }, .{}) };
+        }
+    };
+    const ctrl: widgets.Mods = .{ .ctrl = true };
+    ui.focus = .of("a", 0);
+    a.select(6, 11);
+    // Copying leaves the field as it was; cutting is an edit.
+    try std.testing.expectEqual([2]FieldResult{ .none, .none }, try Pass.run(&ui, &a, &b, .{ .key = .{ .key = .{ .char = 'c' }, .mods = ctrl } }));
+    try std.testing.expectEqualStrings("world", board.text.items);
+    a.select(0, 5);
+    try std.testing.expectEqual([2]FieldResult{ .edited, .none }, try Pass.run(&ui, &a, &b, .{ .key = .{ .key = .delete, .mods = .{ .shift = true } } }));
+    try std.testing.expectEqualStrings("hello", board.text.items);
+    try std.testing.expectEqualStrings(" world", a.text.items);
+    // A paste goes to the field that asked once the text comes, as an
+    // edit of it on that pass.
+    ui.focus = .of("b", 0);
+    _ = try Pass.run(&ui, &a, &b, .{ .key = .{ .key = .{ .char = 'v' }, .mods = ctrl } });
+    try std.testing.expectEqual(&ui, board.asked.?);
+    try std.testing.expectEqualStrings("", b.text.items);
+    ui.received("hello");
+    try std.testing.expectEqual([2]FieldResult{ .none, .edited }, try Pass.run(&ui, &a, &b, .none));
+    try std.testing.expectEqualStrings("hello", b.text.items);
+    try std.testing.expectEqual([2]FieldResult{ .none, .none }, try Pass.run(&ui, &a, &b, .none));
+    // Not into a field that lost the keyboard meanwhile.
+    _ = try Pass.run(&ui, &a, &b, .{ .key = .{ .key = .insert, .mods = .{ .shift = true } } });
+    ui.focus = .of("a", 0);
+    ui.received("late");
+    _ = try Pass.run(&ui, &a, &b, .none);
+    try std.testing.expectEqualStrings("hello", b.text.items);
+    try std.testing.expectEqualStrings(" world", a.text.items);
+    // A secure field's text is not copied.
+    b.secure = true;
+    ui.focus = .of("b", 0);
+    b.select(0, 5);
+    _ = try Pass.run(&ui, &a, &b, .{ .key = .{ .key = .{ .char = 'c' }, .mods = ctrl } });
+    try std.testing.expectEqualStrings("hello", board.text.items);
+    try std.testing.expect(!ui.copySelection(&b, true));
+    try std.testing.expectEqualStrings("hello", b.text.items);
 }
 
 test "cursors are numbered as cursor-shape-v1 numbers them, and named as themes name them" {

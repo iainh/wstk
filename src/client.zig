@@ -1198,6 +1198,9 @@ pub const Display = struct {
             _ = c.wp_fractional_scale_v1_add_listener(s.fractional.?, &Surface.fractional_listener, s);
         };
         try d.surfaces.append(gpa, s);
+        // Its toolkit context's text fields copy and paste through the
+        // display's clipboard.
+        if (handler.ui) |u| u.clipboard = .{ .ctx = d, .set = clipboardSet, .request = clipboardRequest };
         return s;
     }
 
@@ -1397,6 +1400,40 @@ pub const Display = struct {
         const o = d.selection orelse return done(ctx, "");
         if (!o.has(mime)) return done(ctx, "");
         d.receive(o, mime, ctx, done);
+    }
+
+    /// A toolkit context's clipboard (`ui.Context.Clipboard`).
+    fn clipboardSet(ctx: *anyopaque, data: []const u8) void {
+        const d: *Display = @ptrCast(@alignCast(ctx));
+        d.setSelection(.{ .items = &.{
+            .{ .mime = "text/plain;charset=utf-8", .data = data },
+            .{ .mime = "text/plain", .data = data },
+            .{ .mime = "UTF8_STRING", .data = data },
+        } });
+    }
+
+    const ClipboardRequest = struct { disp: *Display, ui: *ui.Context };
+
+    fn clipboardRequest(ctx: *anyopaque, u: *ui.Context) void {
+        const d: *Display = @ptrCast(@alignCast(ctx));
+        const r = gpa.create(ClipboardRequest) catch return;
+        r.* = .{ .disp = d, .ui = u };
+        const utf8 = "text/plain;charset=utf-8";
+        d.readSelection(if (d.selectionHas(utf8)) utf8 else "text/plain", r, onClipboardText);
+    }
+
+    /// Gives the text to the context that asked, and draws its windows
+    /// again, unless they have all closed meanwhile, which may have
+    /// freed it.
+    fn onClipboardText(ctx: ?*anyopaque, data: []const u8) void {
+        const r: *ClipboardRequest = @ptrCast(@alignCast(ctx.?));
+        defer gpa.destroy(r);
+        var live = false;
+        for (r.disp.surfaces.items) |s| if (s.handler.ui == r.ui) {
+            live = true;
+            s.redraw();
+        };
+        if (live) r.ui.received(data);
     }
 
     fn receive(d: *Display, o: *Offer, mime: [:0]const u8, ctx: ?*anyopaque, done: *const fn (ctx: ?*anyopaque, data: []const u8) void) void {
