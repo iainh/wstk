@@ -115,7 +115,8 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
         .check => .check,
         .radio => .radio,
     };
-    fill(v, 0, 0, w, h, pal.gray);
+    // No fill, as for a push button: a check box may sit on a list row or
+    // a selection, not only on the panel's gray.
     // The label after the mark's slot, centred top to bottom; the mark
     // beside its first line when it wraps over several, as GTK and Haiku
     // draw it, else centred too.
