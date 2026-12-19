@@ -199,6 +199,10 @@ pub const Menus = struct {
     arena: std.heap.ArenaAllocator,
     stack: std.ArrayList(*Win) = .empty,
     target: ?Target = null,
+    /// The window the menus opened on, and the toolkit button there that
+    /// opened them, which shows pushed until they close.
+    parent: ?*client.Surface = null,
+    button: ?ui.Id = null,
     /// Makes the submenus of entries with `nav`.
     nav: ?struct { ctx: *anyopaque, f: NavFn } = null,
     /// The pointer moved onto an entry since the menus opened, so a release
@@ -228,9 +232,12 @@ pub const Menus = struct {
         if (m.target) |t| {
             m.target = null;
             m.closeWindows(0);
+            m.releaseButton();
             if (t.dismissed) |d| d(t.ctx);
         }
         m.target = target;
+        m.parent = parent;
+        m.button = if (parent.handler.ui) |u| u.menu_button else null;
         m.armed = false;
         m.end = place.end;
         const w = m.openAt(parent, place, items, 0, min_w) orelse return m.close();
@@ -286,9 +293,24 @@ pub const Menus = struct {
         return w;
     }
 
+    /// Lets the button that opened the menus up, unless another one has
+    /// opened menus since, and draws its window again.
+    fn releaseButton(m: *Menus) void {
+        const p = m.parent orelse return;
+        m.parent = null;
+        const b = m.button orelse return;
+        m.button = null;
+        if (!m.disp.alive(p)) return;
+        const u = p.handler.ui orelse return;
+        if (u.menu_button != b) return;
+        u.menu_button = null;
+        p.redraw();
+    }
+
     /// Closes every menu, telling the target none was chosen.
     pub fn close(m: *Menus) void {
         m.closeWindows(0);
+        m.releaseButton();
         _ = m.arena.reset(.retain_capacity);
         const t = m.target orelse return;
         m.target = null;
@@ -337,6 +359,7 @@ pub const Menus = struct {
         const id = it.id;
         m.target = null;
         m.closeWindows(0);
+        m.releaseButton();
         _ = m.arena.reset(.retain_capacity);
         t.choose(t.ctx, id, arg);
     }

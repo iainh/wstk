@@ -158,6 +158,9 @@ active: ?Id = null,
 press: Point = .{},
 /// The text field with the keyboard.
 focus: ?Id = null,
+/// The button whose pop-up menu is open: it shows pushed until the menu
+/// closes, which clears it (see menu.zig).
+menu_button: ?Id = null,
 /// The clipboard the text fields' clipboard keys use: the display gives
 /// a window's context its own (see client.zig). Without one, they do
 /// nothing, and the program may handle them itself.
@@ -508,21 +511,37 @@ pub fn image(ui: *Context, img: *raster.Image, r: Rect) void {
 
 pub const ButtonOptions = struct {
     enabled: bool = true,
+    /// It opens a pop-up menu: it is clicked on the press, as menus open
+    /// then, and stays pushed while the menu is open.
+    menu: bool = false,
 };
 
 /// A command button. Returns true when it is clicked.
 pub fn button(ui: *Context, id: Id, r: Rect, label_text: []const u8, o: ButtonOptions) bool {
     const enabled = o.enabled;
     var clicked = false;
-    if (enabled) {
+    if (enabled and o.menu) {
+        if (ui.pressOn(id, r)) {
+            // The menu has the pointer from now on, and its release.
+            ui.active = null;
+            ui.menu_button = id;
+            clicked = true;
+        }
+    } else if (enabled) {
         _ = ui.pressOn(id, r);
         if (ui.releaseOf(id)) clicked = r.contains(ui.pointer);
         if (ui.active == id and ui.event == .motion) ui.changed = true;
     }
     if (ui.painting()) {
-        look.button(ui.canvas(), &ui.theme, r, .{ .enabled = enabled, .pressed = ui.active == id and r.contains(ui.pointer) }, label_text);
+        look.button(ui.canvas(), &ui.theme, r, .{ .enabled = enabled, .pressed = ui.pushed(id, r) }, label_text);
     }
     return clicked;
+}
+
+/// Whether button `id` at `r` shows pushed: held down with the pointer
+/// over it, or its menu open. For a program's own buttons.
+pub fn pushed(ui: *const Context, id: Id, r: Rect) bool {
+    return (ui.active == id and r.contains(ui.pointer)) or ui.menu_button == id;
 }
 
 /// A switch (check box). Returns true when it changed `on`.
@@ -1856,6 +1875,34 @@ test "a text field's clipboard keys copy, cut and paste through the context's cl
     try std.testing.expectEqualStrings("hello", board.text.items);
     try std.testing.expect(!ui.copySelection(&b, true));
     try std.testing.expectEqualStrings("hello", b.text.items);
+}
+
+test "a menu button is clicked on the press, and stays pushed while its menu is open" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const r: Rect = .{ .x = 10, .y = 10, .w = 30, .h = 24 };
+    const id: Id = .of("menu", 0);
+    const Pass = struct {
+        fn run(u: *Context, ev: Event, at: Point) bool {
+            u.pointer = at;
+            u.begin(ev, null);
+            defer u.end();
+            return u.button(.of("menu", 0), .{ .x = 10, .y = 10, .w = 30, .h = 24 }, "≡", .{ .menu = true });
+        }
+    };
+    const on: Point = .{ .x = 20, .y = 20 };
+    try std.testing.expect(Pass.run(&ui, .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, on));
+    try std.testing.expect(ui.pushed(id, r));
+    // The release, which the menu has, clicks nothing more, and the
+    // button stays pushed with the pointer gone, until the menu closes.
+    try std.testing.expect(!Pass.run(&ui, .{ .release = c.BTN_LEFT }, on));
+    try std.testing.expect(!Pass.run(&ui, .motion, .{ .x = 300, .y = 300 }));
+    try std.testing.expect(ui.pushed(id, r));
+    ui.menu_button = null;
+    try std.testing.expect(!ui.pushed(id, r));
 }
 
 test "cursors are numbered as cursor-shape-v1 numbers them, and named as themes name them" {
