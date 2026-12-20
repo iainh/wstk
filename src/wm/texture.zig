@@ -139,8 +139,12 @@ pub const Texture = struct {
     /// that size, its pictures as big as at scale 1 and resampled, and
     /// its bevel lines a hairline thick.
     pub fn renderAt(self: *const Texture, gpa: Allocator, width: u32, height: u32, relief: Relief, scale: f32) !*Image {
-        const dw = devSize(width, scale);
-        const dh = devSize(height, scale);
+        return self.renderDevice(gpa, devSize(width, scale), devSize(height, scale), relief, scale);
+    }
+
+    /// Like `renderAt`, `dw` x `dh` device pixels: the size a canvas
+    /// placed inside a surface (`Canvas.base_x`) is at a fractional scale.
+    pub fn renderDevice(self: *const Texture, gpa: Allocator, dw: u32, dh: u32, relief: Relief, scale: f32) !*Image {
         const image = self.renderPlain(gpa, dw, dh, scale) catch |err| switch (err) {
             error.InvalidSize => return err,
             else => blk: {

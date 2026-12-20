@@ -193,8 +193,15 @@ test "a rounded corner shows what was under it at the corner, the outline along 
 /// ring in place of both.
 pub fn well(cv: Canvas, pal: *const Palette, x: i32, y: i32, w: i32, h: i32, focused: bool) void {
     if (focused) {
-        rectangle(cv, x, y, w - 1, h - 1, pal.focus);
-        rectangle(cv, x + 1, y + 1, w - 3, h - 3, pal.focus);
+        // A ring two lines thick, as one band: two one-pixel rectangles
+        // leave a gap where a logical pixel covers two device pixels.
+        const d = cv.deviceRect(.{ .x = x, .y = y, .w = w, .h = h });
+        const t = 2 * cv.hairline();
+        const col = pal.focus;
+        cv.fillDevice(d.x0, d.y0, d.x1, d.y0 + t, col);
+        cv.fillDevice(d.x0, d.y1 - t, d.x1, d.y1, col);
+        cv.fillDevice(d.x0, d.y0, d.x0 + t, d.y1, col);
+        cv.fillDevice(d.x1 - t, d.y0, d.x1, d.y1, col);
         return;
     }
     rectangle(cv, x, y, w - 1, h - 1, pal.outline);

@@ -45,6 +45,13 @@ pub const Canvas = struct {
     /// Where `image` keeps the images it scales, from one paint to the
     /// next; without it each is scaled again every time it is drawn.
     images: ?*ImageCache = null,
+    /// Where the pixels' corner lies in the surface they are shown on, in
+    /// logical pixels. Device coordinates are rounded from the surface's
+    /// corner, as a compositor places the pixels, so pixels painted for
+    /// one part of a surface meet the parts beside them at a fractional
+    /// scale (see `devX`).
+    base_x: i32 = 0,
+    base_y: i32 = 0,
 
     pub const Clip = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
 
@@ -106,20 +113,55 @@ pub const Canvas = struct {
         return a;
     }
 
-    /// A logical coordinate or length in device pixels.
+    /// A logical length in device pixels.
     pub fn dev(cv: Canvas, v: i32) i32 {
         if (cv.scale == 1) return v;
         return @intFromFloat(@round(@as(f32, @floatFromInt(v)) * cv.scale));
+    }
+
+    /// The device column logical x (from the pixels' corner) starts on:
+    /// rounded from the surface's corner (`base_x`), so the canvas is
+    /// `devX(w)` pixels wide where a compositor shows w logical pixels.
+    pub fn devX(cv: Canvas, v: i32) i32 {
+        return devFrom(cv.base_x, v, cv.scale);
+    }
+
+    /// The device row logical y starts on, as `devX`.
+    pub fn devY(cv: Canvas, v: i32) i32 {
+        return devFrom(cv.base_y, v, cv.scale);
+    }
+
+    /// Device pixels from `base` to `base + v`, each end rounded.
+    pub fn devFrom(base: i32, v: i32, scale: f32) i32 {
+        if (scale == 1) return v;
+        const a: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(base + v)) * scale));
+        const b: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(base)) * scale));
+        return a - b;
+    }
+
+    /// Where logical x lies in device pixels, unrounded, as `devX`
+    /// rounds it.
+    fn fdevX(cv: Canvas, v: f32) f32 {
+        return v * cv.scale + shift(cv.base_x, cv.scale);
+    }
+
+    fn fdevY(cv: Canvas, v: f32) f32 {
+        return v * cv.scale + shift(cv.base_y, cv.scale);
+    }
+
+    fn shift(base: i32, scale: f32) f32 {
+        const b = @as(f32, @floatFromInt(base)) * scale;
+        return b - @round(b);
     }
 
     /// The device pixels text and lines may be drawn on: the canvas, within the clip.
     fn bounds(cv: Canvas) Clip {
         var b: Clip = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(cv.width), .y1 = @intCast(cv.height) };
         if (cv.clip) |k| {
-            b.x0 = @max(b.x0, cv.dev(k.x0));
-            b.y0 = @max(b.y0, cv.dev(k.y0));
-            b.x1 = @min(b.x1, cv.dev(k.x1));
-            b.y1 = @min(b.y1, cv.dev(k.y1));
+            b.x0 = @max(b.x0, cv.devX(k.x0));
+            b.y0 = @max(b.y0, cv.devY(k.y0));
+            b.x1 = @min(b.x1, cv.devX(k.x1));
+            b.y1 = @min(b.y1, cv.devY(k.y1));
         }
         return b;
     }
@@ -138,10 +180,10 @@ pub const Canvas = struct {
             return cv.absolute().line(x0 + o[0], y0 + o[1], x1 + o[0], y1 + o[1], width, cap, rgb);
         }
         const s = cv.scale;
-        const ax = x0 * s;
-        const ay = y0 * s;
-        const dx = x1 * s - ax;
-        const dy = y1 * s - ay;
+        const ax = cv.fdevX(x0);
+        const ay = cv.fdevY(y0);
+        const dx = cv.fdevX(x1) - ax;
+        const dy = cv.fdevY(y1) - ay;
         const len2 = dx * dx + dy * dy;
         const r = width * s / 2;
         const b = cv.bounds();
@@ -191,9 +233,8 @@ pub const Canvas = struct {
             for (&q) |*v| v.* = .{ v[0] + o[0], v[1] + o[1] };
             return cv.absolute().triangle(q, rgb);
         }
-        const s = cv.scale;
         var d: [3][2]f32 = undefined;
-        for (p, 0..) |v, i| d[i] = .{ v[0] * s, v[1] * s };
+        for (p, 0..) |v, i| d[i] = .{ cv.fdevX(v[0]), cv.fdevY(v[1]) };
         // Corners in clockwise order on screen (y down), so every edge
         // has the inside on its right.
         const area = (d[1][0] - d[0][0]) * (d[2][1] - d[0][1]) - (d[1][1] - d[0][1]) * (d[2][0] - d[0][0]);
@@ -268,10 +309,12 @@ pub const Canvas = struct {
             return cv.absolute().rect(x0 + o[0], y0 + o[1], x1 + o[0], y1 + o[1], r);
         }
         const s = cv.scale;
-        const dx0 = x0 * s;
-        const dy0 = y0 * s;
-        const dx1 = x1 * s;
-        const dy1 = y1 * s;
+        const dx0 = cv.fdevX(x0);
+        const dy0 = cv.fdevY(y0);
+        const dx1 = cv.fdevX(x1);
+        const dy1 = cv.fdevY(y1);
+        // A device pixel's logical position, for the ramp.
+        const back = shift(cv.base_x, s) + shift(cv.base_y, s);
         const b = cv.bounds();
         const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(dx0))));
         const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(dy0))));
@@ -286,7 +329,7 @@ pub const Canvas = struct {
                 const fx: f32 = @floatFromInt(px);
                 const a = cov_y * (@min(fx + 1, dx1) - @max(fx, dx0));
                 if (a <= 0) continue;
-                const rgb = ramp.at((fx + fy + 1) / s);
+                const rgb = ramp.at((fx + fy + 1 - back) / s);
                 const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
                 over(cv.pixels[off..][0..4], .{ rgb.r, rgb.g, rgb.b, 0xff }, @splat(@intFromFloat(@round(@min(a, 1) * 255))));
             }
@@ -317,15 +360,15 @@ pub const Canvas = struct {
         const s = cv.scale;
         const hx = (x1 - x0) * s / 2;
         const hy = (y1 - y0) * s / 2;
-        const cx = (x0 + x1) * s / 2;
-        const cy = (y0 + y1) * s / 2;
+        const cx = (cv.fdevX(x0) + cv.fdevX(x1)) / 2;
+        const cy = (cv.fdevY(y0) + cv.fdevY(y1)) / 2;
         const r = std.math.clamp(o.radius * s, 0, @min(hx, hy));
         const ew = o.edge_width * s;
         const b = cv.bounds();
-        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(x0 * s))));
-        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(y0 * s))));
-        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(x1 * s))));
-        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(y1 * s))));
+        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(cv.fdevX(x0)))));
+        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(cv.fdevY(y0)))));
+        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(cv.fdevX(x1)))));
+        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(cv.fdevY(y1)))));
         const fill_px = [4]u8{ o.fill.r, o.fill.g, o.fill.b, 0xff };
         const edge_px = [4]u8{ o.edge.r, o.edge.g, o.edge.b, 0xff };
         var py = py0;
@@ -375,13 +418,13 @@ pub const Canvas = struct {
         const r = o.radius * s;
         if (r <= 0) return;
         // The curve's centre, in device pixels.
-        const cx = (x + sx * o.radius) * s;
-        const cy = (y + sy * o.radius) * s;
+        const cx = cv.fdevX(x + sx * o.radius);
+        const cy = cv.fdevY(y + sy * o.radius);
         const b = cv.bounds();
-        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(@min(x * s, cx)))));
-        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(y * s, cy)))));
-        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(x * s, cx)))));
-        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(y * s, cy)))));
+        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(@min(cv.fdevX(x), cx)))));
+        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(cv.fdevY(y), cy)))));
+        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(cv.fdevX(x), cx)))));
+        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(cv.fdevY(y), cy)))));
         var py = py0;
         while (py < py1) : (py += 1) {
             const dy = @as(f32, @floatFromInt(py)) + 0.5 - cy;
@@ -431,7 +474,7 @@ pub const Canvas = struct {
     /// corner: all of them, or a view's area.
     fn drawable(cv: Canvas) Clip {
         var b: Clip = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(cv.width), .y1 = @intCast(cv.height) };
-        if (cv.area) |a| b = .{ .x0 = @max(b.x0, cv.dev(a.x0)), .y0 = @max(b.y0, cv.dev(a.y0)), .x1 = @min(b.x1, cv.dev(a.x1)), .y1 = @min(b.y1, cv.dev(a.y1)) };
+        if (cv.area) |a| b = .{ .x0 = @max(b.x0, cv.devX(a.x0)), .y0 = @max(b.y0, cv.devY(a.y0)), .x1 = @min(b.x1, cv.devX(a.x1)), .y1 = @min(b.y1, cv.devY(a.y1)) };
         return b;
     }
 
@@ -468,13 +511,13 @@ pub const Canvas = struct {
     /// `r` (logical, in the canvas's coordinates) in device pixels from
     /// the pixels' corner, a one-pixel side as a hairline.
     pub fn deviceRect(cv: Canvas, r: Rect) Clip {
-        const x0 = cv.dev(r.x + cv.origin_x);
-        const y0 = cv.dev(r.y + cv.origin_y);
+        const x0 = cv.devX(r.x + cv.origin_x);
+        const y0 = cv.devY(r.y + cv.origin_y);
         return .{
             .x0 = x0,
             .y0 = y0,
-            .x1 = if (r.w == 1) x0 + cv.hairline() else cv.dev(r.x + r.w + cv.origin_x),
-            .y1 = if (r.h == 1) y0 + cv.hairline() else cv.dev(r.y + r.h + cv.origin_y),
+            .x1 = if (r.w == 1) x0 + cv.hairline() else cv.devX(r.x + r.w + cv.origin_x),
+            .y1 = if (r.h == 1) y0 + cv.hairline() else cv.devY(r.y + r.h + cv.origin_y),
         };
     }
 
@@ -482,8 +525,8 @@ pub const Canvas = struct {
     /// canvas may not set it.
     fn offset(cv: Canvas, p: Point) ?usize {
         const b = cv.drawable();
-        const px = cv.dev(p.x + cv.origin_x);
-        const py = cv.dev(p.y + cv.origin_y);
+        const px = cv.devX(p.x + cv.origin_x);
+        const py = cv.devY(p.y + cv.origin_y);
         if (px < b.x0 or py < b.y0 or px >= b.x1 or py >= b.y1) return null;
         return (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
     }
@@ -504,7 +547,7 @@ pub const Canvas = struct {
         }
         const x = p.x + cv.origin_x;
         const y = p.y + cv.origin_y;
-        cv.fillDevice(cv.dev(x), cv.dev(y), cv.dev(x + 1), cv.dev(y + 1), col);
+        cv.fillDevice(cv.devX(x), cv.devY(y), cv.devX(x + 1), cv.devY(y + 1), col);
     }
 
     /// Logical pixel `p` (its first device pixel); black outside the
@@ -557,10 +600,10 @@ pub const Canvas = struct {
     /// one so it is not resampled on each paint.
     pub fn image(cv: Canvas, img: *Image, r: Rect) void {
         if (r.w <= 0 or r.h <= 0) return;
-        const x = cv.dev(r.x + cv.origin_x);
-        const y = cv.dev(r.y + cv.origin_y);
-        const sw = cv.dev(r.x + r.w + cv.origin_x) - x;
-        const sh = cv.dev(r.y + r.h + cv.origin_y) - y;
+        const x = cv.devX(r.x + cv.origin_x);
+        const y = cv.devY(r.y + cv.origin_y);
+        const sw = cv.devX(r.x + r.w + cv.origin_x) - x;
+        const sh = cv.devY(r.y + r.h + cv.origin_y) - y;
         if (sw <= 0 or sh <= 0) return;
         const a = cv.drawable();
         const k = cv.absolute().bounds();
@@ -609,10 +652,10 @@ pub const Canvas = struct {
     pub fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: Rgb) void {
         if (cv.moved()) return cv.absolute().fillRect(x + cv.origin_x, y + cv.origin_y, w, h, rgb);
         const a = cv.area orelse Clip{ .x0 = x, .y0 = y, .x1 = x + w, .y1 = y + h };
-        const x0 = @max(cv.dev(@max(x, a.x0)), 0);
-        const y0 = @max(cv.dev(@max(y, a.y0)), 0);
-        const x1 = @min(cv.dev(@min(x + w, a.x1)), @as(i32, @intCast(cv.width)));
-        const y1 = @min(cv.dev(@min(y + h, a.y1)), @as(i32, @intCast(cv.height)));
+        const x0 = @max(cv.devX(@max(x, a.x0)), 0);
+        const y0 = @max(cv.devY(@max(y, a.y0)), 0);
+        const x1 = @min(cv.devX(@min(x + w, a.x1)), @as(i32, @intCast(cv.width)));
+        const y1 = @min(cv.devY(@min(y + h, a.y1)), @as(i32, @intCast(cv.height)));
         if (x0 >= x1 or y0 >= y1) return;
         var yy = y0;
         while (yy < y1) : (yy += 1) {
@@ -659,6 +702,20 @@ test "an outline is drawn inside its rectangle, in a view's coordinates" {
         const p = cv.get(.{ .x = @intCast(x), .y = @intCast(y) });
         try std.testing.expectEqual(if (on) red else Rgb.gray(0), p);
     };
+}
+
+test "a canvas placed inside a surface rounds from the surface's corner" {
+    // Three logical pixels one in from the surface's corner at 1.5x land
+    // on device pixels 2 to 6: four of them, where three logical pixels
+    // alone round to five.
+    try std.testing.expectEqual(4, Canvas.devFrom(1, 3, 1.5));
+    var px: [4 * 1 * 4]u8 = @splat(0);
+    const cv: Canvas = .{ .width = 4, .height = 1, .pixels = &px, .scale = 1.5, .base_x = 1 };
+    const red: Rgb = .hex(0xff0000);
+    // Logical pixel 1 is the surface's 2, which starts at device pixel
+    // 3: the canvas's pixel 1, not round(1.5) = 2.
+    cv.fill(.{ .x = 1, .y = 0, .w = 1, .h = 1 }, red);
+    for (0..4) |x| try std.testing.expectEqual(x == 1, px[x * 4] == 0xff);
 }
 
 /// XRenderColor: 16 bits per channel, premultiplied by alpha.
@@ -965,8 +1022,8 @@ pub const WMFont = struct {
         if (text.len == 0) return;
         const s = canvas.scale;
         const sf = try f.scaled(s);
-        const dx = canvas.dev(x);
-        const dy = canvas.dev(y) + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(f.y)) * s)));
+        const dx = canvas.devX(x);
+        const dy = canvas.devY(y) + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(f.y)) * s)));
         // Each glyph's advance at device pixels: where the 1x pen is
         // after it, scaled and rounded, less where it was before.
         const gpa = f.lib.gpa;
@@ -981,9 +1038,7 @@ pub const WMFont = struct {
             for (runs) |r| {
                 for (f.font.scratch.items[start..r.end]) |g| {
                     const next = pen + if (g < r.font.glyph_count) (try r.font.glyph(g)).info.x_off else 0;
-                    const a = @as(f32, @floatFromInt(pen)) * s;
-                    const b = @as(f32, @floatFromInt(next)) * s;
-                    try adv.append(gpa, @as(i32, @intFromFloat(@round(b))) - @as(i32, @intFromFloat(@round(a))));
+                    try adv.append(gpa, canvas.devX(next) - canvas.devX(pen));
                     pen = next;
                 }
                 start = r.end;
