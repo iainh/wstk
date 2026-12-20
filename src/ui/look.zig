@@ -135,10 +135,7 @@ pub const FieldState = struct {
 /// the selection on the selection colour, and the cursor when focused.
 pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldState) void {
     const t = field;
-    // The text is measured as the font draws it at this scale, here and
-    // for clicks and scrolling until it is drawn again.
-    t.scale = cv.textScale();
-    const scaled = t.scale != 1;
+    const scaled = cv.scale != 1;
     const v = cv.view(t.rect);
     const w = t.rect.w;
     const h = t.rect.h;
@@ -148,24 +145,14 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldSt
     const visible = t.shown(t.view_position, t.text.items.len, &buf);
     const tx = t.offsetWidth() + 1;
     const ty = t.offsetWidth();
-    const ftx: f32 = @floatFromInt(tx);
-    const fty: f32 = @floatFromInt(ty);
-    const fh: f32 = @floatFromInt(t.font.height);
     // The selection's background, from the view's start at most, under
-    // the text, which is drawn once: on a scaled output the text is
-    // drawn after the fills, so a second pass over the selection would
-    // show beside the first rather than cover it. There it is drawn at
-    // device pixels, to meet the glyphs' edges.
+    // the text, which is drawn once over it. Glyphs start where a fill
+    // from the same logical pixel does, at any scale.
     const sel = t.selection();
     const start = @max(sel.start, t.view_position);
     if (sel.end > start) {
-        if (scaled) {
-            const x0 = ftx + t.advance(t.view_position, start);
-            v.rect(x0, fty, x0 + t.advance(start, sel.end), fty + fh, .flat(pal.selection));
-        } else {
-            const rx = tx + t.widthFrom(t.view_position, start);
-            wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), pal.selection);
-        }
+        const rx = tx + t.widthFrom(t.view_position, start);
+        wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), pal.selection);
     }
     if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
     if (st.placeholder) |s| if (t.text.items.len == 0 and !st.focused) {
@@ -175,9 +162,9 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldSt
     wings.well(v, pal, 0, 0, w, h, st.focused);
     corners.round(v, if (st.focused) pal.focus else pal.outline);
     if (st.focused and st.cursor_on) if (scaled) {
-        // A logical pixel wide, in black, where the glyphs before it end.
-        const cx = ftx + t.advance(t.view_position, t.cursor);
-        v.rect(cx, fty, cx + 1, @floatFromInt(h - t.offsetWidth()), .flat(pal.black));
+        // A line in black, where the glyphs before it end.
+        const cx = t.widthFrom(t.view_position, t.cursor) + tx;
+        wings.fill(v, cx, ty, 1, h - 2 * t.offsetWidth(), pal.black);
     } else {
         // XOR with white.
         const cx = t.widthFrom(t.view_position, t.cursor) + t.offsetWidth() + 1;

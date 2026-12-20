@@ -266,8 +266,13 @@ pub const Theme = struct {
     /// IconBack at the icon size, with the icon bevel unless the texture
     /// is a plain pixmap.
     pub fn renderIconTile(t: *const Theme) !*raster.Image {
+        return t.renderIconTileAt(1);
+    }
+
+    /// The icon tile at the device pixels of an output at `scale`.
+    pub fn renderIconTileAt(t: *const Theme, scale: f32) !*raster.Image {
         const relief: texture.Relief = if (t.icon_back_texture.kind == .pixmap) .flat else .icon;
-        return t.icon_back_texture.render(t.gpa, t.icon_size, t.icon_size, relief);
+        return t.icon_back_texture.renderAt(t.gpa, t.icon_size, t.icon_size, relief, scale);
     }
 };
 

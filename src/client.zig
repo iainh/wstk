@@ -122,13 +122,11 @@ pub const Handler = struct {
     ctx: *anyopaque,
     /// Paint the whole surface into `paint`, `paint.width` x
     /// `paint.height` logical pixels. Returns null, or the rectangle of
-    /// something painted after the handler flushed the rest itself, such
-    /// as a dialog over the window, which alone is flushed then.
+    /// something painted over the rest, such as a dialog over the window,
+    /// which stays over embedded surfaces.
     paint: *const fn (ctx: *anyopaque, paint: *ui.Paint) ?ui.Rect,
     /// Paint what lies over everything, such as an open pop-up menu, and
-    /// return its rectangle, or null when there is nothing. On a scaled
-    /// output it is drawn after the rest's text and pictures, so they
-    /// cannot show through it.
+    /// return its rectangle, or null when there is nothing.
     overlay: ?*const fn (ctx: *anyopaque, paint: *ui.Paint) ?ui.Rect = null,
     /// The toolkit context the surface's widgets run in: its pointer shape
     /// is shown after each pass.
@@ -529,6 +527,8 @@ pub const Surface = struct {
     scale120: u32 = 120,
     configured: bool = false,
     dirty: bool = true,
+    /// The pixels each frame is painted into, kept for the next.
+    paint_pixels: std.ArrayList(u8) = .empty,
     /// A frame has been committed, so pop-ups on it can be placed.
     shown: bool = false,
     /// A pop-up opened before its parent showed a frame: where it goes,
@@ -708,6 +708,7 @@ pub const Surface = struct {
         const d = s.disp;
         while (s.embeds.items.len > 0) s.embeds.items[0].destroy();
         s.embeds.deinit(gpa);
+        s.paint_pixels.deinit(gpa);
         if (d.pointer_focus == s) d.pointer_focus = null;
         if (d.keyboard_focus == s) d.keyboard_focus = null;
         if (d.dnd_focus == s) d.dnd_focus = null;
@@ -744,7 +745,7 @@ pub const Surface = struct {
         s.dirty = false;
         defer image_cache.sweep();
         const sc = s.scale();
-        var paint = ui.Paint.init(gpa, @intCast(@max(s.width, 1)), @intCast(@max(s.height, 1)), sc, &image_cache) catch return;
+        var paint = ui.Paint.initIn(gpa, &s.paint_pixels, @intCast(@max(s.width, 1)), @intCast(@max(s.height, 1)), sc, &image_cache) catch return;
         defer paint.deinit();
         const lw = paint.width;
         const lh = paint.height;
@@ -758,18 +759,16 @@ pub const Surface = struct {
             s.dirty = true;
             return;
         };
-        // What is painted after the rest is flushed lies over embedded
-        // surfaces' holes.
+        // What is painted over the rest lies over embedded surfaces'
+        // holes.
         var over: [2]ui.Rect = undefined;
         var n_over: usize = 0;
         const top = s.handler.paint(s.handler.ctx, &paint);
-        paint.flush(top);
         if (top) |r| {
             over[n_over] = r;
             n_over += 1;
         }
         if (s.handler.overlay) |f| if (f(s.handler.ctx, &paint)) |r| {
-            paint.flush(r);
             over[n_over] = r;
             n_over += 1;
         };
@@ -1075,6 +1074,7 @@ pub const Display = struct {
     drag_done: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque) void } = null,
     drag_icon: ?*c.struct_wl_surface = null,
     drag_icon_buffer: ?Surface.Buffer = null,
+    drag_viewport: ?*c.struct_wp_viewport = null,
     running: bool = true,
 
     pub fn connect() !*Display {
@@ -1470,9 +1470,11 @@ pub const Display = struct {
     // ---- dragging out ----
 
     /// Starts dragging `p` out of `origin` with the button pressed now,
-    /// showing `icon` under the pointer with its hot spot at (hx, hy).
-    /// `done` is told when the drag ends.
-    pub fn startDrag(d: *Display, origin: *Surface, p: Payload, icon: ?*raster.Image, hx: i32, hy: i32, done: @TypeOf(d.drag_done)) void {
+    /// showing `icon` under the pointer, `size` logical pixels (by
+    /// default its own size) with its hot spot at logical (hx, hy). It is
+    /// drawn at the device pixels of `origin`'s output, so an icon bigger
+    /// than `size` stays sharp. `done` is told when the drag ends.
+    pub fn startDrag(d: *Display, origin: *Surface, p: Payload, icon: ?*raster.Image, size: ?[2]u32, hx: i32, hy: i32, done: @TypeOf(d.drag_done)) void {
         d.dragging = true;
         d.manual_drag = false;
         d.drag_done = done;
@@ -1487,7 +1489,7 @@ pub const Display = struct {
         if (d.drag_source) |old| old.destroy();
         d.drag_source = s;
         c.wl_data_source_set_actions(s.proxy, c.WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | c.WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
-        if (icon) |img| d.makeDragIcon(img, hx, hy);
+        if (icon) |img| d.makeDragIcon(img, size orelse .{ img.width, img.height }, origin.scale(), hx, hy);
         c.wl_data_device_start_drag(dev, s.proxy, origin.wl, d.drag_icon, d.input_serial);
         // The compositor answers start_drag before this sync: when it has
         // not taken the drag by then, it ignored it.
@@ -1504,9 +1506,15 @@ pub const Display = struct {
         if (d.dragging and !d.compositor_drag) d.manualDrag();
     }
 
-    fn makeDragIcon(d: *Display, img: *raster.Image, hx: i32, hy: i32) void {
-        const w: i32 = @intCast(img.width);
-        const h: i32 = @intCast(img.height);
+    fn makeDragIcon(d: *Display, icon: *raster.Image, size: [2]u32, scale: f32, hx: i32, hy: i32) void {
+        // Without a viewport only whole scales can be shown.
+        const sc: f32 = if (d.viewporter == null) @max(1, @ceil(scale)) else scale;
+        const lw: i32 = @intCast(@max(size[0], 1));
+        const lh: i32 = @intCast(@max(size[1], 1));
+        const w: i32 = @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(lw)) * sc))));
+        const h: i32 = @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(lh)) * sc))));
+        const img = if (icon.width == w and icon.height == h) icon.retain() else raster.smoothScaleImage(icon, @intCast(w), @intCast(h), .mitchell) catch return;
+        defer img.release();
         const surf = c.wl_compositor_create_surface(d.compositor.?) orelse return;
         var b = makeBuffer(d, w, h) orelse {
             c.wl_surface_destroy(surf);
@@ -1522,6 +1530,10 @@ pub const Display = struct {
             const bl: u32 = px[i * ch + 2] * a / 255;
             std.mem.writeInt(u32, b.data[i * 4 ..][0..4], (a << 24) | (r << 16) | (g << 8) | bl, .little);
         }
+        if (d.viewporter) |vp| {
+            d.drag_viewport = c.wp_viewporter_get_viewport(vp, surf);
+            if (d.drag_viewport) |v| c.wp_viewport_set_destination(v, lw, lh);
+        } else c.wl_surface_set_buffer_scale(surf, @intFromFloat(sc));
         // Since version 5 the hot spot is set apart from attaching.
         if (c.wl_proxy_get_version(@ptrCast(surf)) >= 5) {
             c.wl_surface_attach(surf, b.wl, 0, 0);
@@ -1538,6 +1550,8 @@ pub const Display = struct {
         if (!d.dragging) return;
         d.dragging = false;
         d.manual_drag = false;
+        if (d.drag_viewport) |v| c.wp_viewport_destroy(v);
+        d.drag_viewport = null;
         if (d.drag_icon) |s| c.wl_surface_destroy(s);
         d.drag_icon = null;
         if (d.drag_icon_buffer) |b| {
@@ -1554,6 +1568,8 @@ pub const Display = struct {
         if (d.manual_drag or !d.dragging) return;
         d.manual_drag = true;
         if (d.drag_source) |s| s.destroy();
+        if (d.drag_viewport) |v| c.wp_viewport_destroy(v);
+        d.drag_viewport = null;
         if (d.drag_icon) |s| c.wl_surface_destroy(s);
         d.drag_icon = null;
         if (d.pointer_focus) |s| d.dndTo(s, .{ .enter = .{ .x = d.pointer_x, .y = d.pointer_y } });

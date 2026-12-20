@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const raster = @import("../render/raster.zig");
+const font = @import("../render/font.zig");
 const defaults = @import("../config/defaults.zig");
 const Allocator = std.mem.Allocator;
 const Image = raster.Image;
@@ -130,40 +131,60 @@ pub const Texture = struct {
     /// RBEV_SUNKEN, whose negative value goes to the menu-entry bevel
     /// helper, which only knows WREL_MENUENTRY.
     pub fn render(self: *const Texture, gpa: Allocator, width: u32, height: u32, relief: Relief) !*Image {
-        const image = self.renderPlain(gpa, width, height) catch |err| switch (err) {
+        return self.renderAt(gpa, width, height, relief, 1);
+    }
+
+    /// `render` of a `width` x `height` logical area for an output at
+    /// `scale`: an image of its device pixels, its gradients drawn at
+    /// that size, its pictures as big as at scale 1 and resampled, and
+    /// its bevel lines a hairline thick.
+    pub fn renderAt(self: *const Texture, gpa: Allocator, width: u32, height: u32, relief: Relief, scale: f32) !*Image {
+        const dw = devSize(width, scale);
+        const dh = devSize(height, scale);
+        const image = self.renderPlain(gpa, dw, dh, scale) catch |err| switch (err) {
             error.InvalidSize => return err,
             else => blk: {
-                const img = try Image.create(gpa, width, height, false);
+                const img = try Image.create(gpa, dw, dh, false);
                 raster.clearImage(img, Color.rgb(190, 190, 190));
                 break :blk img;
             },
         };
+        const t = hairline(scale);
         switch (relief) {
-            .icon => raster.bevelImage(image, .raised3),
-            .raised => raster.bevelImage(image, .raised2),
+            .icon => raster.bevelImageThick(image, .raised3, t),
+            .raised => raster.bevelImageThick(image, .raised2, t),
             .sunken, .flat => {},
-            .menu_entry => menuEntryBevel(image),
+            .menu_entry => menuEntryBevel(image, t),
         }
         return image;
     }
 
-    fn renderPlain(self: *const Texture, gpa: Allocator, width: u32, height: u32) raster.Error!*Image {
+    /// `width` x `height` device pixels; pictures are scaled by `scale`
+    /// first, so a tile keeps its logical size.
+    fn renderPlain(self: *const Texture, gpa: Allocator, width: u32, height: u32, scale: f32) raster.Error!*Image {
         switch (self.kind) {
             .solid => {
                 const image = try Image.create(gpa, width, height, false);
                 raster.clearImage(image, self.normal);
                 return image;
             },
-            .pixmap => |p| return switch (p.mode) {
-                .tile => raster.makeTiledImage(p.image, width, height),
-                .center => raster.makeCenteredImage(p.image, width, height, self.normal),
-                .scale => raster.scaleImage(p.image, width, height),
+            .pixmap => |p| {
+                if (p.mode == .scale) return if (scale == 1) raster.scaleImage(p.image, width, height) else raster.smoothScaleImage(p.image, width, height, .mitchell);
+                const pic = try scaledPicture(p.image, scale);
+                defer pic.release();
+                return switch (p.mode) {
+                    .tile => raster.makeTiledImage(pic, width, height),
+                    .center => raster.makeCenteredImage(pic, width, height, self.normal),
+                    .scale => unreachable,
+                };
             },
             .igradient => |g| return raster.renderInterwovenGradient(gpa, width, height, g.colors1, g.thickness1, g.colors2, g.thickness2),
             .gradient => |g| return raster.renderGradient(gpa, width, height, g.from, g.to, g.style),
             .mgradient => |g| return raster.renderMultiGradient(gpa, width, height, g.colors[1..], g.style),
             .tgradient => |g| {
-                const image = try raster.makeTiledImage(g.image, width, height);
+                const pic = try scaledPicture(g.image, scale);
+                defer pic.release();
+                const image = try raster.makeTiledImage(pic, width, height);
                 errdefer image.release();
                 const grad = try raster.renderGradient(gpa, width, height, g.from, g.to, g.style);
                 defer grad.release();
@@ -173,72 +194,74 @@ pub const Texture = struct {
         }
     }
 
-    /// wDrawBevel: the X-drawn bevel of a solid texture, on RGBA pixels
-    /// with packed rows (font.Canvas), for the width x height area at
-    /// (x, y).
-    pub fn drawBevel(self: *const Texture, pixels: []u8, canvas_width: u32, canvas_height: u32, x: i32, y: i32, width: u32, height: u32, relief: Relief, title_style: TitleStyle) void {
+    /// wDrawBevel: the X-drawn bevel of a solid texture, on `cv` around
+    /// the logical rectangle `r`, its lines a hairline thick and in
+    /// place counted from `r`'s edges.
+    pub fn drawBevel(self: *const Texture, cv: font.Canvas, r: font.Rect, relief: Relief, title_style: TitleStyle) void {
         if (relief == .flat or relief == .sunken) return;
-        const w: i32 = @intCast(width);
-        const h: i32 = @intCast(height);
+        if (r.w <= 0 or r.h <= 0) return;
+        const d = cv.deviceRect(r);
+        const t = cv.hairline();
         const next = title_style == .next;
-        const cv = Canvas{ .pixels = pixels, .width = canvas_width, .height = canvas_height, .x = x, .y = y };
+        const fill = struct {
+            fn f(c: font.Canvas, x0: i32, y0: i32, x1: i32, y1: i32, col: Color) void {
+                c.fillDevice(x0, y0, x1, y1, .{ .r = col.red, .g = col.green, .b = col.blue });
+            }
+        }.f;
         // bottom and right, inner
         const inner = if (next) self.dark else self.dim;
-        cv.hline(1, w - 2, h - 2, inner);
-        cv.vline(w - 2, 1, h - 2, inner);
+        fill(cv, d.x0 + t, d.y1 - 2 * t, d.x1 - t, d.y1 - t, inner);
+        fill(cv, d.x1 - 2 * t, d.y0 + t, d.x1 - t, d.y1 - t, inner);
         // bottom and right, outer
         const outer = if (next) self.light else self.dark;
-        cv.hline(0, w - 1, h - 1, outer);
-        cv.vline(w - 1, 0, h - 1, outer);
+        fill(cv, d.x0, d.y1 - t, d.x1, d.y1, outer);
+        fill(cv, d.x1 - t, d.y0, d.x1, d.y1, outer);
         // top and left
         const top = if (next) self.dark else self.light;
-        cv.hline(0, w - 2, 0, top);
-        cv.vline(0, 0, h - 2, top);
+        fill(cv, d.x0, d.y0, d.x1 - t, d.y0 + t, top);
+        fill(cv, d.x0, d.y0, d.x0 + t, d.y1 - t, top);
         if (relief == .icon) {
-            cv.hline(1, w - 2, 1, self.light);
-            cv.vline(1, 1, h - 2, self.light);
+            fill(cv, d.x0 + t, d.y0 + t, d.x1 - t, d.y0 + 2 * t, self.light);
+            fill(cv, d.x0 + t, d.y0 + t, d.x0 + 2 * t, d.y1 - t, self.light);
         }
     }
 };
 
-/// Thin X lines (CapButt draws both end points) on an RGBA canvas.
-const Canvas = struct {
-    pixels: []u8,
-    width: u32,
-    height: u32,
-    x: i32,
-    y: i32,
+fn devSize(v: u32, scale: f32) u32 {
+    if (scale == 1) return v;
+    return @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(v)) * scale))));
+}
 
-    fn put(self: Canvas, px: i32, py: i32, c: Color) void {
-        const ax = px + self.x;
-        const ay = py + self.y;
-        if (ax < 0 or ay < 0 or ax >= self.width or ay >= self.height) return;
-        const o = (@as(usize, @intCast(ay)) * self.width + @as(usize, @intCast(ax))) * 4;
-        self.pixels[o..][0..4].* = .{ c.red, c.green, c.blue, 0xff };
-    }
+/// How many device pixels a one-pixel line is at `scale`, as
+/// `font.Canvas.hairline` makes it.
+fn hairline(scale: f32) i32 {
+    return @max(1, @as(i32, @intFromFloat(@floor(scale))));
+}
 
-    fn hline(self: Canvas, x1: i32, x2: i32, y: i32, c: Color) void {
-        var px = @min(x1, x2);
-        while (px <= @max(x1, x2)) : (px += 1) self.put(px, y, c);
-    }
-
-    fn vline(self: Canvas, x: i32, y1: i32, y2: i32, c: Color) void {
-        var py = @min(y1, y2);
-        while (py <= @max(y1, y2)) : (py += 1) self.put(x, py, c);
-    }
-};
+/// `img` resampled to `scale` times its size; at scale 1 another
+/// reference to it.
+fn scaledPicture(img: *Image, scale: f32) raster.Error!*Image {
+    if (scale == 1) return img.retain();
+    return raster.smoothScaleImage(img, devSize(img.width, scale), devSize(img.height, scale), .mitchell);
+}
 
 /// texture.c's static bevelImage for WREL_MENUENTRY.
-fn menuEntryBevel(image: *Image) void {
+fn menuEntryBevel(image: *Image, t: i32) void {
     const w: i32 = @intCast(image.width);
     const h: i32 = @intCast(image.height);
+    const band = struct {
+        fn f(img: *Image, op: raster.PixelOperation, x0: i32, y0: i32, x1: i32, y1: i32, col: Color) void {
+            if (x1 <= x0 or y1 <= y0) return;
+            raster.operateRectangle(img, op, x0, y0, x1 - 1, y1 - 1, col);
+        }
+    }.f;
     var c = Color{ .red = 80, .green = 80, .blue = 80, .alpha = 0 };
-    raster.operateLine(image, .add, 1, 0, w - 2, 0, c);
-    raster.operateLine(image, .add, 0, 0, 0, h - 1, c);
+    band(image, .add, t, 0, w - t, t, c);
+    band(image, .add, 0, 0, t, h, c);
     c = .{ .red = 40, .green = 40, .blue = 40, .alpha = 0 };
-    raster.operateLine(image, .subtract, w - 1, 0, w - 1, h - 1, c);
-    raster.operateLine(image, .subtract, 1, h - 2, w - 2, h - 2, c);
-    raster.drawLine(image, 0, h - 1, w - 1, h - 1, Color.rgb(0, 0, 0));
+    band(image, .subtract, w - t, 0, w, h, c);
+    band(image, .subtract, t, h - 2 * t, w - t, h - t, c);
+    band(image, .normal, 0, h - t, w, h, Color.rgb(0, 0, 0));
 }
 
 fn style(d: defaults.GradientDirection) raster.GradientStyle {

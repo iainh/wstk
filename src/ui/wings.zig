@@ -257,47 +257,6 @@ pub fn grip(cv: Canvas, pal: *const Palette, r: Rect, axis: Axis, lines: i32) vo
     }
 }
 
-/// A canvas for the part of `cv` at `r`: drawing outside it is dropped.
-/// Paint into the returned canvas, then `commit` it. It copies the pixels
-/// twice; `Canvas.view` copies nothing and suits painters that draw only
-/// through the canvas, but not ones that index its pixels themselves.
-pub const Sub = struct {
-    gpa: Allocator,
-    parent: Canvas,
-    r: Rect,
-    cv: Canvas,
-
-    pub fn begin(gpa: Allocator, parent: Canvas, r: Rect) Allocator.Error!Sub {
-        const w: u32 = @intCast(@max(r.w, 1));
-        const h: u32 = @intCast(@max(r.h, 1));
-        const px = try gpa.alloc(u8, @as(usize, w) * h * 4);
-        // Text goes to the parent's log, if any, clipped to the widget.
-        var cv: Canvas = .{ .width = w, .height = h, .pixels = px, .log = parent.log, .log_x = parent.log_x + parent.origin_x + r.x, .log_y = parent.log_y + parent.origin_y + r.y };
-        if (parent.clip) |k| cv.clip = .{ .x0 = k.x0 - r.x, .y0 = k.y0 - r.y, .x1 = k.x1 - r.x, .y1 = k.y1 - r.y };
-        cv = cv.clipped(0, 0, @intCast(w), @intCast(h));
-        // Start from what is there (XClearWindow repaints the parent's
-        // background; widgets that need it fill their own).
-        var y: i32 = 0;
-        while (y < h) : (y += 1) {
-            var x: i32 = 0;
-            while (x < w) : (x += 1) {
-                put(cv, x, y, get(parent, r.x + x, r.y + y));
-            }
-        }
-        return .{ .gpa = gpa, .parent = parent, .r = r, .cv = cv };
-    }
-
-    pub fn commit(s: Sub) void {
-        defer s.gpa.free(s.cv.pixels);
-        if (s.r.w <= 0 or s.r.h <= 0) return;
-        var y: i32 = 0;
-        while (y < s.r.h) : (y += 1) {
-            var x: i32 = 0;
-            while (x < s.r.w) : (x += 1) put(s.parent, s.r.x + x, s.r.y + y, get(s.cv, x, y));
-        }
-    }
-};
-
 // ---- pixmaps, fonts and the screen ----
 
 pub const Pixmap = @import("Pixmap.zig");

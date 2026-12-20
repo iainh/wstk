@@ -139,6 +139,12 @@ event: Event = .none,
 surface: ?Surface = null,
 /// Where the pointer is.
 pointer: Point = .{ .x = -1, .y = -1 },
+/// Device pixels per logical pixel of the window last painted: ask for
+/// icons, pictures and thumbnails `devicePixels` big so they stay sharp.
+scale: f32 = 1,
+/// Whether the pointer was over the widget held down when it was last
+/// drawn: a held button changes only when the pointer crosses its edge.
+active_inside: bool = false,
 /// The pointer's shape the pass asks for: the default unless a widget
 /// under the pointer, or one being dragged, sets another. A text field
 /// asks for `text` on its own; a program may set any shape, such as
@@ -280,6 +286,12 @@ pub fn layout(ui: *Context, area: Rect, o: Layout.Options) Allocator.Error!Layou
     return l;
 }
 
+/// `logical` pixels at the window's scale: the size to load an icon or
+/// a picture at to draw it `logical` pixels big.
+pub fn devicePixels(ui: *const Context, logical: u32) u32 {
+    return @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(logical)) * ui.scale))));
+}
+
 /// `s`'s width in `f`, else the system font.
 pub fn textWidth(ui: *const Context, f: ?*font.WMFont, s: []const u8) i32 {
     return wings.textWidth(f orelse ui.theme.fonts.normal, s);
@@ -356,7 +368,10 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     ui.surface = surface;
     ui.measuring = false;
     ui.measured = .{};
-    if (surface) |sf| ui.window_height = @intFromFloat(@as(f32, @floatFromInt(sf.canvas.height)) / sf.canvas.scale);
+    if (surface) |sf| {
+        ui.window_height = @intFromFloat(@as(f32, @floatFromInt(sf.canvas.height)) / sf.canvas.scale);
+        ui.scale = sf.canvas.scale;
+    }
     ui.double_click = false;
     ui.cursor = .default;
     ui.hover_clip = null;
@@ -465,6 +480,7 @@ fn pressOn(ui: *Context, id: Id, r: Rect) bool {
     if (p.button != c.BTN_LEFT or !r.contains(ui.pointer)) return false;
     ui.event = .none;
     ui.active = id;
+    ui.active_inside = true;
     ui.press = ui.pointer;
     const again = ui.last_click_id == id and p.time -% ui.last_click_time < 400;
     ui.clicks = if (again) ui.clicks + 1 else 1;
@@ -539,7 +555,10 @@ pub fn button(ui: *Context, id: Id, r: Rect, label_text: []const u8, o: ButtonOp
     } else if (enabled) {
         _ = ui.pressOn(id, r);
         if (ui.releaseOf(id)) clicked = r.contains(ui.pointer);
-        if (ui.active == id and ui.event == .motion) ui.changed = true;
+        if (ui.active == id and ui.event == .motion and r.contains(ui.pointer) != ui.active_inside) {
+            ui.active_inside = !ui.active_inside;
+            ui.changed = true;
+        }
     }
     if (ui.painting()) {
         look.button(ui.canvas(), &ui.theme, r, .{ .enabled = enabled, .pressed = ui.pushed(id, r) }, label_text);
@@ -702,8 +721,9 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOpt
         }
     }
     if (ui.active == id and ui.event == .motion) {
+        const was = .{ t.cursor, t.anchor, t.view_position };
         t.drag(ui.pointer.x - r.x);
-        ui.changed = true;
+        if (!std.meta.eql(was, .{ t.cursor, t.anchor, t.view_position })) ui.changed = true;
     }
     _ = ui.releaseOf(id);
     // An I-beam over the field, and while a selection is dragged.
@@ -1005,8 +1025,9 @@ pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, o: ScrollerOptions) 
         }
         if (ui.active == id and ui.event == .motion and span > 0) {
             const pos = std.math.clamp(ui.pointer.y - ui.press.y - p.trough.y, 0, span);
+            const was = top.*;
             top.* = @intCast(@divTrunc(pos * @as(i32, @intCast(max_top)) + @divTrunc(span, 2), span));
-            ui.changed = true;
+            if (top.* != was) ui.changed = true;
         }
     }
     inline for (.{ id, id.child(.less), id.child(.more), id.child(.trough) }) |part| _ = ui.releaseOf(part);

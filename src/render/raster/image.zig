@@ -553,16 +553,36 @@ pub const Bevel = enum(i32) { sunken = -1, none = 0, raised = 1, raised2 = 2, ra
 /// RBevelImage. The lines use colours with alpha 0, so on RGBA images the
 /// edges become fully transparent, as in C.
 pub fn bevelImage(image: *Image, bevel: Bevel) void {
-    if (image.width < 3 or image.height < 3) return;
+    bevelImageThick(image, bevel, 1);
+}
+
+/// `bevelImage` with each of its lines `t` pixels thick, for an image
+/// rendered at `t` times its logical size: every line keeps its place
+/// counted from the edges, in bands of `t`.
+pub fn bevelImageThick(image: *Image, bevel: Bevel, t: i32) void {
     const w: i32 = @intCast(image.width);
     const h: i32 = @intCast(image.height);
-    const t = @backingInt(bevel);
-    if (t > 0) {
+    if (w < 3 * t or h < 3 * t) return;
+    const kind = @backingInt(bevel);
+    // The pixels from (x0, y0) up to (x1, y1), as one line of the bevel.
+    const band = struct {
+        fn f(img: *Image, op: draw.PixelOperation, x0: i32, y0: i32, x1: i32, y1: i32, col: Color) void {
+            if (x1 <= x0 or y1 <= y0) return;
+            draw.operateRectangle(img, op, x0, y0, x1 - 1, y1 - 1, col);
+        }
+    }.f;
+    if (kind > 0) {
         var cdelta = Color{ .red = 80, .green = 80, .blue = 80, .alpha = 0 };
-        draw.operateLine(image, .add, 0, 0, w - 1, 0, cdelta);
-        if (bevel == .raised3 and w > 3) draw.operateLine(image, .add, 1, 1, w - 3, 1, cdelta);
-        draw.operateLine(image, .add, 0, 1, 0, h - 1, cdelta);
-        if (bevel == .raised3 and h > 3) draw.operateLine(image, .add, 1, 2, 1, h - 3, cdelta);
+        band(image, .add, 0, 0, w, t, cdelta);
+        if (bevel == .raised3 and w > 3 * t) band(image, .add, t, t, w - 2 * t, 2 * t, cdelta);
+        band(image, .add, 0, t, t, h, cdelta);
+        if (bevel == .raised3 and h > 3 * t) {
+            // From the third row to the third from the bottom; a line
+            // drawn backwards when there are fewer rows, as in C.
+            const y0 = 2 * t;
+            const y1 = h - 2 * t;
+            if (y1 > y0) band(image, .add, t, y0, 2 * t, y1, cdelta) else band(image, .add, t, y1 - t, 2 * t, y0 + t, cdelta);
+        }
 
         const black = Color{ .alpha = 255 };
         cdelta.red = 40;
@@ -570,22 +590,22 @@ pub fn bevelImage(image: *Image, bevel: Bevel) void {
         cdelta.blue = 40;
         const two = bevel == .raised2 or bevel == .raised3;
         if (two) {
-            draw.operateLine(image, .subtract, 0, h - 2, w - 3, h - 2, cdelta);
-            draw.drawLine(image, 0, h - 1, w - 1, h - 1, black);
-            draw.operateLine(image, .subtract, w - 2, 0, w - 2, h - 2, cdelta);
-            draw.drawLine(image, w - 1, 0, w - 1, h - 2, black);
+            band(image, .subtract, 0, h - 2 * t, w - 2 * t, h - t, cdelta);
+            band(image, .normal, 0, h - t, w, h, black);
+            band(image, .subtract, w - 2 * t, 0, w - t, h - t, cdelta);
+            band(image, .normal, w - t, 0, w, h - t, black);
         } else {
-            draw.operateLine(image, .subtract, 0, h - 1, w - 1, h - 1, cdelta);
-            draw.operateLine(image, .subtract, w - 1, 0, w - 1, h - 2, cdelta);
+            band(image, .subtract, 0, h - t, w, h, cdelta);
+            band(image, .subtract, w - t, 0, w, h - t, cdelta);
         }
     } else {
         var cdelta = Color{ .red = 40, .green = 40, .blue = 40, .alpha = 0 };
-        draw.operateLine(image, .subtract, 0, 0, w - 1, 0, cdelta);
-        draw.operateLine(image, .subtract, 0, 1, 0, h - 1, cdelta);
+        band(image, .subtract, 0, 0, w, t, cdelta);
+        band(image, .subtract, 0, t, t, h, cdelta);
         cdelta.red = 80;
         cdelta.green = 80;
         cdelta.blue = 80;
-        draw.operateLine(image, .add, 0, h - 1, w - 1, h - 1, cdelta);
-        draw.operateLine(image, .add, w - 1, 0, w - 1, h - 2, cdelta);
+        band(image, .add, 0, h - t, w, h, cdelta);
+        band(image, .add, w - t, 0, w, h - t, cdelta);
     }
 }

@@ -31,6 +31,7 @@ pub const fillImage = image.fillImage;
 pub const clearImage = image.clearImage;
 pub const lightImage = image.lightImage;
 pub const bevelImage = image.bevelImage;
+pub const bevelImageThick = image.bevelImageThick;
 pub const toCanvas = image.toCanvas;
 
 pub const PixelOperation = draw.PixelOperation;
@@ -54,6 +55,8 @@ pub const GradientStyle = gradient.GradientStyle;
 pub const renderGradient = gradient.renderGradient;
 pub const renderMultiGradient = gradient.renderMultiGradient;
 pub const renderInterwovenGradient = gradient.renderInterwovenGradient;
+
+pub const ImageCache = @import("raster/cache.zig");
 
 pub const ScalingFilter = scale.ScalingFilter;
 pub const scaleImage = scale.scaleImage;

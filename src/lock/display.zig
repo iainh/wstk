@@ -459,12 +459,18 @@ pub const Display = struct {
         std.debug.assert(watches.len + 2 <= fds.len);
         while (d.running) {
             if (d.finished) return .finished;
+            var painted = false;
             for (d.outputs.items) |o| {
                 if (!o.configured) continue;
                 if (o.back_dirty) d.drawBackground(o);
-                if (o.dirty and o.shown and d.panelVisible()) d.paintPanel(o);
+                if (o.dirty and o.shown and d.panelVisible()) {
+                    d.paintPanel(o);
+                    painted = true;
+                }
             }
-            d.images.sweep();
+            // Only after a paint: a pass that drew nothing, such as for
+            // pointer motion, would count every picture as unused.
+            if (painted) d.images.sweep();
             while (c.wl_display_prepare_read(d.display) != 0) {
                 if (c.wl_display_dispatch_pending(d.display) < 0) return .disconnected;
             }

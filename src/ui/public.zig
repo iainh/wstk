@@ -51,7 +51,6 @@ pub const fit = widgets.fit;
 // Canvas's own methods draw pixels (fill, outline, gradient, text);
 // look draws the shapes controls are made of.
 
-pub const Sub = wings.Sub;
 /// `text` in `f` from (x, y), `width` wide and aligned in it, over as
 /// many lines as it needs when `wrap`: a paragraph drawn without a
 /// theme, such as a note in an empty folder.

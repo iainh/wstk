@@ -29,9 +29,6 @@ hidden: bool = false,
 /// WMSetTextFieldSecure: each character is drawn as an asterisk, and
 /// the text cannot be copied or cut.
 secure: bool = false,
-/// The scale of the output it was last drawn on, which `look.textField`
-/// sets: clicks and scrolling measure the text as it was drawn there.
-scale: f32 = 1,
 /// How the keys and clicks move the cursor and select.
 editing: Editing = .wings,
 /// In standard editing, what a drag after the press selects by: a
@@ -219,8 +216,7 @@ pub fn widthFrom(t: *const TextField, start: usize, end: usize) i32 {
 }
 
 /// The width of the text from `start` to `end` in logical pixels, as it
-/// is drawn: on a scaled output, as the font at that scale lays it out,
-/// which can differ from the 1x font by a pixel or more.
+/// is drawn at any scale.
 pub fn advance(t: *const TextField, start: usize, end: usize) f32 {
     if (t.secure) return @as(f32, @floatFromInt(charCount(t.text.items[start..end]))) * t.measure(t.mask());
     var buf: [256]u8 = undefined;
@@ -228,10 +224,6 @@ pub fn advance(t: *const TextField, start: usize, end: usize) f32 {
 }
 
 fn measure(t: *const TextField, s: []const u8) f32 {
-    if (t.scale != 1) if (t.font.scaled(t.scale)) |sf| {
-        const e = sf.textExtentsUtf8(s) catch return 0;
-        return @as(f32, @floatFromInt(e.x_off)) / t.scale;
-    } else |_| {};
     return @floatFromInt(textWidth(t.font, s));
 }
 
@@ -908,7 +900,6 @@ test "on a scaled output the selection and cursor sit on the glyphs, drawn once"
         var p = try Paint.init(test_gpa, 200, 20, 2, &cache);
         defer p.deinit();
         @import("look.zig").textField(p.canvas(), &.default, t, .{ .focused = i == 2 });
-        p.flush(null);
         shot.* = try test_gpa.alloc(u8, @as(usize, p.deviceWidth()) * p.deviceHeight() * 4);
         p.output(shot.*);
     }
@@ -920,12 +911,11 @@ test "on a scaled output the selection and cursor sit on the glyphs, drawn once"
     }.at;
     const sel: [3]u8 = .{ selection_back.r, selection_back.g, selection_back.b };
     const paper: [3]u8 = .{ 0xff, 0xff, 0xff };
-    // Where the glyphs end, as the font at twice the size lays them out.
-    const sf = try tf.f.scaled(2);
+    // Where the glyphs end: where the 1x font puts them, twice as far.
     const ox = 2 * (t.offsetWidth() + 1);
-    const left = ox + (try sf.textExtentsUtf8("aaaa ")).x_off;
-    const right = ox + (try sf.textExtentsUtf8("aaaa bbbb")).x_off;
-    const cursor = ox + (try sf.textExtentsUtf8("aaaa")).x_off;
+    const left = ox + 2 * try tf.f.widthOfString("aaaa ");
+    const right = ox + 2 * try tf.f.widthOfString("aaaa bbbb");
+    const cursor = ox + 2 * try tf.f.widthOfString("aaaa");
     // The bottom row of the text, where no glyph has ink.
     const yb = 2 * (t.offsetWidth() + @as(i32, @intCast(t.font.height))) - 1;
     try std.testing.expectEqual(paper, px(shots[1], left - 1, yb));
