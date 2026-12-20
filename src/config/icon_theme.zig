@@ -114,9 +114,10 @@ pub const Lookup = struct {
                 const d = t.dirs.items[h.dir];
                 var dist = d.distance(px);
                 // Icons drawn for a bigger scale are drawn for a smaller
-                // size: they look crude enlarged. Pixels come from the
-                // size asked for, so unscaled directories come first.
-                if (d.scale != 1) dist +|= 1000;
+                // size, with less detail: of two equally near, the
+                // unscaled one. But one with the pixels asked for beats
+                // a smaller one that would have to be enlarged.
+                dist = dist *| 2 +| @intFromBool(d.scale != 1);
                 // Equally far: a vector icon, then a bigger one.
                 if (h.ext != .svg) dist = dist *| 2 +| 1;
                 if (dist < best_d or (dist == best_d and best != null and d.size > t.dirs.items[best.?.dir].size)) {
@@ -255,9 +256,13 @@ test "icons come from the theme, then the themes it inherits, then hicolor" {
     const index =
         \\[Icon Theme]
         \\Inherits={s}
-        \\Directories=16x16/apps,48x48/apps
+        \\Directories=16x16/apps,16x16@2/apps,48x48/apps
         \\[16x16/apps]
         \\Size=16
+        \\Type=Fixed
+        \\[16x16@2/apps]
+        \\Size=16
+        \\Scale=2
         \\Type=Fixed
         \\[48x48/apps]
         \\Size=48
@@ -268,6 +273,7 @@ test "icons come from the theme, then the themes it inherits, then hicolor" {
     var ibuf: [512]u8 = undefined;
     for ([_][2][]const u8{ .{ "Mine", "Base" }, .{ "Base", "hicolor" }, .{ "hicolor", "" } }) |th| {
         try tmp.dir.createDirPath(io, try std.fmt.bufPrint(&buf, "icons/{s}/16x16/apps", .{th[0]}));
+        try tmp.dir.createDirPath(io, try std.fmt.bufPrint(&buf, "icons/{s}/16x16@2/apps", .{th[0]}));
         try tmp.dir.createDirPath(io, try std.fmt.bufPrint(&buf, "icons/{s}/48x48/apps", .{th[0]}));
         try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&buf, "icons/{s}/index.theme", .{th[0]}), .data = try std.fmt.bufPrint(&ibuf, index, .{th[1]}) });
     }
@@ -275,6 +281,8 @@ test "icons come from the theme, then the themes it inherits, then hicolor" {
         "Mine/16x16/apps/both.png", "Mine/48x48/apps/both.png", // the theme's own, at each size
         "Base/48x48/apps/both.svg", "Base/48x48/apps/inherited.png", // its parent's
         "hicolor/16x16/apps/inherited.png", "hicolor/16x16/apps/last.png",
+        "Mine/16x16/apps/sharp.png", "Mine/16x16@2/apps/sharp.png", // a 2x copy
+        "Mine/48x48/apps/sharp.png",
     }) |f| try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&buf, "icons/{s}", .{f}), .data = "" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", t.allocator);
     defer t.allocator.free(root);
@@ -299,6 +307,10 @@ test "icons come from the theme, then the themes it inherits, then hicolor" {
     try t.expectEqualStrings("Base/48x48/apps/inherited.png", tail(l.find("inherited", 16, &out), root));
     try t.expectEqualStrings("hicolor/16x16/apps/last.png", tail(l.find("last", 48, &out), root));
     try t.expect(l.find("missing", 48, &out) == null);
+    // 32 device pixels: the icon drawn at 2x, not 16 pixels enlarged.
+    try t.expectEqualStrings("Mine/16x16@2/apps/sharp.png", tail(l.find("sharp", 32, &out), root));
+    // 16: the one drawn for that size, not the 2x one shrunk.
+    try t.expectEqualStrings("Mine/16x16/apps/sharp.png", tail(l.find("sharp", 16, &out), root));
 }
 
 test "the user's icon theme: GTK 4's, then GTK 3's, then KDE's" {
