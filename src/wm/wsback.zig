@@ -16,13 +16,26 @@ const Allocator = std.mem.Allocator;
 pub const Rect = struct { x: i32, y: i32, width: i32, height: i32 };
 
 pub const Screen = struct {
+    /// The size in device pixels.
     width: u32,
     height: u32,
-    /// The Xinerama heads; the scaled pixmap textures are drawn on each.
+    /// The Xinerama heads, in device pixels; the scaled pixmap textures
+    /// are drawn on each.
     heads: []const Rect,
     /// SmoothWorkspaceBack (wmsetbg -S).
     smooth: bool,
     loader: texture.ImageLoader,
+    /// Device pixels per logical pixel: a picture shown at its own size,
+    /// centred or tiled, is drawn this much bigger.
+    scale: f32 = 1,
+
+    /// `img` at the size it shows at: itself at scale 1.
+    fn ownSize(scr: Screen, img: *Image) !*Image {
+        if (scr.scale == 1) return img.retain();
+        const w: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(img.width)) * scr.scale))));
+        const h: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(img.height)) * scr.scale))));
+        return raster.smoothScaleImage(img, w, h, .mitchell);
+    }
 };
 
 /// The screen's pixels for the texture `spec`, an RGB image to stretch
@@ -127,14 +140,18 @@ fn parse(gpa: Allocator, spec: *const PropList, scr: Screen) !?*Image {
         return try raster.renderMultiGradient(gpa, size[0], size[1], colors.items, style);
     }
     if (eq(kind, "cpixmap") or eq(kind, "spixmap") or eq(kind, "fpixmap") or eq(kind, "mpixmap") or eq(kind, "tpixmap")) {
-        const image = scr.loader.load(scr.loader.ctx, gpa, str(spec, 1) orelse return null) orelse return null;
+        const loaded = scr.loader.load(scr.loader.ctx, gpa, str(spec, 1) orelse return null) orelse return null;
+        defer loaded.release();
+        const mode = std.ascii.toUpper(kind[0]);
+        // Centred and tiled pictures keep their size; the others are
+        // scaled to the head from the file's pixels.
+        const image = if (mode == 'C' or mode == 'T') try scr.ownSize(loaded) else loaded.retain();
         defer image.release();
         const back = color(spec, 2) orelse return null;
         // "for images with a transparent color": wmsetbg tests one byte,
         // the first pixel's alpha, and combines with black, since
         // XAllocColor succeeded.
         if (image.hasAlpha() and image.data[3] != 0) raster.combineImageWithColor(image, Color.rgb(0, 0, 0));
-        const mode = std.ascii.toUpper(kind[0]);
         if (mode == 'T') return try opaqueCopy(image);
         const canvas = try Image.create(gpa, scr.width, scr.height, false);
         errdefer canvas.release();
@@ -150,7 +167,9 @@ fn parse(gpa: Allocator, spec: *const PropList, scr: Screen) !?*Image {
         if (opaq < 0 or opaq > 255) opaq = 128;
         const from = color(spec, 3) orelse return null;
         const to = color(spec, 4) orelse return null;
-        const image = scr.loader.load(scr.loader.ctx, gpa, file) orelse return null;
+        const loaded = scr.loader.load(scr.loader.ctx, gpa, file) orelse return null;
+        defer loaded.release();
+        const image = try scr.ownSize(loaded);
         defer image.release();
         const style = gradientStyle(kind[1]);
         const size: [2]u32 = switch (style) {
