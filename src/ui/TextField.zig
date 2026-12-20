@@ -32,6 +32,28 @@ secure: bool = false,
 /// The scale of the output it was last drawn on, which `look.textField`
 /// sets: clicks and scrolling measure the text as it was drawn there.
 scale: f32 = 1,
+/// How the keys and clicks move the cursor and select.
+editing: Editing = .wings,
+/// In standard editing, what a drag after the press selects by: a
+/// character, or after a double click a word, or after a triple click
+/// nothing more, as it is all selected.
+drag_by: enum { char, word, all } = .char,
+/// The word a double click selected, which a drag grows from.
+origin: Range = .{ .start = 0, .end = 0 },
+
+pub const Editing = enum {
+    /// As WINGs does: words end only at spaces, and Left or Right moves
+    /// on from the cursor, ending a selection there.
+    wings,
+    /// As GTK's fields and web browsers' address fields do: Left and
+    /// Right end a selection at its start or end; words stop at
+    /// punctuation too, so the cursor stops at each part of an address
+    /// or path; Control with Home and End goes to the ends, and with
+    /// Backspace and Delete deletes a word; a double click selects the
+    /// word under the pointer and a drag after it more words, and Shift
+    /// with a click extends the selection to take it in.
+    standard,
+};
 
 pub fn init(f: *WMFont, rect: Rect) TextField {
     return .{ .rect = rect, .font = f };
@@ -77,7 +99,21 @@ pub fn select(t: *TextField, start: usize, end: usize) void {
 /// the word around the selection, else the whole text.
 pub fn selectClicks(t: *TextField, clicks: u32) void {
     const items = t.text.items;
+    t.drag_by = if (clicks >= 3) .all else .word;
     if (clicks >= 3) return t.select(0, items.len);
+    if (t.editing == .standard) {
+        defer t.origin = t.selection();
+        // The run of word characters, spaces or punctuation the selection
+        // starts in, or at the end, the one before it.
+        const s = t.selection();
+        if (items.len == 0) return;
+        const kind = kindOf(items[@min(s.start, items.len - 1)]);
+        var start = s.start;
+        while (start > 0 and kindOf(items[start - 1]) == kind) start -= 1;
+        var end = s.end;
+        while (end < items.len and kindOf(items[end]) == kind) end += 1;
+        return t.select(start, end);
+    }
     // The word: back from the selection's start to a space or tab,
     // then on to the next one.
     var p: isize = @intCast(@min(t.anchor, items.len));
@@ -96,6 +132,47 @@ pub fn selectClicks(t: *TextField, clicks: u32) void {
 pub fn press(t: *TextField, x: i32) void {
     t.cursor = t.pointToCursor(x);
     t.anchor = t.cursor;
+    t.drag_by = .char;
+}
+
+/// A Shift-Button1 press `x` pixels into the field, as GTK takes it: the
+/// selection grows to take the place in, the cursor there; a place
+/// inside it keeps its larger part.
+pub fn extend(t: *TextField, x: i32) void {
+    const p = t.pointToCursor(x);
+    const s = t.selection();
+    t.drag_by = .char;
+    if (p > s.start and p < s.end) {
+        t.anchor = if (p - s.start > s.end - p) s.start else s.end;
+    } else t.anchor = if (p <= s.start) s.end else s.start;
+    t.cursor = p;
+}
+
+const Kind = enum { word, space, punctuation };
+
+/// What a byte is part of. Every byte of a character past ASCII is part
+/// of a word, so a word never ends inside one.
+fn kindOf(ch: u8) Kind {
+    if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch >= 0x80) return .word;
+    return if (ch == ' ' or ch == '\t') .space else .punctuation;
+}
+
+/// The start of the word at or before `pos`, back over the spaces and
+/// punctuation before `pos` first.
+fn wordStart(s: []const u8, pos: usize) usize {
+    var i = pos;
+    while (i > 0 and kindOf(s[i - 1]) != .word) i -= 1;
+    while (i > 0 and kindOf(s[i - 1]) == .word) i -= 1;
+    return i;
+}
+
+/// The end of the word at or after `pos`, on over the spaces and
+/// punctuation after `pos` first.
+fn wordEnd(s: []const u8, pos: usize) usize {
+    var i = pos;
+    while (i < s.len and kindOf(s[i]) != .word) i += 1;
+    while (i < s.len and kindOf(s[i]) == .word) i += 1;
+    return i;
 }
 
 /// Motion with Button1 held, `x` pixels into the field (outside it
@@ -109,7 +186,26 @@ pub fn drag(t: *TextField, x: i32) void {
     } else if (t.view_position > 0 and x < 0) {
         t.view_position -= charBackward(items, t.view_position);
     }
-    t.cursor = t.pointToCursor(x);
+    const p = t.pointToCursor(x);
+    if (t.editing != .standard or t.drag_by == .char) {
+        t.cursor = p;
+        return;
+    }
+    if (t.drag_by == .all or items.len == 0) return;
+    // After a double click, as GTK does: whole words, from the one
+    // clicked to the one under the pointer.
+    const kind = kindOf(items[@min(p, items.len - 1)]);
+    var start = p;
+    while (start > 0 and kindOf(items[start - 1]) == kind) start -= 1;
+    var end = p;
+    while (end < items.len and kindOf(items[end]) == kind) end += 1;
+    if (start < t.origin.start) {
+        t.anchor = t.origin.end;
+        t.cursor = start;
+    } else {
+        t.anchor = t.origin.start;
+        t.cursor = @max(end, t.origin.end);
+    }
 }
 
 fn usableWidth(t: *const TextField) i32 {
@@ -184,6 +280,11 @@ fn scrollToEnd(t: *TextField) void {
     const len = t.text.items.len;
     while (t.view_position < len and t.widthFrom(t.view_position, len) > t.usableWidth())
         t.view_position += charForward(t.text.items, t.view_position, len);
+}
+
+/// Scrolls left or right until the cursor is in view.
+fn reveal(t: *TextField) void {
+    if (t.cursor < t.view_position) t.view_position = t.cursor else t.scrollToCursor();
 }
 
 /// Scrolls right until the cursor is in view.
@@ -300,6 +401,7 @@ pub const KeyResult = enum { ignored, handled, copy, cut, paste };
 /// clipboard keys; these are the usual Control-A, C, X and V, and
 /// Control-Insert, Shift-Insert and Shift-Delete.
 pub fn key(t: *TextField, gpa: Allocator, k: Key, mods: Mods) Allocator.Error!KeyResult {
+    if (t.editing == .standard) if (t.standardKey(k, mods)) |r| return r;
     const items = t.text.items;
     const modified = mods.shift or mods.ctrl;
     var keep = false;
@@ -393,6 +495,43 @@ pub fn key(t: *TextField, gpa: Allocator, k: Key, mods: Mods) Allocator.Error!Ke
     return .handled;
 }
 
+/// The keys `Editing.standard` takes its own way, or null for the rest.
+fn standardKey(t: *TextField, k: Key, mods: Mods) ?KeyResult {
+    const items = t.text.items;
+    const s = t.selection();
+    switch (k) {
+        .left => if (!mods.shift and !mods.ctrl and s.end > s.start) {
+            t.cursor = s.start;
+        } else if (mods.ctrl) {
+            t.cursor = wordStart(items, t.cursor);
+        } else {
+            t.cursor -= charBackward(items, t.cursor);
+        },
+        .right => if (!mods.shift and !mods.ctrl and s.end > s.start) {
+            t.cursor = s.end;
+        } else if (mods.ctrl) {
+            t.cursor = wordEnd(items, t.cursor);
+        } else if (t.cursor < items.len) {
+            t.cursor += charForward(items, t.cursor, items.len);
+        },
+        .home => t.cursor = 0,
+        .end => t.cursor = items.len,
+        .backspace, .delete => {
+            if (!mods.ctrl or mods.shift) return null;
+            if (s.end > s.start) {
+                t.delete(s.start, s.end - s.start);
+            } else if (k == .backspace) {
+                const w = wordStart(items, t.cursor);
+                t.delete(w, t.cursor - w);
+            } else t.delete(t.cursor, wordEnd(items, t.cursor) - t.cursor);
+            return .handled;
+        },
+        else => return null,
+    }
+    if (!mods.shift) t.anchor = t.cursor;
+    t.reveal();
+    return .handled;
+}
 
 const test_gpa = std.testing.allocator;
 
@@ -557,6 +696,122 @@ test "double and triple clicks select the word and the whole field" {
     try std.testing.expectEqualStrings("foo-bar", t.selectedText());
     t.selectClicks(3);
     try std.testing.expectEqualStrings("run foo-bar baz", t.selectedText());
+}
+
+test "standard editing ends a selection at its edge, and stops at punctuation" {
+    var tf: TestField = undefined;
+    try tf.init(1000, "https://example.org/a_b/x");
+    defer tf.deinit();
+    const t = &tf.t;
+    t.editing = .standard;
+    // Left and Right end a selection at its start and end, whichever
+    // end the cursor is at.
+    t.select(25, 8);
+    _ = try t.key(test_gpa, .left, .{});
+    try std.testing.expectEqual(8, t.cursor);
+    try std.testing.expectEqualStrings("", t.selectedText());
+    t.select(25, 8);
+    _ = try t.key(test_gpa, .right, .{});
+    try std.testing.expectEqual(25, t.cursor);
+    // Without a selection, a character at a time.
+    _ = try t.key(test_gpa, .left, .{});
+    try std.testing.expectEqual(24, t.cursor);
+    // Control-Left: to the start of "x", then over "/" to "a_b", then
+    // over "/" to "org", then "." to "example".
+    t.setCursor(25);
+    _ = try t.key(test_gpa, .left, ctrl);
+    try std.testing.expectEqual(24, t.cursor);
+    _ = try t.key(test_gpa, .left, ctrl);
+    try std.testing.expectEqual(20, t.cursor);
+    _ = try t.key(test_gpa, .left, ctrl);
+    try std.testing.expectEqual(16, t.cursor);
+    _ = try t.key(test_gpa, .left, .{ .ctrl = true, .shift = true });
+    try std.testing.expectEqualStrings("example.", t.selectedText());
+    // Control-Right from "https": to its end, then to the end of
+    // "example" past "://".
+    t.setCursor(0);
+    _ = try t.key(test_gpa, .right, ctrl);
+    try std.testing.expectEqual(5, t.cursor);
+    _ = try t.key(test_gpa, .right, ctrl);
+    try std.testing.expectEqual(15, t.cursor);
+    // Control-End and Control-Home go to the ends; with Shift, select.
+    _ = try t.key(test_gpa, .end, .{ .ctrl = true, .shift = true });
+    try std.testing.expectEqualStrings(".org/a_b/x", t.selectedText());
+    _ = try t.key(test_gpa, .home, ctrl);
+    try std.testing.expectEqual(0, t.cursor);
+    try std.testing.expectEqualStrings("", t.selectedText());
+}
+
+test "standard editing deletes a word with Control, and a double click selects one" {
+    var tf: TestField = undefined;
+    try tf.init(1000, "example.org/caf\xc3\xa9 bar");
+    defer tf.deinit();
+    const t = &tf.t;
+    t.editing = .standard;
+    // Control-Backspace takes "bar", then " " and "café".
+    _ = try t.key(test_gpa, .backspace, ctrl);
+    try std.testing.expectEqualStrings("example.org/caf\xc3\xa9 ", t.text.items);
+    _ = try t.key(test_gpa, .backspace, ctrl);
+    try std.testing.expectEqualStrings("example.org/", t.text.items);
+    // Control-Delete from the start takes "example", leaving ".".
+    t.setCursor(0);
+    _ = try t.key(test_gpa, .delete, ctrl);
+    try std.testing.expectEqualStrings(".org/", t.text.items);
+    // A selection goes whole.
+    t.select(1, 4);
+    _ = try t.key(test_gpa, .delete, ctrl);
+    try std.testing.expectEqualStrings("./", t.text.items);
+    // A double click on "org" takes it, on "://" the punctuation, and
+    // past the end the last word.
+    try t.setText(test_gpa, "https://example.org/page");
+    t.setCursor(17);
+    t.selectClicks(2);
+    try std.testing.expectEqualStrings("org", t.selectedText());
+    t.setCursor(6);
+    t.selectClicks(2);
+    try std.testing.expectEqualStrings("://", t.selectedText());
+    t.setCursor(24);
+    t.selectClicks(2);
+    try std.testing.expectEqualStrings("page", t.selectedText());
+}
+
+test "standard editing extends with Shift and drags by words as GTK does" {
+    var tf: TestField = undefined;
+    try tf.init(1000, "https://example.org/page/two");
+    defer tf.deinit();
+    const t = &tf.t;
+    t.editing = .standard;
+    const x = struct {
+        fn at(f: *const TextField, i: usize) i32 {
+            return f.offsetWidth() + 1 + f.widthFrom(0, i);
+        }
+    }.at;
+    // "org" selected, cursor at its end; Shift with a click before it
+    // takes in "example." and keeps "org", the cursor at the click.
+    t.select(16, 19);
+    t.extend(x(t, 8));
+    try std.testing.expectEqualStrings("example.org", t.selectedText());
+    try std.testing.expectEqual(8, t.cursor);
+    // After it, the same, from the far end.
+    t.extend(x(t, 24));
+    try std.testing.expectEqualStrings("example.org/page", t.selectedText());
+    // Inside, the larger part stays.
+    t.extend(x(t, 10));
+    try std.testing.expectEqualStrings("ample.org/page", t.selectedText());
+    // A double click on "page", then a drag onto "two" and back onto
+    // "org": whole words each time, keeping "page".
+    t.press(x(t, 21));
+    t.selectClicks(2);
+    try std.testing.expectEqualStrings("page", t.selectedText());
+    t.drag(x(t, 26));
+    try std.testing.expectEqualStrings("page/two", t.selectedText());
+    t.drag(x(t, 17));
+    try std.testing.expectEqualStrings("org/page", t.selectedText());
+    try std.testing.expectEqual(16, t.cursor);
+    // After a single click, a drag goes by characters.
+    t.press(x(t, 21));
+    t.drag(x(t, 23));
+    try std.testing.expectEqualStrings("ag", t.selectedText());
 }
 
 test "dragging past the right edge selects to the end and scrolls" {

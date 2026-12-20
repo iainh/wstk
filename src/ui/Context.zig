@@ -178,6 +178,12 @@ chosen: ?struct { id: Id, index: usize } = null,
 last_click_id: ?Id = null,
 last_click_time: u32 = 0,
 double_click: bool = false,
+/// How many presses in a row the last press made on its widget, each
+/// soon after the one before: 2 for a double click, 3 for a triple.
+clicks: u32 = 0,
+/// The widget that had the keyboard when this pass's press came, before
+/// the press took it away.
+focus_at_press: ?Id = null,
 /// Set by a widget when its state changed during an event pass in a
 /// way the paint must show.
 changed: bool = false,
@@ -404,6 +410,7 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     if (ui.event == .press) {
         // A press outside the focused field takes its focus away; the
         // field the press is on takes it back in the same pass.
+        ui.focus_at_press = ui.focus;
         ui.focus = null;
     }
 }
@@ -459,7 +466,9 @@ fn pressOn(ui: *Context, id: Id, r: Rect) bool {
     ui.event = .none;
     ui.active = id;
     ui.press = ui.pointer;
-    ui.double_click = ui.last_click_id == id and p.time -% ui.last_click_time < 400;
+    const again = ui.last_click_id == id and p.time -% ui.last_click_time < 400;
+    ui.clicks = if (again) ui.clicks + 1 else 1;
+    ui.double_click = again;
     ui.last_click_id = id;
     ui.last_click_time = p.time;
     ui.changed = true;
@@ -680,10 +689,17 @@ pub fn received(ui: *Context, data: []const u8) void {
 pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOptions) Allocator.Error!FieldResult {
     t.rect = r;
     var result: FieldResult = .none;
+    // Shift with a click in the field with the keyboard extends its
+    // selection, in standard editing.
+    const extend = t.editing == .standard and ui.focus_at_press == id and ui.event == .press and ui.event.press.mods.shift;
     if (ui.pressOn(id, r)) {
         ui.focus = id;
-        t.press(ui.pointer.x - r.x);
-        if (ui.double_click) t.selectClicks(2);
+        if (extend) {
+            t.extend(ui.pointer.x - r.x);
+        } else {
+            t.press(ui.pointer.x - r.x);
+            if (ui.clicks >= 2) t.selectClicks(ui.clicks);
+        }
     }
     if (ui.active == id and ui.event == .motion) {
         t.drag(ui.pointer.x - r.x);
@@ -1875,6 +1891,47 @@ test "a text field's clipboard keys copy, cut and paste through the context's cl
     try std.testing.expectEqualStrings("hello", board.text.items);
     try std.testing.expect(!ui.copySelection(&b, true));
     try std.testing.expectEqualStrings("hello", b.text.items);
+}
+
+test "a triple click selects the whole field, and Shift with a click extends the selection" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    var t = wings.TextField.init(ui.theme.fonts.normal, .{});
+    defer t.text.deinit(gpa);
+    t.editing = .standard;
+    try t.setText(gpa, "example.org/page");
+    const id: Id = .of("field", 0);
+    const Pass = struct {
+        fn click(u: *Context, f: *wings.TextField, x: i32, time: u32, mods: widgets.Mods) !void {
+            u.pointer = .{ .x = x, .y = 10 };
+            for ([_]Event{ .{ .press = .{ .button = c.BTN_LEFT, .time = time, .mods = mods } }, .{ .release = c.BTN_LEFT } }) |ev| {
+                u.begin(ev, null);
+                defer u.end();
+                _ = try u.textField(.of("field", 0), f, .{ .w = 400, .h = 20 }, .{});
+            }
+        }
+    };
+    // Over "org": one click puts the cursor there, two take the word,
+    // three the whole text.
+    const x = t.offsetWidth() + 1 + t.widthFrom(0, 9);
+    try Pass.click(&ui, &t, x, 1000, .{});
+    try std.testing.expectEqual(id, ui.focus.?);
+    try std.testing.expectEqualStrings("", t.selectedText());
+    try Pass.click(&ui, &t, x, 1100, .{});
+    try std.testing.expectEqualStrings("org", t.selectedText());
+    try Pass.click(&ui, &t, x, 1200, .{});
+    try std.testing.expectEqualStrings("example.org/page", t.selectedText());
+    // Later, a click before "page" and Shift with a click at the end.
+    try Pass.click(&ui, &t, t.offsetWidth() + 1 + t.widthFrom(0, 12), 5000, .{});
+    try Pass.click(&ui, &t, 399, 6000, .{ .shift = true });
+    try std.testing.expectEqualStrings("page", t.selectedText());
+    // In a WINGs field, Shift with a click starts afresh.
+    t.editing = .wings;
+    try Pass.click(&ui, &t, t.offsetWidth() + 1 + t.widthFrom(0, 12), 8000, .{ .shift = true });
+    try std.testing.expectEqualStrings("", t.selectedText());
 }
 
 test "a menu button is clicked on the press, and stays pushed while its menu is open" {

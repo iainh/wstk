@@ -42,7 +42,8 @@ pub const Mods = ui.Mods;
 pub const Input = union(enum) {
     motion: struct { x: i32, y: i32 },
     leave,
-    press: struct { x: i32, y: i32, button: u32, time: u32 },
+    /// `mods`: the modifier keys held as it was pressed.
+    press: struct { x: i32, y: i32, button: u32, time: u32, mods: Mods = .{} },
     release: struct { x: i32, y: i32, button: u32 },
     /// Wheel notches, positive downwards (or rightwards for `horizontal`).
     scroll: struct { x: i32, y: i32, steps: i32, horizontal: bool = false },
@@ -93,7 +94,7 @@ pub fn uiEvent(u: *ui.Context, ev: Input) ?ui.Event {
     }
     return switch (ev) {
         .motion, .leave => .motion,
-        .press => |p| .{ .press = .{ .button = p.button, .time = p.time } },
+        .press => |p| .{ .press = .{ .button = p.button, .time = p.time, .mods = p.mods } },
         .release => |r| .{ .release = r.button },
         .scroll => |s| .{ .scroll = s.steps },
         .key => |k| .{ .key = .{ .key = .fromKeysym(k.sym, k.utf8), .mods = k.mods } },
@@ -1790,7 +1791,7 @@ pub const Display = struct {
                 s.handler.close(s.handler.ctx);
                 break;
             };
-            d.send(d.pointer_focus, .{ .press = .{ .x = d.pointer_x, .y = d.pointer_y, .button = button, .time = time } });
+            d.send(d.pointer_focus, .{ .press = .{ .x = d.pointer_x, .y = d.pointer_y, .button = button, .time = time, .mods = d.mods } });
         } else {
             d.send(d.pointer_focus, .{ .release = .{ .x = d.pointer_x, .y = d.pointer_y, .button = button } });
         }

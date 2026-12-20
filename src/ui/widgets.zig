@@ -45,7 +45,8 @@ pub const Key = keys.Key;
 pub const Event = union(enum) {
     none,
     motion,
-    press: struct { button: u32, time: u32 },
+    /// `mods`: the modifier keys held, as for Shift with a click.
+    press: struct { button: u32, time: u32, mods: Mods = .{} },
     release: u32,
     scroll: i32,
     key: struct { key: Key, mods: Mods = .{} },
