@@ -53,8 +53,9 @@ pub const Target = struct {
 /// Builds a folder's entries in `arena`.
 pub const NavFn = *const fn (ctx: *anyopaque, arena: std.mem.Allocator, path: []const u8) []const Item;
 
-/// The most entries a menu shows at once; more scroll.
-const max_rows = 20;
+/// The most entries a menu shows at once, fewer on a screen without the
+/// room; more scroll.
+const max_rows = 30;
 const check_space = 16;
 const icon_px = 16;
 const arrow_space = 14;
@@ -259,7 +260,7 @@ pub const Menus = struct {
             .width = 0,
             .entry_h = m.theme.metrics.row_height,
             .sep_h = 7,
-            .rows = @min(items.len, max_rows),
+            .rows = 0,
             .has_check = false,
             .has_icon = false,
             .key_w = 0,
@@ -279,7 +280,12 @@ pub const Menus = struct {
         w.width = @max(min_w - 2, lw + 24 + left + right);
         w.width = @max(w.width, 80);
         var h: i32 = 0;
-        for (0..w.rows) |i| h += w.height(i);
+        const room = if (parent.room()) |r| r[1] - 2 else std.math.maxInt(i32);
+        while (w.rows < @min(items.len, max_rows)) : (w.rows += 1) {
+            const next = h + w.height(w.rows);
+            if (next > room and w.rows > 0) break;
+            h = next;
+        }
         w.surface = m.disp.popup(parent, .{
             .ctx = w,
             .paint = paint,

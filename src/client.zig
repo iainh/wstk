@@ -628,14 +628,29 @@ pub const Surface = struct {
         s.min_w = w;
         s.min_h = h;
         s.sizeHints();
-        var fit: [2]i32 = .{ s.width, s.height };
-        if (s.bounds) |b| fit = .{ @min(fit[0], s.laidOut(b[0])), @min(fit[1], s.laidOut(b[1])) };
-        fit = .{ @max(fit[0], w), @max(fit[1], h) };
+        const fit = s.fitted();
         if (fit[0] != s.width or fit[1] != s.height) {
             s.width = fit[0];
             s.height = fit[1];
             s.dirty = true;
         }
+    }
+
+    /// The largest size, laid out, that fits the screen the window is on,
+    /// or a pop-up's window; null when the compositor does not say.
+    pub fn room(s: *const Surface) ?[2]i32 {
+        var top = s;
+        while (top.parent) |p| top = p;
+        const b = top.bounds orelse return null;
+        return .{ s.laidOut(b[0]), s.laidOut(b[1]) };
+    }
+
+    /// The window's size cut to the compositor's bounds, but no smaller
+    /// than it may be.
+    fn fitted(s: *const Surface) [2]i32 {
+        var fit: [2]i32 = .{ s.width, s.height };
+        if (s.bounds) |b| fit = .{ @min(fit[0], s.laidOut(b[0])), @min(fit[1], s.laidOut(b[1])) };
+        return .{ @max(fit[0], s.min_w), @max(fit[1], s.min_h) };
     }
 
     /// Keeps the window at its size, which only `resize` changes.
@@ -890,7 +905,10 @@ pub const Surface = struct {
         if (switched and s.fullscreen) s.windowed = .{ s.width, s.height };
         const size: ?[2]i32 = if (s.pending) |sz|
             .{ @max(s.laidOut(sz[0]), s.min_w), @max(s.laidOut(sz[1]), s.min_h) }
-        else if (switched and !s.fullscreen) s.windowed else null;
+        else if (switched and !s.fullscreen) s.windowed
+            // The bounds come with the first configure, often after the
+            // program set its smallest size.
+        else if (!s.configured and s.toplevel != null) s.fitted() else null;
         s.pending = null;
         if (size) |sz| {
             const lw, const lh = sz;
