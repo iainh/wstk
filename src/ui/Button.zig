@@ -57,7 +57,8 @@ pub const State = packed struct {
     /// The pointer holds it down.
     pressed: bool = false,
     enabled: bool = true,
-    /// The button Return presses, drawn with a focus-coloured ring.
+    /// The button Return presses, drawn with a focus-coloured ring while
+    /// it is enabled.
     default: bool = false,
 };
 
@@ -101,8 +102,10 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
             // No fill first: the rounded corners show what the button is
             // drawn over, which need not be the panel's gray.
             // A default button's ring, with a pixel of the panel inside it.
-            const inset: i32 = if (st.default) 2 else 0;
-            if (st.default) {
+            // Disabled, Return does nothing, so it has none.
+            const ringed = st.default and st.enabled;
+            const inset: i32 = if (ringed) 2 else 0;
+            if (ringed) {
                 const ring = Corners.save(v, 0, 0, w, h);
                 rectangle(v, 0, 0, w - 1, h - 1, pal.focus);
                 rectangle(v, 1, 1, w - 3, h - 3, pal.gray);
