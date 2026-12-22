@@ -14,8 +14,8 @@ const wings = @import("wings.zig");
 const widgets = @import("widgets.zig");
 const look = @import("look.zig");
 const Context = @import("Context.zig");
+const raster = @import("../render/raster.zig");
 const Rect = wings.Rect;
-const Rgb = wings.Rgb;
 const Id = widgets.Id;
 
 pub const Options = struct {
@@ -32,6 +32,25 @@ pub const Options = struct {
     max_width: i32 = 220,
     /// A button at the right end that asks for a new tab.
     new_button: bool = false,
+    /// What each tab shows beside its title; missing ones show nothing.
+    marks: []const Mark = &.{},
+    /// A tab dragged along the others changes places with them, a right
+    /// click asks for a menu, and a click on a tab's speaker silences it:
+    /// `State.asked` says so.
+    asks: bool = false,
+};
+
+/// What a tab shows beside its title.
+pub const Mark = struct {
+    /// At the title's start, 16 pixels square.
+    icon: ?*raster.Image = null,
+    /// How far what it shows has loaded, from 0 to 1, along its foot.
+    progress: ?f32 = null,
+    /// A speaker before the close button.
+    sound: enum { none, playing, muted } = .none,
+    /// Only as wide as its icon, without a close button. Tabs pinned come
+    /// before the others.
+    pinned: bool = false,
 };
 
 /// What the tabs keep between passes.
@@ -40,6 +59,19 @@ pub const State = struct {
     first: usize = 0,
     /// What the pointer was over, to repaint when it moves off.
     hot: ?u64 = null,
+    /// What the last pass asked for besides its `Action`, with
+    /// `Options.asks`.
+    asked: ?Ask = null,
+};
+
+pub const Ask = union(enum) {
+    /// Tab `from`, being dragged, goes to `to`'s place, those between
+    /// moving over.
+    move: struct { from: usize, to: usize },
+    /// A menu at the pointer for a tab, or for the strip after them.
+    menu: ?usize,
+    /// Tab's speaker was clicked.
+    sound: usize,
 };
 
 pub const Action = union(enum) { none, select: usize, close: usize, new };
@@ -50,6 +82,15 @@ const min_width = 100;
 /// pointer is not over it.
 const close_width = 120;
 
+/// The width of a pinned tab: its icon and a margin.
+const pinned_width = 34;
+/// How far a tab pressed moves before it is dragged.
+const drag_slop = 5;
+
+/// What is hot of tab i: 4 * i for the tab, then its close button and its
+/// speaker.
+const hot_close = 1;
+const hot_sound = 2;
 const more_hot = 1 << 62;
 const new_hot = more_hot + 1;
 
@@ -95,11 +136,18 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
     var widths_buf: [256]i32 = undefined;
     const widths = widths_buf[0..@min(n, widths_buf.len)];
     var room = right - (r.x + 4);
-    const tw = if (n == 0) o.max_width else std.math.clamp(@divTrunc(room - 1, @as(i32, @intCast(widths.len))) + 1, min_width, o.max_width);
-    for (widths, titles[0..widths.len]) |*w, t| w.* = switch (o.widths) {
-        .fill => tw,
-        .fit => ui.textWidth(f, t) + 24 + if (o.closable) @as(i32, 20) else 0,
-    };
+    var pinned: i32 = 0;
+    for (0..widths.len) |i| pinned += @intFromBool(mark(o, i).pinned);
+    const wide = @as(i32, @intCast(widths.len)) - pinned;
+    const tw = if (wide == 0) o.max_width else std.math.clamp(@divTrunc(room - 1 - pinned * (pinned_width - 1), wide) + 1, min_width, o.max_width);
+    for (widths, titles[0..widths.len], 0..) |*w, t, i| {
+        const mk = mark(o, i);
+        w.* = if (mk.pinned) pinned_width else switch (o.widths) {
+            .fill => tw,
+            .fit => ui.textWidth(f, t) + 24 + (if (o.closable) @as(i32, 20) else 0) +
+                (if (mk.icon != null) @as(i32, icon_space) else 0) + if (mk.sound != .none) @as(i32, 20) else 0,
+        };
+    }
     var count = widths.len;
     if (widths.len > 0 and (widths.len < n or span(widths) > room)) {
         // They do not fit: a menu of them all at the end, and as many as
@@ -122,23 +170,53 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
     const overflow = count < n;
 
     // Handle the pointer, tab by tab.
+    state.asked = null;
     var x = r.x + 4;
     var chosen_r: ?Rect = null;
     for (state.first..state.first + count) |i| {
         const chosen = i == selected;
         const w = widths_buf[i];
+        const mk = mark(o, i);
         const tr = tabRect(r, x, w, th, chosen);
         const close_r = closeRect(tr);
         const over = ui.hovers(tabId(id, i), tr);
-        const closable = o.closable and (chosen or over or w >= close_width);
-        if (over) hot = 2 * i;
-        if (closable and over and close_r.contains(ui.pointer)) hot = 2 * i + 1;
+        const closable = o.closable and !mk.pinned and (chosen or over or w >= close_width);
+        const sound_r = soundRect(tr, closable);
+        const speaks = o.asks and mk.sound != .none and !mk.pinned;
+        if (over) hot = 4 * i;
+        if (closable and over and close_r.contains(ui.pointer)) hot = 4 * i + hot_close;
+        if (speaks and over and sound_r.contains(ui.pointer)) hot = 4 * i + hot_sound;
         if (o.closable and ui.event == .press and ui.event.press.button == c.BTN_MIDDLE and over) {
             ui.event = .none;
             action = .{ .close = i };
         }
+        if (o.asks and ui.event == .press and ui.event.press.button == c.BTN_RIGHT and over) {
+            ui.event = .none;
+            state.asked = .{ .menu = i };
+        }
+        // Dragged past the middle of the tab beside it, it takes its place.
+        // One of another width is passed only once the pointer is still on
+        // the dragged tab afterwards, or they would change back and forth.
+        if (o.asks and ui.dragging(tabId(id, i)) and @abs(ui.pointer.x - ui.press.x) > drag_slop and state.asked == null) {
+            const to: ?usize = if (ui.pointer.x >= x + w - 1 and i + 1 < state.first + count) blk: {
+                const nw = widths_buf[i + 1];
+                const at = x + w - 1 + @max(@divTrunc(nw, 2), nw - w);
+                break :blk if (ui.pointer.x >= at) i + 1 else null;
+            } else if (ui.pointer.x < x and i > state.first) blk: {
+                const pw = widths_buf[i - 1];
+                const at = x + 1 - @max(@divTrunc(pw, 2), pw - w);
+                break :blk if (ui.pointer.x < at) i - 1 else null;
+            } else null;
+            if (to) |t| if (mark(o, t).pinned == mk.pinned) {
+                state.asked = .{ .move = .{ .from = i, .to = t } };
+                ui.active = tabId(id, t);
+                ui.changed = true;
+            };
+        }
         if (closable and ui.pressIn(id.child(.close), close_r) != null and action == .none) {
             action = .{ .close = i };
+        } else if (speaks and ui.pressIn(id.child(.sound), sound_r) != null) {
+            state.asked = .{ .sound = i };
         } else if (ui.pressIn(tabId(id, i), tr) != null and !chosen and action == .none) {
             action = .{ .select = i };
         }
@@ -147,6 +225,11 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         x += w - 1;
     }
     _ = ui.released(id.child(.close));
+    _ = ui.released(id.child(.sound));
+    if (o.asks and ui.event == .press and ui.event.press.button == c.BTN_RIGHT and (Rect{ .x = r.x, .y = r.y, .w = r.w, .h = th }).contains(ui.pointer)) {
+        ui.event = .none;
+        state.asked = .{ .menu = null };
+    }
     if (overflow) {
         if (ui.hovers(menu_id, more_r)) hot = more_hot;
         if (ui.pressIn(menu_id, more_r) != null) openMenu(ui, menu_id, more_r, titles, selected);
@@ -187,10 +270,8 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         if (i == selected) continue;
         const tr = tabRect(r, x, w, th, false);
         look.face(cv, pal, tr, .normal, .vertical);
-        const over = state.hot != null and state.hot.? / 2 == i and state.hot.? < more_hot;
-        const closable = o.closable and (over or w >= close_width);
-        label(ui, tr, titles[i], pal.black, closable, centre);
-        if (closable) close(cv, closeRect(tr), pal, state.hot == 2 * i + 1);
+        const over = state.hot != null and state.hot.? / 4 == i and state.hot.? < more_hot;
+        paintInside(ui, tr, titles[i], i, o, state.hot, !mark(o, i).pinned and o.closable and (over or w >= close_width), centre);
     }
     if (chosen_r) |s| {
         // Open to the page below it.
@@ -200,8 +281,7 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         cv.fill(.{ .x = s.x + s.w - 1, .y = s.y, .w = 1, .h = s.h }, pal.outline);
         cv.fill(.{ .x = s.x + 1, .y = s.y + 1, .w = s.w - 2, .h = 1 }, pal.white);
         cv.fill(.{ .x = s.x + 1, .y = s.y + 1, .w = 1, .h = s.h }, pal.white);
-        label(ui, s, titles[selected], pal.black, o.closable, centre);
-        if (o.closable) close(cv, closeRect(s), pal, state.hot == 2 * selected + 1);
+        paintInside(ui, s, titles[selected], selected, o, state.hot, o.closable and !mark(o, selected).pinned, centre);
     }
     if (overflow) {
         const pushed = ui.active == menu_id or ui.menu != null and ui.menu.?.id == menu_id;
@@ -246,13 +326,76 @@ fn closeRect(tr: Rect) Rect {
     return .{ .x = tr.x + tr.w - 21, .y = tr.y + @divTrunc(tr.h - 16, 2), .w = 16, .h = 16 };
 }
 
-fn label(ui: *Context, r: Rect, title: []const u8, col: Rgb, closable: bool, centre: bool) void {
+/// Where a tab's speaker is: left of its close button, or at its right
+/// end without one.
+fn soundRect(tr: Rect, closable: bool) Rect {
+    var r = closeRect(tr);
+    if (closable) r.x -= 18;
+    return r;
+}
+
+fn mark(o: Options, i: usize) Mark {
+    return if (i < o.marks.len) o.marks[i] else .{};
+}
+
+/// What an icon takes of a tab's width before the title.
+const icon_space = 21;
+
+/// What tab `i` in `r` shows: its icon, title, speaker and close button,
+/// and how far it has loaded. A pinned one without an icon shows its
+/// title's first letter.
+fn paintInside(ui: *Context, r: Rect, title: []const u8, i: usize, o: Options, hot: ?u64, closable: bool, centre: bool) void {
+    const cv = ui.canvas();
+    const pal = &ui.theme.palette;
+    const mk = mark(o, i);
     const f = ui.theme.fonts.normal;
+    const ty = r.y + @divTrunc(r.h - @as(i32, @intCast(f.height)), 2);
+    const iy = r.y + @divTrunc(r.h - 16, 2);
+    if (mk.progress) |p| {
+        const w: i32 = @intFromFloat(@as(f32, @floatFromInt(r.w - 2)) * std.math.clamp(p, 0, 1));
+        cv.fill(.{ .x = r.x + 1, .y = r.y + r.h - 3, .w = w, .h = 2 }, pal.focus);
+    }
     var buf: [256]u8 = undefined;
-    const room = r.w - 16 - if (closable) @as(i32, 20) else 0;
-    const s = widgets.fit(f, title, room, &buf);
-    const tx = if (centre) r.x + @divTrunc(r.w - ui.textWidth(f, s), 2) else r.x + 8;
-    ui.text(f, tx, r.y + @divTrunc(r.h - @as(i32, @intCast(f.height)), 2), col, s);
+    if (mk.pinned) {
+        if (mk.icon) |img| {
+            ui.image(img, .{ .x = r.x + @divTrunc(r.w - 16, 2), .y = iy, .w = 16, .h = 16 });
+        } else {
+            const n = if (title.len > 0) std.unicode.utf8ByteSequenceLength(title[0]) catch 1 else 0;
+            const s = title[0..@min(n, title.len)];
+            ui.text(f, r.x + @divTrunc(r.w - ui.textWidth(f, s), 2), ty, pal.black, s);
+        }
+        return;
+    }
+    const lead: i32 = if (mk.icon != null) icon_space else 0;
+    const trail: i32 = (if (closable) @as(i32, 20) else 0) + if (mk.sound != .none) @as(i32, 18) else 0;
+    const s = widgets.fit(f, title, r.w - 16 - lead - trail, &buf);
+    const tx = if (centre) r.x + @divTrunc(r.w - lead - ui.textWidth(f, s), 2) else r.x + 8;
+    if (mk.icon) |img| ui.image(img, .{ .x = tx, .y = iy, .w = 16, .h = 16 });
+    ui.text(f, tx + lead, ty, pal.black, s);
+    if (mk.sound != .none) speaker(cv, soundRect(r, closable), pal, mk.sound == .muted, hot == 4 * i + hot_sound);
+    if (closable) close(cv, closeRect(r), pal, hot == 4 * i + hot_close);
+}
+
+/// A tab's speaker, with waves while it plays and struck out when muted,
+/// darker with a square behind it while the pointer is over it.
+fn speaker(cv: wings.Canvas, r: Rect, pal: *const wings.Palette, muted: bool, over: bool) void {
+    const x: f32 = @floatFromInt(r.x);
+    const y: f32 = @floatFromInt(r.y);
+    const col = if (over) pal.black else pal.mark;
+    if (over) cv.box(x, y, x + 16, y + 16, .{ .radius = 3, .fill = pal.menu_highlight, .edge = pal.menu_highlight, .edge_width = 0 });
+    // The magnet, then the cone, a column of pixels at a time.
+    cv.fill(.{ .x = r.x + 2, .y = r.y + 6, .w = 3, .h = 4 }, col);
+    for (0..4) |k| {
+        const d: i32 = @intCast(k);
+        cv.fill(.{ .x = r.x + 5 + d, .y = r.y + 5 - d, .w = 1, .h = 6 + 2 * d }, col);
+    }
+    if (muted) {
+        cv.line(x + 10.5, y + 6, x + 14.5, y + 10, 1.5, .round, col);
+        cv.line(x + 14.5, y + 6, x + 10.5, y + 10, 1.5, .round, col);
+    } else {
+        cv.line(x + 11, y + 6, x + 11, y + 10, 1.5, .round, col);
+        cv.line(x + 13.5, y + 4, x + 13.5, y + 12, 1.5, .round, col);
+    }
 }
 
 /// A close button's cross, darker with a square behind it while the
@@ -369,4 +512,64 @@ test "the chosen tab stays in view when the tabs overflow, and the buttons answe
     _ = at(&ui, .none, none, surface, r, &titles, titles.len, &st, o);
     try std.testing.expect(st.first < titles.len);
     _ = at(&ui, .none, none, surface, .{ .w = 4, .h = h }, &.{}, 0, &st, o);
+}
+
+test "with asks, tabs are dragged past each other, silenced and give menus; pinned ones keep to their own" {
+    const gpa = std.testing.allocator;
+    const font = @import("../render/font.zig");
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const titles = [_][]const u8{ "pinned", "one", "two" };
+    const marks = [_]Mark{ .{ .pinned = true }, .{ .sound = .playing }, .{} };
+    const o: Options = .{ .marks = &marks, .asks = true };
+    var st: State = .{};
+    const at = struct {
+        fn pass(u: *Context, ev: widgets.Event, x: i32, s: *State, opts: Options) Action {
+            u.pointer = .{ .x = x, .y = 12 };
+            u.begin(ev, null);
+            defer u.end();
+            return tabs(u, .of("t", 0), .{ .w = 800, .h = 200 }, &titles, 1, s, opts);
+        }
+    }.pass;
+    const left: widgets.Event = .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } };
+    const right: widgets.Event = .{ .press = .{ .button = c.BTN_RIGHT, .time = 0 } };
+    const up: widgets.Event = .{ .release = c.BTN_LEFT };
+    // The pinned tab from 4, then two of 220 sharing their edges.
+    const one = 4 + pinned_width - 1;
+    const two = one + 220 - 1;
+    // The pinned tab has no close button to press by mistake.
+    try std.testing.expectEqual(Action{ .select = 0 }, at(&ui, left, 4 + pinned_width - 10, &st, o));
+    _ = at(&ui, up, 10, &st, o);
+    // Right clicks: on a tab, and past the last.
+    try std.testing.expectEqual(Action.none, at(&ui, right, two + 20, &st, o));
+    try std.testing.expectEqual(Ask{ .menu = 2 }, st.asked.?);
+    _ = at(&ui, right, 780, &st, o);
+    try std.testing.expectEqual(Ask{ .menu = null }, st.asked.?);
+    // The speaker, left of the close button; asked once.
+    try std.testing.expectEqual(Action.none, at(&ui, left, one + 220 - 30, &st, o));
+    try std.testing.expectEqual(Ask{ .sound = 1 }, st.asked.?);
+    _ = at(&ui, up, one + 220 - 30, &st, o);
+    try std.testing.expect(st.asked == null);
+    // Dragged right, tab 1 moves only past the middle of tab 2.
+    _ = at(&ui, left, one + 50, &st, o);
+    _ = at(&ui, .motion, two + 100, &st, o);
+    try std.testing.expect(st.asked == null);
+    _ = at(&ui, .motion, two + 115, &st, o);
+    try std.testing.expectEqual(Ask{ .move = .{ .from = 1, .to = 2 } }, st.asked.?);
+    // Now tab 2, it stays there while the pointer does.
+    _ = at(&ui, .motion, two + 116, &st, o);
+    try std.testing.expect(st.asked == null);
+    // Left again past tab 1, then never past the pinned tab.
+    _ = at(&ui, .motion, one + 100, &st, o);
+    try std.testing.expectEqual(Ask{ .move = .{ .from = 2, .to = 1 } }, st.asked.?);
+    _ = at(&ui, .motion, 6, &st, o);
+    try std.testing.expect(st.asked == null);
+    _ = at(&ui, up, 6, &st, o);
+    // Without `asks`, a drag and a right click do nothing.
+    _ = at(&ui, left, one + 50, &st, .{});
+    _ = at(&ui, .motion, two + 200, &st, .{});
+    try std.testing.expect(st.asked == null);
+    _ = at(&ui, up, 6, &st, .{});
 }
