@@ -592,11 +592,10 @@ fn paintButton(ui: *Context, r: Rect, label_text: []const u8, o: ButtonOptions, 
     } else if (pressed) {
         look.buttonFace(cv, pal, r, .pushed);
     } else if (hot) {
-        // An outline with its corners left out, as rounded as a button's.
-        cv.fill(.{ .x = r.x + 1, .y = r.y, .w = r.w - 2, .h = 1 }, pal.outline);
-        cv.fill(.{ .x = r.x + 1, .y = r.y + r.h - 1, .w = r.w - 2, .h = 1 }, pal.outline);
-        cv.fill(.{ .x = r.x, .y = r.y + 1, .w = 1, .h = r.h - 2 }, pal.outline);
-        cv.fill(.{ .x = r.x + r.w - 1, .y = r.y + 1, .w = 1, .h = r.h - 2 }, pal.outline);
+        // An outline as rounded as a button's.
+        const corners = wings.Corners.save(cv, r.x, r.y, r.w, r.h);
+        cv.outline(r, pal.outline);
+        corners.round(cv, pal.outline);
     }
     // Pushed in a pixel while pressed, as the face is.
     const d: i32 = @intFromBool(pressed);
