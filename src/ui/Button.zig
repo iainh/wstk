@@ -1,6 +1,7 @@
 //! WMButton, drawn as Haiku draws its controls.
 
 const wings = @import("wings.zig");
+const fit = @import("widgets.zig").fit;
 const WMFont = @import("../render/font.zig").WMFont;
 const Alignment = wings.Alignment;
 const Canvas = wings.Canvas;
@@ -112,7 +113,11 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
                 ring.round(v, pal.focus);
             }
             buttonFace(v, pal, inset, inset, w - 2 * inset, h - 2 * inset, if (!st.enabled) .disabled else if (st.pressed) .pushed else .normal);
-            placeTextAndImage(v, w, h, true, text_color, f, true, b.text, b.alignment, b.image, b.image_position, 0);
+            // A label too long for a button one line high ends in an
+            // ellipsis; wrapped, both its lines would be cut.
+            var buf: [256]u8 = undefined;
+            const text = if (b.text) |t| (if (b.image == null and h < 2 * @as(i32, @intCast(f.height))) fit(f, t, w - 10, &buf) else t) else null;
+            placeTextAndImage(v, w, h, true, text_color, f, true, text, b.alignment, b.image, b.image_position, 0);
             return;
         },
         .check => .check,

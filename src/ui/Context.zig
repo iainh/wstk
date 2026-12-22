@@ -329,7 +329,7 @@ pub fn buttonWidth(ui: *const Context, label_text: []const u8, min: i32) i32 {
 }
 
 /// A pop-up button's width for its widest item, at least `min`:
-/// the text starts 6 pixels in and is clipped 2 pixels before the
+/// the text starts 6 pixels in and ends at least 2 pixels before the
 /// arrow.
 pub fn popUpWidth(ui: *const Context, items: []const []const u8, min: i32) i32 {
     var w = min;

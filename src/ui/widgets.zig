@@ -196,6 +196,8 @@ pub fn fit(f: *font.WMFont, s: []const u8, w: i32, buf: *[256]u8) []const u8 {
     while (n > 0) : (n -= 1) {
         // Cut only between UTF-8 characters.
         if (n < s.len and s[n] & 0xc0 == 0x80) continue;
+        // And not after a space, which would stand before the ellipsis.
+        if (s[n - 1] == ' ') continue;
         @memcpy(buf[0..n], s[0..n]);
         @memcpy(buf[n..][0..3], "\u{2026}");
         if (wings.textWidth(f, buf[0 .. n + 3]) <= w) return buf[0 .. n + 3];

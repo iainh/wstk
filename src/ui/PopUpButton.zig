@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const wings = @import("wings.zig");
+const fit = @import("widgets.zig").fit;
 const Allocator = std.mem.Allocator;
 const Canvas = wings.Canvas;
 const Rect = wings.Rect;
@@ -59,8 +60,8 @@ pub fn paintButton(fonts: *const Fonts, pal: *const Palette, cv: Canvas, r: Rect
     buttonFace(v, pal, 0, 0, w, h, if (enabled) .normal else .disabled);
     if (choice) |title| {
         const fh: i32 = @intCast(fonts.normal.height);
-        const t = v.clipped(0, 0, w - arrow_width - 2, h);
-        paintText(t, fonts.normal, 6, @divTrunc(h - fh, 2), w, .left, if (enabled) pal.black else pal.disabled, false, title);
+        var buf: [256]u8 = undefined;
+        paintText(v, fonts.normal, 6, @divTrunc(h - fh, 2), w, .left, if (enabled) pal.black else pal.disabled, false, fit(fonts.normal, title, w - arrow_width - 8, &buf));
     }
     const dx = w - arrow_width;
     line(v, dx, 4, dx, h - 5, pal.shade);
@@ -123,7 +124,8 @@ pub fn paintItems(fonts: *const Fonts, pal: *const Palette, cv: Canvas, w: i32, 
             continue;
         }
         if (index == highlighted) fill(cv, 1, y + 1, w - 2, ih - 2, pal.menu_highlight);
-        paintText(cv, f, menu_indent, y + yo, w - menu_indent, .left, if (it.enabled) pal.black else pal.disabled, false, it.title);
+        var buf: [256]u8 = undefined;
+        paintText(cv, f, menu_indent, y + yo, w - menu_indent, .left, if (it.enabled) pal.black else pal.disabled, false, fit(f, it.title, w - menu_indent - 6, &buf));
         if (index == selected) checkMark(cv, 4, y + @divTrunc(ih - 14, 2), 14, pal.mark);
         y += ih;
     }
