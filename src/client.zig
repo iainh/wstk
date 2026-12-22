@@ -666,11 +666,11 @@ pub const Surface = struct {
     /// Sets the pointer's look while it is over this surface.
     pub fn setCursor(s: *Surface, shape: ui.Context.Cursor) void {
         const d = s.disp;
-        if (d.pointer_focus != s) return;
-        if (d.cursor_device) |dev| if (@intFromEnum(shape) != d.cursor_shape) {
-            c.wp_cursor_shape_device_v1_set_shape(dev, d.enter_serial, @intFromEnum(shape));
-            d.cursor_shape = @intFromEnum(shape);
-        };
+        if (d.pointer_focus != s or shape == d.cursor_shape) return;
+        if (shape == .none) {
+            c.wl_pointer_set_cursor(d.pointer orelse return, d.enter_serial, null, 0, 0);
+        } else c.wp_cursor_shape_device_v1_set_shape(d.cursor_device orelse return, d.enter_serial, @backingInt(shape));
+        d.cursor_shape = shape;
     }
 
     /// A new embedded surface in the window, hidden until `place`d.
@@ -1013,7 +1013,8 @@ pub const Display = struct {
     pointer: ?*c.struct_wl_pointer = null,
     keyboard: ?*c.struct_wl_keyboard = null,
     cursor_device: ?*c.struct_wp_cursor_shape_device_v1 = null,
-    cursor_shape: u32 = 0,
+    /// The pointer's look set since it entered the surface, if any.
+    cursor_shape: ?ui.Context.Cursor = null,
     xkb: ?*c.struct_xkb_context = null,
     keymap: ?*c.struct_xkb_keymap = null,
     xkb_state: ?*c.struct_xkb_state = null,
@@ -1747,7 +1748,7 @@ pub const Display = struct {
     fn onPointerEnter(data: ?*anyopaque, _: ?*c.struct_wl_pointer, serial: u32, wls: ?*c.struct_wl_surface, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
         const d: *Display = @ptrCast(@alignCast(data));
         d.enter_serial = serial;
-        d.cursor_shape = 0;
+        d.cursor_shape = null;
         d.pointer_focus = d.surfaceOf(wls);
         d.pointer_x = fixed(d.pointer_focus, x);
         d.pointer_y = fixed(d.pointer_focus, y);

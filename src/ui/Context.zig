@@ -35,8 +35,10 @@ const Context = @This();
 /// drawn.
 /// The pointer shapes a pass can ask for: cursor-shape-v1's, with its
 /// numbers, so a window passes `@intFromEnum` to set_shape. Version 1's
-/// only, as WayStep offers.
+/// only, as WayStep offers. `none`, which is not one of them, hides the
+/// pointer.
 pub const Cursor = enum(u32) {
+    none = 0,
     default = 1,
     context_menu,
     help,
