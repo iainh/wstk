@@ -569,10 +569,7 @@ pub fn button(ui: *Context, id: Id, r: Rect, label_text: []const u8, o: ButtonOp
     } else if (enabled) {
         _ = ui.pressOn(id, r);
         if (ui.releaseOf(id)) clicked = r.contains(ui.pointer);
-        if (ui.active == id and ui.event == .motion and r.contains(ui.pointer) != ui.active_inside) {
-            ui.active_inside = !ui.active_inside;
-            ui.changed = true;
-        }
+        ui.trackHeld(id, r);
     }
     if (o.flat) {
         // The pass that moves the pointer on or off it draws it again.
@@ -689,6 +686,15 @@ pub fn pushed(ui: *const Context, id: Id, r: Rect) bool {
     return (ui.active == id and r.contains(ui.pointer)) or ui.menu_button == id;
 }
 
+/// Draws the window again when the pointer moves on or off `r` while
+/// `id` is held down there: it shows pushed only under the pointer.
+fn trackHeld(ui: *Context, id: Id, r: Rect) void {
+    if (ui.active == id and ui.event == .motion and r.contains(ui.pointer) != ui.active_inside) {
+        ui.active_inside = !ui.active_inside;
+        ui.changed = true;
+    }
+}
+
 /// A switch (check box). Returns true when it changed `on`.
 pub fn checkBox(ui: *Context, id: Id, r: Rect, label_text: []const u8, on: *bool) bool {
     var changed = false;
@@ -697,8 +703,9 @@ pub fn checkBox(ui: *Context, id: Id, r: Rect, label_text: []const u8, on: *bool
         on.* = !on.*;
         changed = true;
     }
+    ui.trackHeld(id, r);
     if (ui.painting()) {
-        look.checkBox(ui.canvas(), &ui.theme, r, .{ .on = on.* }, label_text);
+        look.checkBox(ui.canvas(), &ui.theme, r, .{ .on = on.*, .pressed = ui.pushed(id, r) }, label_text);
     }
     return changed;
 }
@@ -708,8 +715,9 @@ pub fn radio(ui: *Context, id: Id, r: Rect, label_text: []const u8, on: bool) bo
     var chosen = false;
     _ = ui.pressOn(id, r);
     if (ui.releaseOf(id) and r.contains(ui.pointer) and !on) chosen = true;
+    ui.trackHeld(id, r);
     if (ui.painting()) {
-        look.radio(ui.canvas(), &ui.theme, r, .{ .on = on or chosen }, label_text);
+        look.radio(ui.canvas(), &ui.theme, r, .{ .on = on or chosen, .pressed = ui.pushed(id, r) }, label_text);
     }
     return chosen;
 }
