@@ -56,13 +56,15 @@ when it uses them; `wstk-lock.h` includes the three `lock.display` uses.
 `protocol/` holds the protocols WayStep's programs use that
 wayland-protocols does not: WayStep's own `waystep-dock-v1`, which puts
 a Wayland program on tiles in the Dock, and wlroots'
-`wlr-foreign-toplevel-management-unstable-v1` and
-`wlr-output-management-unstable-v1`. wstk generates their client headers
-and glue code too, so a program includes the header and needs nothing
-else. The compositor builds the Dock protocol's server side from the same
-file, `wstk.path("protocol/waystep-dock-v1.xml")`, so a change to the
-protocol belongs here. For other protocols, `wstk_build.clientProtocols`
-generates the same.
+`wlr-foreign-toplevel-management-unstable-v1`,
+`wlr-layer-shell-unstable-v1`, whose header gives a program
+`client.Display.overlay`, and `wlr-output-management-unstable-v1`. wstk
+generates their client headers and glue code too, so a program includes
+the header and needs nothing else. The compositor builds the Dock
+protocol's server side from the same file,
+`wstk.path("protocol/waystep-dock-v1.xml")`, so a change to the protocol
+belongs here. For other protocols, `wstk_build.clientProtocols` generates
+the same.
 
 The module links the libraries `build.zig` lists, the protocols' glue
 code and the image decoders (`src/render/raster/codec.c`). The glue code

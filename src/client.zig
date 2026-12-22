@@ -1,7 +1,8 @@
 //! Wayland windows for WayStep's client programs: the connection and its
 //! globals, the seat's pointer and keyboard, the clipboard, drag and drop,
 //! and the event loop. A `Surface` is one window (an xdg toplevel with
-//! WayStep's own frame) or one pop-up menu (an xdg popup).
+//! WayStep's own frame), one pop-up menu (an xdg popup) or one overlay (a
+//! layer surface), for a prompt that needs an answer at once.
 //!
 //! Contents are painted in logical pixels and shown at the output's scale
 //! the way WayStep shows its own panels: each logical pixel becomes the
@@ -27,8 +28,10 @@
 //! client headers of xdg-shell, xdg-decoration, viewporter,
 //! fractional-scale, cursor-shape and xdg-activation; wstk links their
 //! glue code. With linux-dmabuf-v1's header too, the toolkit also shows
-//! buffers the GPU made (see `Dmabuf`), and with xdg-foreign-unstable-v2's
-//! it names a window to other programs (see `Surface.exportHandle`).
+//! buffers the GPU made (see `Dmabuf`), with xdg-foreign-unstable-v2's it
+//! names a window to other programs (see `Surface.exportHandle`), and with
+//! wlr-layer-shell-unstable-v1's it opens overlays (see
+//! `Display.overlay`).
 
 const std = @import("std");
 const c = @import("c");
@@ -179,6 +182,11 @@ const has_dmabuf = @hasDecl(c, "zwp_linux_dmabuf_v1_interface");
 
 /// Whether the program's "c" module has xdg-foreign-unstable-v2's header.
 const has_foreign = @hasDecl(c, "zxdg_exporter_v2_interface");
+
+/// Whether the program's "c" module has wlr-layer-shell-unstable-v1's
+/// header.
+const has_layer_shell = @hasDecl(c, "zwlr_layer_shell_v1_interface");
+const LayerSurface = if (has_layer_shell) c.struct_zwlr_layer_surface_v1 else opaque {};
 
 /// Buffers the GPU made, shown by the compositor without a copy
 /// (zwp_linux_dmabuf_v1, version 4 or later): what it accepts, and
@@ -509,9 +517,11 @@ pub const Surface = struct {
     disp: *Display,
     handler: Handler,
     wl: *c.struct_wl_surface,
-    xdg_surface: *c.struct_xdg_surface,
+    /// A window's or a pop-up's; an overlay has `layer` instead.
+    xdg_surface: ?*c.struct_xdg_surface = null,
     toplevel: ?*c.struct_xdg_toplevel = null,
     popup: ?*c.struct_xdg_popup = null,
+    layer: ?*LayerSurface = null,
     parent: ?*Surface = null,
     decoration: ?*c.struct_zxdg_toplevel_decoration_v1 = null,
     viewport: ?*c.struct_wp_viewport = null,
@@ -669,6 +679,8 @@ pub const Surface = struct {
 
     /// Tells the compositor the sizes the window may be, on screen.
     fn sizeHints(s: *Surface) void {
+        if (comptime has_layer_shell) if (s.layer) |l|
+            c.zwlr_layer_surface_v1_set_size(l, @intCast(s.onScreen(s.width)), @intCast(s.onScreen(s.height)));
         const t = s.toplevel orelse return;
         if (s.fixed) {
             c.xdg_toplevel_set_min_size(t, s.onScreen(s.width), s.onScreen(s.height));
@@ -804,7 +816,8 @@ pub const Surface = struct {
         if (s.decoration) |dd| c.zxdg_toplevel_decoration_v1_destroy(dd);
         if (s.popup) |p| c.xdg_popup_destroy(p);
         if (s.toplevel) |t| c.xdg_toplevel_destroy(t);
-        c.xdg_surface_destroy(s.xdg_surface);
+        if (comptime has_layer_shell) if (s.layer) |l| c.zwlr_layer_surface_v1_destroy(l);
+        if (s.xdg_surface) |x| c.xdg_surface_destroy(x);
         c.wl_surface_destroy(s.wl);
         gpa.destroy(s);
     }
@@ -881,6 +894,7 @@ pub const Surface = struct {
     fn placePopup(s: *Surface, place: Display.Placement, grab: bool) !void {
         const d = s.disp;
         const parent = s.parent.?;
+        const parent_xdg = parent.xdg_surface orelse return error.NoPopupsOnOverlays;
         const pos = c.xdg_wm_base_create_positioner(d.wm_base.?) orelse return error.NoPositioner;
         defer c.xdg_positioner_destroy(pos);
         c.xdg_positioner_set_size(pos, s.width, s.height);
@@ -899,7 +913,7 @@ pub const Surface = struct {
             c.xdg_positioner_set_gravity(pos, c.XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
         }
         c.xdg_positioner_set_constraint_adjustment(pos, c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | c.XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y);
-        s.popup = c.xdg_surface_get_popup(s.xdg_surface, parent.xdg_surface, pos);
+        s.popup = c.xdg_surface_get_popup(s.xdg_surface, parent_xdg, pos);
         _ = c.xdg_popup_add_listener(s.popup.?, &popup_listener, s);
         if (grab) if (d.seat) |seat| c.xdg_popup_grab(s.popup.?, seat, d.input_serial);
         c.wl_surface_commit(s.wl);
@@ -1001,6 +1015,22 @@ pub const Surface = struct {
     fn onPopupConfigure(_: ?*anyopaque, _: ?*c.struct_xdg_popup, _: i32, _: i32, _: i32, _: i32) callconv(.c) void {}
 
     fn onPopupDone(data: ?*anyopaque, _: ?*c.struct_xdg_popup) callconv(.c) void {
+        const s: *Surface = @ptrCast(@alignCast(data));
+        s.disp.later(s, .close);
+    }
+
+    /// An overlay keeps the size it asked for, so a configure only says
+    /// that it may be shown.
+    fn onLayerConfigure(data: ?*anyopaque, l: ?*LayerSurface, serial: u32, _: u32, _: u32) callconv(.c) void {
+        const s: *Surface = @ptrCast(@alignCast(data));
+        c.zwlr_layer_surface_v1_ack_configure(l, serial);
+        if (s.configured) return;
+        s.configured = true;
+        s.dirty = true;
+    }
+
+    /// The compositor took the overlay away, as when its screen went.
+    fn onLayerClosed(data: ?*anyopaque, _: ?*LayerSurface) callconv(.c) void {
         const s: *Surface = @ptrCast(@alignCast(data));
         s.disp.later(s, .close);
     }
@@ -1233,7 +1263,7 @@ pub const Display = struct {
 
     /// A new window, `width` x `height`, with WayStep's frame.
     pub fn window(d: *Display, handler: Handler, title: []const u8, app_id: [:0]const u8, width: i32, height: i32) !*Surface {
-        const s = try d.newSurface(handler, width, height);
+        const s = try d.newXdgSurface(handler, width, height);
         s.toplevel = c.xdg_surface_get_toplevel(s.xdg_surface);
         _ = c.xdg_toplevel_add_listener(s.toplevel.?, &Surface.toplevel_listener, s);
         s.setTitle(title);
@@ -1242,6 +1272,37 @@ pub const Display = struct {
             s.decoration = c.zxdg_decoration_manager_v1_get_toplevel_decoration(m, s.toplevel.?);
             c.zxdg_toplevel_decoration_v1_set_mode(s.decoration.?, c.ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
         }
+        c.wl_surface_commit(s.wl);
+        return s;
+    }
+
+    /// An overlay, `width` x `height`, for a prompt that needs an answer
+    /// at once, such as for a password: in the middle of the screen the
+    /// pointer is on, above every window, with the keyboard to itself. It
+    /// has no frame, cannot be moved, takes no pop-ups (`Display.popup`)
+    /// and keeps its size but for `Surface.resize`. `namespace` tells the
+    /// compositor what it is for. The handler's `close` is called if its
+    /// screen goes away. Fails with NoLayerShell when the compositor has
+    /// no layer shell, or the program left out its header.
+    pub fn overlay(d: *Display, handler: Handler, namespace: [:0]const u8, width: i32, height: i32) !*Surface {
+        if (comptime !has_layer_shell) return error.NoLayerShell;
+        const g = d.global("zwlr_layer_shell_v1") orelse return error.NoLayerShell;
+        const version = @min(g.version, 3);
+        const shell: *c.struct_zwlr_layer_shell_v1 = @ptrCast(bind(d.registry, g.name, &c.zwlr_layer_shell_v1_interface, version) orelse return error.NoLayerShell);
+        // The destroy request came with version 3.
+        defer if (version >= 3) c.zwlr_layer_shell_v1_destroy(shell) else c.wl_proxy_destroy(@ptrCast(shell));
+        const s = try d.newSurface(handler, width, height);
+        errdefer s.destroy();
+        const l = c.zwlr_layer_shell_v1_get_layer_surface(shell, s.wl, null, c.ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, namespace.ptr) orelse return error.NoSurface;
+        s.layer = l;
+        const Listener = struct {
+            const listener: c.struct_zwlr_layer_surface_v1_listener = .{ .configure = Surface.onLayerConfigure, .closed = Surface.onLayerClosed };
+        };
+        _ = c.zwlr_layer_surface_v1_add_listener(l, &Listener.listener, s);
+        // The middle of the whole screen, whatever room panels take.
+        c.zwlr_layer_surface_v1_set_exclusive_zone(l, -1);
+        c.zwlr_layer_surface_v1_set_keyboard_interactivity(l, c.ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+        s.setFixed();
         c.wl_surface_commit(s.wl);
         return s;
     }
@@ -1263,7 +1324,7 @@ pub const Display = struct {
     /// A pop-up over `parent`, `width` x `height`. With `grab`, it takes
     /// the pointer and keyboard until dismissed, as menus do.
     pub fn popup(d: *Display, parent: *Surface, handler: Handler, width: i32, height: i32, place: Placement, grab: bool) !*Surface {
-        const s = try d.newSurface(handler, width, height);
+        const s = try d.newXdgSurface(handler, width, height);
         s.parent = parent;
         // The compositor keeps a pop-up on screen by where its parent is,
         // which it knows once the parent has shown a frame: a submenu
@@ -1272,6 +1333,15 @@ pub const Display = struct {
         return s;
     }
 
+    fn newXdgSurface(d: *Display, handler: Handler, width: i32, height: i32) !*Surface {
+        const s = try d.newSurface(handler, width, height);
+        errdefer s.destroy();
+        s.xdg_surface = c.xdg_wm_base_get_xdg_surface(d.wm_base.?, s.wl) orelse return error.NoSurface;
+        _ = c.xdg_surface_add_listener(s.xdg_surface, &Surface.xdg_surface_listener, s);
+        return s;
+    }
+
+    /// A surface with no role yet.
     fn newSurface(d: *Display, handler: Handler, width: i32, height: i32) !*Surface {
         const wls = c.wl_compositor_create_surface(d.compositor.?) orelse return error.NoSurface;
         const s = try gpa.create(Surface);
@@ -1279,12 +1349,10 @@ pub const Display = struct {
             .disp = d,
             .handler = handler,
             .wl = wls,
-            .xdg_surface = c.xdg_wm_base_get_xdg_surface(d.wm_base.?, wls) orelse return error.NoSurface,
             .width = width,
             .height = height,
         };
         _ = c.wl_surface_add_listener(wls, &Surface.surface_listener, s);
-        _ = c.xdg_surface_add_listener(s.xdg_surface, &Surface.xdg_surface_listener, s);
         if (d.viewporter) |v| s.viewport = c.wp_viewporter_get_viewport(v, wls);
         if (d.fractional_manager) |m| if (s.viewport != null) {
             s.fractional = c.wp_fractional_scale_manager_v1_get_fractional_scale(m, wls);

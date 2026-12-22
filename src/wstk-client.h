@@ -4,10 +4,11 @@
  * xdg-output-unstable-v1 and alpha-modifier-v1, which a program includes
  * when it uses them (wstk-lock.h includes the last three), and the
  * protocols in protocol/: waystep-dock-v1,
- * wlr-foreign-toplevel-management-unstable-v1 and
- * wlr-output-management-unstable-v1. With linux-dmabuf-v1's header,
- * client.zig also shows buffers the GPU made, and with
- * xdg-foreign-unstable-v2's it names a window to other programs. */
+ * wlr-foreign-toplevel-management-unstable-v1,
+ * wlr-layer-shell-unstable-v1 and wlr-output-management-unstable-v1.
+ * With linux-dmabuf-v1's header, client.zig also shows buffers the GPU
+ * made, with xdg-foreign-unstable-v2's it names a window to other
+ * programs, and with wlr-layer-shell-unstable-v1's it opens overlays. */
 #ifndef WSTK_CLIENT_H
 #define WSTK_CLIENT_H
 

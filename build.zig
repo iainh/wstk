@@ -45,6 +45,7 @@ const client_protocols = [_]struct { []const u8, []const u8 }{
 const own_protocols = [_][]const u8{
     "waystep-dock-v1",
     "wlr-foreign-toplevel-management-unstable-v1",
+    "wlr-layer-shell-unstable-v1",
     "wlr-output-management-unstable-v1",
 };
 

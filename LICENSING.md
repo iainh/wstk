@@ -60,7 +60,7 @@ Parts of wrlib carry their own origins, which the port keeps:
 ## Wayland protocols
 
 - `protocol/waystep-dock-v1.xml` is WayStep's own protocol, under wstk's licence (GPL-2.0-or-later), as the file states.
-- `protocol/wlr-foreign-toplevel-management-unstable-v1.xml` (Copyright 2018 Ilia Bozhinov) and `protocol/wlr-output-management-unstable-v1.xml` (Copyright 2019 Purism SPC) come from wlroots' wlr-protocols, under the MIT-style licences stated in each file.
+- `protocol/wlr-foreign-toplevel-management-unstable-v1.xml` (Copyright 2018 Ilia Bozhinov), `protocol/wlr-layer-shell-unstable-v1.xml` (Copyright 2017 Drew DeVault) and `protocol/wlr-output-management-unstable-v1.xml` (Copyright 2019 Purism SPC) come from wlroots' wlr-protocols, under the MIT-style licences stated in each file.
 
 ## Images
 
