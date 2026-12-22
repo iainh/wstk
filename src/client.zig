@@ -1104,6 +1104,10 @@ pub const Display = struct {
 
     // ---- clipboard and drag and drop ----
     selection: ?*Offer = null,
+    /// Told when the clipboard changed: another program's data, or this
+    /// one's once the compositor has it. The compositor tells only the
+    /// program with the keyboard, so for others' data it comes with it.
+    selection_changed: ?struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque) void } = null,
     /// Offers announced and not yet claimed by a selection or a drag.
     new_offers: std.ArrayList(*Offer) = .empty,
     selection_source: ?*Source = null,
@@ -1410,6 +1414,12 @@ pub const Display = struct {
         c.xdg_activation_token_v1_commit(tok);
     }
 
+    /// Brings `s` forward with `token`, an activation token another
+    /// program passed on, such as the one that opens a link in this one.
+    pub fn activateWith(d: *Display, s: *Surface, token: [:0]const u8) void {
+        if (d.activation) |act| c.xdg_activation_v1_activate(act, token.ptr, s.wl);
+    }
+
     const ActivateCtx = struct { disp: *Display, surface: *Surface };
     const token_listener: c.struct_xdg_activation_token_v1_listener = .{ .done = onTokenDone };
 
@@ -1454,6 +1464,52 @@ pub const Display = struct {
         const o = d.selection orelse return done(ctx, "");
         if (!o.has(mime)) return done(ctx, "");
         d.receive(o, mime, ctx, done);
+    }
+
+    /// The clipboard's data of type `mime`, waiting at most `timeout_ms`
+    /// for another program to send it all, for code that must answer at
+    /// once; null when there is none or it did not come. The caller frees
+    /// it with the C allocator.
+    pub fn readSelectionNow(d: *Display, mime: [:0]const u8, timeout_ms: i64) ?[]u8 {
+        if (d.selection_source) |s| {
+            for (s.mimes.items, s.datas.items) |m, data| if (std.mem.eql(u8, m, mime)) return gpa.dupe(u8, data) catch null;
+            return null;
+        }
+        const o = d.selection orelse return null;
+        if (!o.has(mime)) return null;
+        var p: [2]i32 = undefined;
+        if (c.pipe2(&p, c.O_CLOEXEC) != 0) return null;
+        defer _ = c.close(p[0]);
+        c.wl_data_offer_receive(o.proxy, mime.ptr, p[1]);
+        _ = c.close(p[1]);
+        _ = c.wl_display_flush(d.display);
+        var out: std.ArrayList(u8) = .empty;
+        const end = milliseconds() + timeout_ms;
+        while (true) {
+            var fd: c.struct_pollfd = .{ .fd = p[0], .events = c.POLLIN, .revents = 0 };
+            const left = end - milliseconds();
+            const ready = if (left > 0) c.poll(&fd, 1, @intCast(left)) else 0;
+            if (ready < 0 and std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
+            var buf: [16384]u8 = undefined;
+            const n = if (ready > 0) c.read(p[0], &buf, buf.len) else -1;
+            if (n == 0) return out.toOwnedSlice(gpa) catch null;
+            if (n > 0) if (out.appendSlice(gpa, buf[0..@intCast(n)])) continue else |_| {};
+            out.deinit(gpa);
+            return null;
+        }
+    }
+
+    fn milliseconds() i64 {
+        var ts: c.struct_timespec = undefined;
+        _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+        return @as(i64, ts.tv_sec) * 1000 + @divTrunc(@as(i64, ts.tv_nsec), 1_000_000);
+    }
+
+    /// The types on the clipboard, good until it changes.
+    pub fn selectionTypes(d: *const Display) []const []const u8 {
+        if (d.selection_source) |s| return @ptrCast(s.mimes.items);
+        const o = d.selection orelse return &.{};
+        return @ptrCast(o.mimes.items);
     }
 
     /// A toolkit context's clipboard (`ui.Context.Clipboard`).
@@ -2180,6 +2236,7 @@ pub const Display = struct {
         const d: *Display = @ptrCast(@alignCast(data));
         if (d.selection) |o| o.destroy();
         d.selection = d.claim(proxy);
+        if (d.selection_changed) |ch| ch.f(ch.ctx);
     }
 };
 
