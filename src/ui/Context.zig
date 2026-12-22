@@ -550,6 +550,9 @@ pub const ButtonOptions = struct {
     /// Without a face, as on a bar of bookmarks or folders: only outlined
     /// while the pointer is over it, and pushed in while pressed.
     flat: bool = false,
+    /// The button Return presses, drawn with a ring. The program answers
+    /// the key itself.
+    default: bool = false,
 };
 
 /// A command button. Returns true when it is clicked.
@@ -587,7 +590,7 @@ fn paintButton(ui: *Context, r: Rect, label_text: []const u8, o: ButtonOptions, 
     const cv = ui.canvas();
     const pal = &ui.theme.palette;
     if (!o.flat) {
-        look.button(cv, &ui.theme, r, .{ .enabled = o.enabled, .pressed = pressed }, if (o.icon == null) label_text else "");
+        look.button(cv, &ui.theme, r, .{ .enabled = o.enabled, .pressed = pressed, .default = o.default }, if (o.icon == null) label_text else "");
         if (o.icon == null) return;
     } else if (pressed) {
         look.buttonFace(cv, pal, r, .pushed);
@@ -657,7 +660,7 @@ pub fn dialogFrame(ui: *Context, r: Rect, title: []const u8) i32 {
 pub const DialogAnswer = enum { none, ok, cancel };
 
 /// The buttons at the foot of the dialog `id` in `r`: `ok` at the right
-/// end, which Return also presses, and `cancel` before it, which Escape
+/// end, ringed as Return also presses it, and `cancel` before it, which Escape
 /// does; without one, Escape presses `ok`. Call it last, as it takes the
 /// pass's event, so nothing under the dialog sees it.
 pub fn dialogButtons(ui: *Context, id: Id, r: Rect, ok: []const u8, cancel: ?[]const u8) DialogAnswer {
@@ -666,7 +669,7 @@ pub fn dialogButtons(ui: *Context, id: Id, r: Rect, ok: []const u8, cancel: ?[]c
     const y = r.y + r.h - dialog_margin - h;
     const ok_w = ui.buttonWidth(ok, 84);
     const x = r.x + r.w - dialog_margin - ok_w;
-    if (ui.button(id.child(.ok), .{ .x = x, .y = y, .w = ok_w, .h = h }, ok, .{})) out = .ok;
+    if (ui.button(id.child(.ok), .{ .x = x, .y = y, .w = ok_w, .h = h }, ok, .{ .default = true })) out = .ok;
     if (cancel) |s| {
         const w = ui.buttonWidth(s, 84);
         if (ui.button(id.child(.cancel), .{ .x = x - 8 - w, .y = y, .w = w, .h = h }, s, .{})) out = .cancel;
