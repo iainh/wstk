@@ -383,12 +383,9 @@ fn speaker(cv: wings.Canvas, r: Rect, pal: *const wings.Palette, muted: bool, ov
     const y: f32 = @floatFromInt(r.y);
     const col = if (over) pal.black else pal.mark;
     if (over) cv.box(x, y, x + 16, y + 16, .{ .radius = 3, .fill = pal.menu_highlight, .edge = pal.menu_highlight, .edge_width = 0 });
-    // The magnet, then the cone, a column of pixels at a time.
+    // The magnet, then the cone, its tip hidden in the magnet.
     cv.fill(.{ .x = r.x + 2, .y = r.y + 6, .w = 3, .h = 4 }, col);
-    for (0..4) |k| {
-        const d: i32 = @intCast(k);
-        cv.fill(.{ .x = r.x + 5 + d, .y = r.y + 5 - d, .w = 1, .h = 6 + 2 * d }, col);
-    }
+    cv.triangle(.{ .{ x + 2, y + 8 }, .{ x + 9, y + 2 }, .{ x + 9, y + 14 } }, col);
     if (muted) {
         cv.line(x + 10.5, y + 6, x + 14.5, y + 10, 1.5, .round, col);
         cv.line(x + 14.5, y + 6, x + 10.5, y + 10, 1.5, .round, col);
