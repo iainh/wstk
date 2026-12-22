@@ -1475,14 +1475,15 @@ pub const SliderOptions = struct {
 };
 
 /// A horizontal slider from `o.min` to `o.max`, as Haiku draws one: a
-/// slim track filled up to the thumb, with tick marks under it.
+/// slim track filled up to the thumb, with tick marks under it. At
+/// either end of its travel the thumb is flush with the track's end.
 /// Returns true while `value` changes; `dragEnds` tells whether a
 /// drag just ended.
 pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool {
     const min = o.min;
     const max = o.max;
     const knob_w: i32 = 12;
-    const span = r.w - 4 - knob_w;
+    const span = r.w - knob_w;
     var changed = false;
     if (ui.pressOn(id, r)) {
         changed = ui.slideTo(r, span, knob_w, value, min, max);
@@ -1499,18 +1500,20 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool
         const cvs = ui.canvas();
         const pal = ui.theme.palette;
         const t = if (max > min) (value.* - min) / (max - min) else 0;
-        const kx = r.x + 2 + @as(i32, @intFromFloat(@round(t * @as(f32, @floatFromInt(span)))));
+        const kx = r.x + @as(i32, @intFromFloat(@round(t * @as(f32, @floatFromInt(span)))));
         // The thumb and track leave room for the ticks below them.
         const tick_h: i32 = 4;
         const body_h = r.h - tick_h;
         const ty = r.y + @divTrunc(body_h - track_h, 2);
         const mid = kx + @divTrunc(knob_w, 2);
+        const track = wings.Corners.save(cvs, r.x, ty, r.w, track_h);
         wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, pal.accent_top, pal.accent_bottom, .vertical);
         wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, pal.track.top, pal.track.bottom, .vertical);
         wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, pal.outline);
+        track.round(cvs, pal.outline);
         var i: i32 = 0;
         while (i <= 4) : (i += 1) {
-            const x = r.x + 2 + @divTrunc(knob_w, 2) + @divTrunc(span * i, 4);
+            const x = r.x + @divTrunc(knob_w, 2) + @divTrunc(span * i, 4);
             wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, pal.outline);
         }
         const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
@@ -1541,7 +1544,7 @@ pub fn dragEnds(ui: *const Context, id: Id) bool {
 const track_h = 7;
 
 fn slideTo(ui: *Context, r: Rect, span: i32, knob_w: i32, value: *f32, min: f32, max: f32) bool {
-    const pos = std.math.clamp(ui.pointer.x - r.x - 2 - @divTrunc(knob_w, 2), 0, span);
+    const pos = std.math.clamp(ui.pointer.x - r.x - @divTrunc(knob_w, 2), 0, span);
     const v = min + (max - min) * @as(f32, @floatFromInt(pos)) / @as(f32, @floatFromInt(@max(span, 1)));
     if (v == value.*) return false;
     value.* = v;
