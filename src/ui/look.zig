@@ -127,7 +127,7 @@ pub const FieldState = struct {
     /// The blinking cursor is showing.
     cursor_on: bool = true,
     /// Shown dimmed while the field is empty and not focused, such as
-    /// "Search".
+    /// "Search", where text typed will start.
     placeholder: ?[]const u8 = null,
 };
 
@@ -157,7 +157,7 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldSt
     if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
     if (st.placeholder) |s| if (t.text.items.len == 0 and !st.focused) {
         const f = v.clipped(tx, 0, w - 2, h);
-        wings.drawString(f, t.font, pal.dark_gray, tx + 4, ty, s);
+        wings.drawString(f, t.font, pal.dark_gray, tx, ty, s);
     };
     wings.well(v, pal, 0, 0, w, h, st.focused);
     corners.round(v, if (st.focused) pal.focus else pal.outline);
