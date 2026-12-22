@@ -1154,7 +1154,8 @@ pub fn scroller(ui: *Context, id: Id, r: Rect, top: *usize, o: ScrollerOptions) 
             .none;
         const corners = wings.Corners.save(ui.canvas(), r.x, r.y, r.w, r.h);
         paintScroller(ui.canvas(), &ui.theme.palette, r, .vertical, @intCast(top.*), @intCast(visible), @intCast(total), held);
-        if (o.rounded) corners.round(ui.canvas(), ui.theme.palette.outline);
+        const pal = &ui.theme.palette;
+        if (o.rounded) corners.round(ui.canvas(), if (p.knob != null) pal.outline else pal.face_disabled.edge);
     }
 }
 

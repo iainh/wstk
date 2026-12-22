@@ -149,21 +149,26 @@ pub fn scrollerParts(r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i
 }
 
 /// Paints the scroller `scrollerParts` lays out: a light trough in an
-/// outline, a knob with grip lines, and arrow buttons whose arrows are
-/// dimmed when there is nothing to scroll; the `pressed` arrow is drawn
-/// pushed in. Each arrow's face reaches a pixel into what follows it
-/// towards the trough, so it shares its edge with the knob, or with the
-/// other arrow when they are together.
+/// outline, a knob with grip lines, and arrow buttons, the `pressed` one
+/// drawn pushed in. With nothing to scroll it blends into the panel, as
+/// Haiku draws a disabled scroll bar: a flat trough of the panel's gray,
+/// light outlines, disabled arrow faces and faint arrows. Each arrow's
+/// face reaches a pixel into what follows it towards the trough, so it
+/// shares its edge with the knob, or with the other arrow when they are
+/// together.
 pub fn paintScroller(cv: font.Canvas, pal: *const wings.Palette, r: Rect, axis: wings.Axis, pos: i32, visible: i32, total: i32, pressed: ScrollerArrow) void {
     const vertical = axis == .vertical;
     const p = scrollerParts(r, axis, pos, visible, total);
-    wings.gradient(cv, r.x, r.y, r.w, r.h, pal.trough.top, pal.trough.bottom, axis.cross());
-    wings.rectangle(cv, r.x, r.y, r.w - 1, r.h - 1, pal.outline);
+    const enabled = p.knob != null;
+    if (enabled) {
+        wings.gradient(cv, r.x, r.y, r.w, r.h, pal.trough.top, pal.trough.bottom, axis.cross());
+    } else wings.fill(cv, r.x, r.y, r.w, r.h, pal.gray);
+    wings.rectangle(cv, r.x, r.y, r.w - 1, r.h - 1, if (enabled) pal.outline else pal.face_disabled.edge);
     if (p.knob) |k| {
         wings.controlFace(cv, pal, k.x, k.y, k.w, k.h, .normal, axis.cross());
         if ((if (vertical) k.h else k.w) >= 14) wings.grip(cv, pal, k, axis, 3);
     }
-    const col = if (p.knob != null) pal.mark else pal.disabled;
+    const col = if (enabled) pal.mark else pal.shade;
     inline for (.{ p.less, p.more }, .{ true, false }) |ar, less| {
         var f = ar;
         if (vertical) f.h += 1 else f.w += 1;
@@ -175,7 +180,8 @@ pub fn paintScroller(cv: font.Canvas, pal: *const wings.Palette, r: Rect, axis: 
             if (vertical) f.y -= 1 else f.x -= 1;
         }
         const held = pressed == (if (less) ScrollerArrow.less else ScrollerArrow.more);
-        wings.controlFace(cv, pal, f.x, f.y, f.w, f.h, if (held) .pushed else .normal, axis.cross());
+        const face: wings.Face = if (!enabled) .disabled else if (held) .pushed else .normal;
+        wings.controlFace(cv, pal, f.x, f.y, f.w, f.h, face, axis.cross());
         const dir: wings.Direction = if (vertical) (if (less) .up else .down) else (if (less) .left else .right);
         wings.arrow(cv, f, dir, 8, col);
     }
