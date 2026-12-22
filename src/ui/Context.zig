@@ -180,6 +180,9 @@ menu: ?Menu = null,
 /// A choice made in a pop-up menu, given to its button on the next
 /// pass.
 chosen: ?struct { id: Id, index: usize } = null,
+/// The flat button lit under the pointer, to draw it again when the
+/// pointer leaves it.
+flat_hot: ?Id = null,
 /// Double clicks: the last press's widget and time.
 last_click_id: ?Id = null,
 last_click_time: u32 = 0,
@@ -338,8 +341,6 @@ pub fn wrapHeight(ui: *const Context, f: ?*font.WMFont, w: i32, s: []const u8) i
     return wings.textHeight(f orelse ui.theme.fonts.normal, s, w - 8, true);
 }
 
-
-
 /// The canvas a painting pass draws on: the surface's, or a list row's
 /// view of it while the row is drawn.
 pub fn canvas(ui: *const Context) font.Canvas {
@@ -430,7 +431,6 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
     }
 }
 
-/// Ends the pass: drops the pointer capture on a release nobody took.
 /// Starts a pass that handles no event and paints nothing, to learn how
 /// large its layouts want to be from `measured` after it: as a window sizes
 /// itself to its contents (GTK's natural size).
@@ -439,6 +439,7 @@ pub fn beginMeasure(ui: *Context) void {
     ui.measuring = true;
 }
 
+/// Ends the pass: drops the pointer capture on a release nobody took.
 pub fn end(ui: *Context) void {
     if (ui.event == .release) ui.active = null;
 }
@@ -539,6 +540,14 @@ pub const ButtonOptions = struct {
     /// It opens a pop-up menu: it is clicked on the press, as menus open
     /// then, and stays pushed while the menu is open.
     menu: bool = false,
+    /// Shown alone in the middle of a button no wider than it is high,
+    /// and before the label in a wider one. A program fades it itself
+    /// for a button that is not `enabled`.
+    icon: ?*raster.Image = null,
+    icon_size: i32 = 16,
+    /// Without a face, as on a bar of bookmarks or folders: only outlined
+    /// while the pointer is over it, and pushed in while pressed.
+    flat: bool = false,
 };
 
 /// A command button. Returns true when it is clicked.
@@ -560,10 +569,113 @@ pub fn button(ui: *Context, id: Id, r: Rect, label_text: []const u8, o: ButtonOp
             ui.changed = true;
         }
     }
-    if (ui.painting()) {
-        look.button(ui.canvas(), &ui.theme, r, .{ .enabled = enabled, .pressed = ui.pushed(id, r) }, label_text);
+    if (o.flat) {
+        // The pass that moves the pointer on or off it draws it again.
+        const hot = enabled and ui.hovers(id, r);
+        if (hot != (ui.flat_hot == id)) {
+            ui.flat_hot = if (hot) id else null;
+            ui.changed = true;
+        }
     }
+    if (ui.painting()) ui.paintButton(r, label_text, o, ui.pushed(id, r), ui.flat_hot == id);
     return clicked;
+}
+
+fn paintButton(ui: *Context, r: Rect, label_text: []const u8, o: ButtonOptions, pressed: bool, hot: bool) void {
+    const cv = ui.canvas();
+    const pal = &ui.theme.palette;
+    if (!o.flat) {
+        look.button(cv, &ui.theme, r, .{ .enabled = o.enabled, .pressed = pressed }, if (o.icon == null) label_text else "");
+        if (o.icon == null) return;
+    } else if (pressed) {
+        look.buttonFace(cv, pal, r, .pushed);
+    } else if (hot) {
+        // An outline with its corners left out, as rounded as a button's.
+        cv.fill(.{ .x = r.x + 1, .y = r.y, .w = r.w - 2, .h = 1 }, pal.outline);
+        cv.fill(.{ .x = r.x + 1, .y = r.y + r.h - 1, .w = r.w - 2, .h = 1 }, pal.outline);
+        cv.fill(.{ .x = r.x, .y = r.y + 1, .w = 1, .h = r.h - 2 }, pal.outline);
+        cv.fill(.{ .x = r.x + r.w - 1, .y = r.y + 1, .w = 1, .h = r.h - 2 }, pal.outline);
+    }
+    // Pushed in a pixel while pressed, as the face is.
+    const d: i32 = @intFromBool(pressed);
+    const n = o.icon_size;
+    const iy = r.y + @divTrunc(r.h - n, 2) + d;
+    if (o.icon) |img| if (r.w <= r.h) return ui.image(img, .{ .x = r.x + @divTrunc(r.w - n, 2) + d, .y = iy, .w = n, .h = n });
+    const f = ui.theme.fonts.normal;
+    const ty = r.y + @divTrunc(r.h - @as(i32, @intCast(f.height)), 2) + d;
+    const col = if (o.enabled) pal.black else pal.disabled;
+    var buf: [256]u8 = undefined;
+    const img = o.icon orelse {
+        const s = widgets.fit(f, label_text, r.w - 8, &buf);
+        return ui.text(f, r.x + @divTrunc(r.w - ui.textWidth(f, s), 2) + d, ty, col, s);
+    };
+    const ix = r.x + @divTrunc(r.h - n, 2) + d;
+    ui.image(img, .{ .x = ix, .y = iy, .w = n, .h = n });
+    const tx = ix + n + icon_gap;
+    ui.text(f, tx, ty, col, widgets.fit(f, label_text, r.x + r.w - 6 - tx, &buf));
+}
+
+/// Between a button's icon and its label.
+const icon_gap = 5;
+
+/// How wide a button `h` high is that shows all of `label_text` after an
+/// icon `icon_size` square.
+pub fn iconButtonWidth(ui: *const Context, label_text: []const u8, icon_size: i32, h: i32) i32 {
+    return @divTrunc(h - icon_size, 2) + icon_size + icon_gap + ui.textWidth(ui.theme.fonts.normal, label_text) + 8;
+}
+
+// ---- dialogs over a window's contents ----
+
+/// Where a dialog `w` wide and `h` high goes over `area`: a third of the
+/// way down it, and never wider than it.
+pub fn dialogRect(area: Rect, w: i32, h: i32) Rect {
+    const dw = @min(w, area.w - 24);
+    return .{ .x = area.x + @divTrunc(area.w - dw, 2), .y = area.y + @max(12, @divTrunc(area.h - h, 3)), .w = dw, .h = h };
+}
+
+/// Between a dialog's edge and what it holds.
+pub const dialog_margin = 16;
+
+/// A dialog's raised box at `r`, with its title in bold; returns where
+/// what it holds begins under the title. What lies under the dialog no
+/// longer shapes the pointer.
+pub fn dialogFrame(ui: *Context, r: Rect, title: []const u8) i32 {
+    ui.cursor = .default;
+    if (ui.painting()) {
+        ui.fill(r, ui.theme.palette.gray);
+        ui.canvas().outline(r, ui.theme.palette.black);
+        ui.relief(r.inset(1), .raised);
+        const f = ui.theme.fonts.bold;
+        var buf: [256]u8 = undefined;
+        ui.text(f, r.x + dialog_margin, r.y + dialog_margin, ui.theme.palette.black, widgets.fit(f, title, r.w - 2 * dialog_margin, &buf));
+    }
+    return r.y + dialog_margin + ui.theme.metrics.line_height;
+}
+
+pub const DialogAnswer = enum { none, ok, cancel };
+
+/// The buttons at the foot of the dialog `id` in `r`: `ok` at the right
+/// end, which Return also presses, and `cancel` before it, which Escape
+/// does; without one, Escape presses `ok`. Call it last, as it takes the
+/// pass's event, so nothing under the dialog sees it.
+pub fn dialogButtons(ui: *Context, id: Id, r: Rect, ok: []const u8, cancel: ?[]const u8) DialogAnswer {
+    var out: DialogAnswer = .none;
+    const h = ui.theme.metrics.button_height;
+    const y = r.y + r.h - dialog_margin - h;
+    const ok_w = ui.buttonWidth(ok, 84);
+    const x = r.x + r.w - dialog_margin - ok_w;
+    if (ui.button(id.child(.ok), .{ .x = x, .y = y, .w = ok_w, .h = h }, ok, .{})) out = .ok;
+    if (cancel) |s| {
+        const w = ui.buttonWidth(s, 84);
+        if (ui.button(id.child(.cancel), .{ .x = x - 8 - w, .y = y, .w = w, .h = h }, s, .{})) out = .cancel;
+    }
+    if (ui.event == .key) switch (ui.event.key.key) {
+        .escape => out = if (cancel == null) .ok else .cancel,
+        .enter => out = .ok,
+        else => {},
+    };
+    if (ui.event != .motion) ui.event = .none;
+    return out;
 }
 
 /// Whether button `id` at `r` shows pushed: held down with the pointer
@@ -1991,4 +2103,35 @@ test "cursors are numbered as cursor-shape-v1 numbers them, and named as themes 
     try std.testing.expectEqualStrings("col-resize", Cursor.col_resize.name());
     try std.testing.expectEqualStrings("default", Cursor.default.name());
     try std.testing.expectEqualStrings("nesw-resize", Cursor.nesw_resize.name());
+}
+
+test "a dialog's buttons answer Return, Escape and clicks, and take the event" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const r = dialogRect(.{ .w = 800, .h = 600 }, 400, 150);
+    try std.testing.expectEqual(Rect{ .x = 200, .y = 150, .w = 400, .h = 150 }, r);
+    const pass = struct {
+        fn pass(u: *Context, ev: Event, at: Point, dr: Rect, cancel: ?[]const u8) !DialogAnswer {
+            u.pointer = at;
+            u.begin(ev, null);
+            defer u.end();
+            const a = u.dialogButtons(.of("d", 0), dr, "OK", cancel);
+            try std.testing.expect(u.event == .none);
+            return a;
+        }
+    }.pass;
+    const out: Point = .{ .x = 5, .y = 5 };
+    try std.testing.expectEqual(.ok, try pass(&ui, .{ .key = .{ .key = .enter } }, out, r, "Cancel"));
+    try std.testing.expectEqual(.cancel, try pass(&ui, .{ .key = .{ .key = .escape } }, out, r, "Cancel"));
+    try std.testing.expectEqual(.ok, try pass(&ui, .{ .key = .{ .key = .escape } }, out, r, null));
+    // OK at the right end, Cancel left of it; a press beside them is lost.
+    const y = r.y + r.h - dialog_margin - 5;
+    for ([_]struct { i32, DialogAnswer }{ .{ 30, .ok }, .{ 130, .cancel }, .{ 300, .none } }) |k| {
+        const p: Point = .{ .x = r.x + r.w - k[0], .y = y };
+        try std.testing.expectEqual(.none, try pass(&ui, .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, p, r, "Cancel"));
+        try std.testing.expectEqual(k[1], try pass(&ui, .{ .release = c.BTN_LEFT }, p, r, "Cancel"));
+    }
 }
