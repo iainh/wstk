@@ -59,6 +59,9 @@ const max_rows = 30;
 const check_space = 16;
 const icon_px = 16;
 const arrow_space = 14;
+/// How far labels sit inside the border at the sides; the first and last
+/// sit as far inside it at the top and bottom.
+const text_inset = 8;
 
 const Win = struct {
     menus: *Menus,
@@ -68,6 +71,9 @@ const Win = struct {
     width: i32,
     entry_h: i32,
     sep_h: i32,
+    /// The room above the first entry and below the last, inside the
+    /// border.
+    pad: i32,
     /// The first entry shown, when they scroll.
     top: usize = 0,
     /// How many entries show at once.
@@ -87,14 +93,14 @@ const Win = struct {
     /// Entry `i`'s top, inside the border, or null when scrolled out.
     fn itemY(w: *const Win, i: usize) ?i32 {
         if (i < w.top or i >= w.top + w.rows) return null;
-        var y: i32 = 1;
+        var y: i32 = 1 + w.pad;
         for (w.top..i) |k| y += w.height(k);
         return y;
     }
 
     fn itemAt(w: *const Win, x: i32, y: i32) ?usize {
         if (x < 1 or x >= w.width + 1) return null;
-        var top: i32 = 1;
+        var top: i32 = 1 + w.pad;
         for (w.top..@min(w.items.len, w.top + w.rows)) |i| {
             const h = w.height(i);
             if (y >= top and y < top + h) return if (choosable(w.items[i])) i else null;
@@ -260,6 +266,7 @@ pub const Menus = struct {
             .width = 0,
             .entry_h = m.theme.metrics.row_height,
             .sep_h = 7,
+            .pad = 0,
             .rows = 0,
             .has_check = false,
             .has_icon = false,
@@ -275,12 +282,15 @@ pub const Menus = struct {
             lw = @max(lw, ui.textWidth(f, it.label) + if (it.indent) @as(i32, 12) else 0);
         }
         if (w.has_icon) w.entry_h = @max(w.entry_h, icon_px + 4);
+        // From the plain row height, so every menu, and its submenus'
+        // first entries beside their own, has the same.
+        w.pad = @max(0, text_inset - @divTrunc(m.theme.metrics.row_height - @as(i32, @intCast(f.height)), 2));
         const right = @max(w.key_w, if (has_sub) @as(i32, arrow_space) else 0);
         const left = (if (w.has_check) @as(i32, check_space) else 0) + (if (w.has_icon) @as(i32, icon_px + 4) else 0);
         w.width = @max(min_w - 2, lw + 24 + left + right);
         w.width = @max(w.width, 80);
         var h: i32 = 0;
-        const room = if (parent.room()) |r| r[1] - 2 else std.math.maxInt(i32);
+        const room = if (parent.room()) |r| r[1] - 2 - 2 * w.pad else std.math.maxInt(i32);
         while (w.rows < @min(items.len, max_rows)) : (w.rows += 1) {
             const next = h + w.height(w.rows);
             if (next > room and w.rows > 0) break;
@@ -291,7 +301,7 @@ pub const Menus = struct {
             .paint = paint,
             .input = input,
             .close = onClose,
-        }, w.width + 2, h + 2, place, true) catch {
+        }, w.width + 2, h + 2 + 2 * w.pad, place, true) catch {
             gpa.destroy(w);
             return null;
         };
@@ -349,8 +359,10 @@ pub const Menus = struct {
         const empty = [_]Item{.{ .label = "(empty)", .enabled = false }};
         const shown: []const Item = if (items.len == 0) m.alloc().dupe(Item, &empty) catch return else items;
         const y = w.itemY(i) orelse return;
-        // Beside the entry, the borders overlapping on either side.
-        const anchor: [4]i32 = if (m.end) .{ 1, y - 1, w.width, w.entry_h } else .{ 0, y - 1, w.width + 1, w.entry_h };
+        // Beside the entry, the borders overlapping on either side, and
+        // its first entry level with this one.
+        const ay = y - 1 - w.pad;
+        const anchor: [4]i32 = if (m.end) .{ 1, ay, w.width, w.entry_h } else .{ 0, ay, w.width + 1, w.entry_h };
         if (m.openAt(w.surface, .{ .anchor = anchor, .beside = true, .end = m.end }, shown, w.level + 1, 0) != null) w.open_sub = i;
     }
 
@@ -474,7 +486,7 @@ pub const Menus = struct {
             const lit = (w.highlighted == i or w.open_sub == i) and choosable(it);
             if (lit) cv.fill(r, pal.menu_highlight);
             const col = if (!it.enabled and !it.group) pal.disabled else pal.black;
-            var tx = r.x + 8;
+            var tx = r.x + text_inset;
             if (w.has_check) {
                 if (it.check == true) ui.look.checkMark(cv, .{ .x = tx, .y = r.y + @divTrunc(r.h - 10, 2), .w = 10, .h = 10 }, col);
                 tx += check_space;
@@ -488,9 +500,9 @@ pub const Menus = struct {
             const right: i32 = if (it.key != null) w.key_w else if (cascades(it)) arrow_space else 0;
             var buf: [256]u8 = undefined;
             const font = if (it.group) theme.fonts.bold else f;
-            cv.text(font, .{ .x = tx, .y = ty }, col, ui.fit(font, it.label, r.x + r.w - 8 - tx - right, &buf));
+            cv.text(font, .{ .x = tx, .y = ty }, col, ui.fit(font, it.label, r.x + r.w - text_inset - tx - right, &buf));
             if (it.key) |k| {
-                cv.text(f, .{ .x = r.x + r.w - 8 - ui.textWidth(f, k), .y = ty }, col, k);
+                cv.text(f, .{ .x = r.x + r.w - text_inset - ui.textWidth(f, k), .y = ty }, col, k);
             } else if (cascades(it)) {
                 // Pointing the way the submenu opens.
                 const ax: f32 = @floatFromInt(r.x + r.w - 12);
