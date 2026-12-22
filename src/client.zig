@@ -1066,6 +1066,9 @@ pub const Display = struct {
     xkb: ?*c.struct_xkb_context = null,
     keymap: ?*c.struct_xkb_keymap = null,
     xkb_state: ?*c.struct_xkb_state = null,
+    /// Dead keys and Compose sequences, by the locale's table; null when
+    /// it has none.
+    compose: ?*c.struct_xkb_compose_state = null,
     mods: Mods = .{},
     /// How much windows' layouts are enlarged on screen, for a font larger
     /// than they were laid out for (see `setZoom`).
@@ -1138,6 +1141,7 @@ pub const Display = struct {
         _ = c.wl_display_roundtrip(display);
         if (d.compositor == null or d.shm == null or d.wm_base == null) return error.MissingGlobals;
         d.xkb = c.xkb_context_new(c.XKB_CONTEXT_NO_FLAGS);
+        d.compose = newCompose(d.xkb);
         d.repeat_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
         if (d.ddm != null and d.seat != null) {
             d.data_device = c.wl_data_device_manager_get_data_device(d.ddm.?, d.seat.?);
@@ -1666,15 +1670,53 @@ pub const Display = struct {
         if (d.alive(t)) t.showCursor();
     }
 
-    fn keyEvent(d: *Display, key: u32, repeat: bool) void {
-        const st = d.xkb_state orelse return;
+    /// The state of the Compose table for the user's locale, as setlocale
+    /// would name it.
+    fn newCompose(xkb: ?*c.struct_xkb_context) ?*c.struct_xkb_compose_state {
+        const locale: [*c]const u8 = for ([_][*:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+            const v = c.getenv(name);
+            if (v != null and v[0] != 0) break v;
+        } else "C";
+        const table = c.xkb_compose_table_new_from_locale(xkb, locale, c.XKB_COMPOSE_COMPILE_NO_FLAGS) orelse return null;
+        // The state holds it.
+        defer c.xkb_compose_table_unref(table);
+        return c.xkb_compose_state_new(table, c.XKB_COMPOSE_STATE_NO_FLAGS);
+    }
+
+    /// Sends a key pressed or, with `repeat`, held. Returns whether it may
+    /// repeat: a key of a Compose sequence, such as a dead key, does not.
+    fn keyEvent(d: *Display, key: u32, repeat: bool) bool {
+        const st = d.xkb_state orelse return false;
         const code = key + 8;
-        const sym = c.xkb_state_key_get_one_sym(st, code);
-        var utf8: [16]u8 = undefined;
-        const n = c.xkb_state_key_get_utf8(st, code, &utf8, utf8.len);
+        var sym = c.xkb_state_key_get_one_sym(st, code);
+        var utf8: [64]u8 = undefined;
+        var n = c.xkb_state_key_get_utf8(st, code, &utf8, utf8.len);
+        if (sym == c.XKB_KEY_Escape and d.dragging) {
+            d.cancelDrag();
+            return false;
+        }
+        var composed = false;
+        if (d.compose) |cs| if (!repeat and c.xkb_compose_state_feed(cs, sym) == c.XKB_COMPOSE_FEED_ACCEPTED) {
+            switch (c.xkb_compose_state_get_status(cs)) {
+                // Part of a sequence, or the key that broke one off, which
+                // is dropped with it, as in GTK.
+                c.XKB_COMPOSE_COMPOSING => return false,
+                c.XKB_COMPOSE_CANCELLED => {
+                    c.xkb_compose_state_reset(cs);
+                    return false;
+                },
+                c.XKB_COMPOSE_COMPOSED => {
+                    sym = c.xkb_compose_state_get_one_sym(cs);
+                    n = c.xkb_compose_state_get_utf8(cs, &utf8, utf8.len);
+                    c.xkb_compose_state_reset(cs);
+                    composed = true;
+                },
+                else => {},
+            }
+        };
         const len: usize = if (n > 0 and n < utf8.len) @intCast(n) else 0;
-        if (sym == c.XKB_KEY_Escape and d.dragging) return d.cancelDrag();
         d.send(d.keyboard_focus, .{ .key = .{ .sym = sym, .mods = d.mods, .utf8 = utf8[0..len], .code = key, .repeat = repeat } });
+        return !composed;
     }
 
     fn sendPrecise(s: ?*Surface, ev: Precise) void {
@@ -1687,7 +1729,7 @@ pub const Display = struct {
         var expirations: u64 = 0;
         if (c.read(d.repeat_fd, &expirations, 8) != 8) return;
         if (d.repeat_key == 0) return;
-        d.keyEvent(d.repeat_key, true);
+        _ = d.keyEvent(d.repeat_key, true);
     }
 
     fn setRepeat(d: *Display, key: u32) void {
@@ -1971,6 +2013,7 @@ pub const Display = struct {
     fn onKeyboardLeave(data: ?*anyopaque, _: ?*c.struct_wl_keyboard, _: u32, _: ?*c.struct_wl_surface) callconv(.c) void {
         const d: *Display = @ptrCast(@alignCast(data));
         d.setRepeat(0);
+        if (d.compose) |cs| c.xkb_compose_state_reset(cs);
         if (d.keyboard_focus) |s| {
             s.focused = false;
             d.send(s, .{ .focus = false });
@@ -1982,8 +2025,8 @@ pub const Display = struct {
         const d: *Display = @ptrCast(@alignCast(data));
         if (state == c.WL_KEYBOARD_KEY_STATE_PRESSED) {
             d.input_serial = serial;
-            d.keyEvent(key, false);
-            const repeats = if (d.keymap) |k| c.xkb_keymap_key_repeats(k, key + 8) != 0 else false;
+            const repeats = d.keyEvent(key, false) and
+                if (d.keymap) |k| c.xkb_keymap_key_repeats(k, key + 8) != 0 else false;
             d.setRepeat(if (repeats) key else 0);
         } else {
             if (key == d.repeat_key) d.setRepeat(0);
