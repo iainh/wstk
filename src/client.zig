@@ -27,7 +27,8 @@
 //! client headers of xdg-shell, xdg-decoration, viewporter,
 //! fractional-scale, cursor-shape and xdg-activation; wstk links their
 //! glue code. With linux-dmabuf-v1's header too, the toolkit also shows
-//! buffers the GPU made (see `Dmabuf`).
+//! buffers the GPU made (see `Dmabuf`), and with xdg-foreign-unstable-v2's
+//! it names a window to other programs (see `Surface.exportHandle`).
 
 const std = @import("std");
 const c = @import("c");
@@ -175,6 +176,9 @@ pub const Hook = struct {
 
 /// The program's "c" module has linux-dmabuf-v1's client header.
 const has_dmabuf = @hasDecl(c, "zwp_linux_dmabuf_v1_interface");
+
+/// Whether the program's "c" module has xdg-foreign-unstable-v2's header.
+const has_foreign = @hasDecl(c, "zxdg_exporter_v2_interface");
 
 /// Buffers the GPU made, shown by the compositor without a copy
 /// (zwp_linux_dmabuf_v1, version 4 or later): what it accepts, and
@@ -549,6 +553,10 @@ pub const Surface = struct {
     buffers: [2]Buffer = .{ .{}, .{} },
     /// The window is active (has the keyboard).
     focused: bool = false,
+    /// Its name for other programs, once it has one, and the
+    /// zxdg_exported_v2 that keeps it (see `exportHandle`).
+    handle: ?[:0]u8 = null,
+    exported: ?*anyopaque = null,
     /// See `embed`.
     embeds: std.ArrayList(*Embedded) = .empty,
 
@@ -706,6 +714,31 @@ pub const Surface = struct {
         if (on) c.xdg_toplevel_set_fullscreen(t, null) else c.xdg_toplevel_unset_fullscreen(t);
     }
 
+    /// Asks the compositor for a name other programs can call the window
+    /// by, so that a dialog they open for it, such as a desktop portal's
+    /// file chooser, stays over it. `handle` has it once it comes, for the
+    /// window's life. Nothing happens when the compositor has no
+    /// xdg-foreign, or the program left out its header.
+    pub fn exportHandle(s: *Surface) void {
+        if (comptime !has_foreign) return;
+        if (s.exported != null) return;
+        const d = s.disp;
+        const g = d.global("zxdg_exporter_v2") orelse return;
+        const e: *c.struct_zxdg_exporter_v2 = @ptrCast(Display.bind(d.registry, g.name, &c.zxdg_exporter_v2_interface, 1) orelse return);
+        defer c.zxdg_exporter_v2_destroy(e);
+        const x = c.zxdg_exporter_v2_export_toplevel(e, s.wl) orelse return;
+        s.exported = x;
+        const Listener = struct {
+            const listener: c.struct_zxdg_exported_v2_listener = .{ .handle = onHandle };
+            fn onHandle(data: ?*anyopaque, _: ?*c.struct_zxdg_exported_v2, name: [*c]const u8) callconv(.c) void {
+                const t: *Surface = @ptrCast(@alignCast(data));
+                if (t.handle) |old| gpa.free(old);
+                t.handle = gpa.dupeSentinel(u8, std.mem.span(name), 0) catch null;
+            }
+        };
+        _ = c.zxdg_exported_v2_add_listener(x, &Listener.listener, s);
+    }
+
     /// A new embedded surface in the window, hidden until `place`d.
     pub fn embed(s: *Surface) !*Embedded {
         const d = s.disp;
@@ -764,6 +797,8 @@ pub const Surface = struct {
         };
         // A callback still pending would be told of a frame after `s` is gone.
         if (s.frame_cb) |cb| c.wl_callback_destroy(cb);
+        if (comptime has_foreign) if (s.exported) |x| c.zxdg_exported_v2_destroy(@ptrCast(x));
+        if (s.handle) |h| gpa.free(h);
         if (s.fractional) |f| c.wp_fractional_scale_v1_destroy(f);
         if (s.viewport) |v| c.wp_viewport_destroy(v);
         if (s.decoration) |dd| c.zxdg_toplevel_decoration_v1_destroy(dd);

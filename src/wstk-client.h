@@ -6,7 +6,8 @@
  * protocols in protocol/: waystep-dock-v1,
  * wlr-foreign-toplevel-management-unstable-v1 and
  * wlr-output-management-unstable-v1. With linux-dmabuf-v1's header,
- * client.zig also shows buffers the GPU made. */
+ * client.zig also shows buffers the GPU made, and with
+ * xdg-foreign-unstable-v2's it names a window to other programs. */
 #ifndef WSTK_CLIENT_H
 #define WSTK_CLIENT_H
 

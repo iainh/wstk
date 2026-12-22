@@ -35,6 +35,7 @@ const client_protocols = [_]struct { []const u8, []const u8 }{
     .{ "staging/ext-session-lock/ext-session-lock-v1.xml", "ext-session-lock-v1" },
     .{ "unstable/xdg-output/xdg-output-unstable-v1.xml", "xdg-output-unstable-v1" },
     .{ "staging/alpha-modifier/alpha-modifier-v1.xml", "alpha-modifier-v1" },
+    .{ "unstable/xdg-foreign/xdg-foreign-unstable-v2.xml", "xdg-foreign-unstable-v2" },
 };
 
 /// Client protocols from this tree's protocol/ that WayStep's programs
