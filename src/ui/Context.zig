@@ -1567,11 +1567,14 @@ pub fn colorWell(ui: *Context, id: Id, r: Rect, col: Rgb, o: ColorWellOptions) b
         const cvs = ui.canvas();
         const pal = ui.theme.palette;
         const down = ui.active == id and r.contains(ui.pointer);
+        // Rounded as a button is, its ring too.
+        const corners = wings.Corners.save(cvs, r.x, r.y, r.w, r.h);
         wings.controlFace(cvs, &pal, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
         if (selected) {
             wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, pal.focus);
             wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, pal.focus);
         }
+        corners.round(cvs, if (selected) pal.focus else if (down) pal.face_pushed.edge else pal.face.edge);
         const swatch = r.inset(5);
         wings.fill(cvs, swatch.x, swatch.y, swatch.w, swatch.h, col);
         wings.rectangle(cvs, swatch.x, swatch.y, swatch.w - 1, swatch.h - 1, pal.outline);
