@@ -138,6 +138,9 @@ pub const Handler = struct {
     close: *const fn (ctx: *anyopaque) void,
     /// The compositor gave the window a new size.
     resized: ?*const fn (ctx: *anyopaque, w: i32, h: i32) void = null,
+    /// The window began or stopped covering the screen, whoever asked:
+    /// the program (`Surface.setFullscreen`) or the user.
+    fullscreened: ?*const fn (ctx: *anyopaque, on: bool) void = null,
     dnd: ?*const fn (ctx: *anyopaque, ev: Dnd) DndReply = null,
 };
 
@@ -521,6 +524,13 @@ pub const Surface = struct {
     /// A size the compositor asked for, on screen, taken when it
     /// configures the surface.
     pending: ?[2]i32 = null,
+    /// The window covers the screen, and whether it will once the
+    /// compositor configures the surface.
+    fullscreen: bool = false,
+    pending_fullscreen: bool = false,
+    /// Its size, laid out, before it covered the screen, taken again
+    /// after when the compositor leaves the size to it.
+    windowed: ?[2]i32 = null,
     /// The largest size on screen that fits the compositor's screen, from
     /// configure_bounds.
     bounds: ?[2]i32 = null,
@@ -671,6 +681,14 @@ pub const Surface = struct {
             c.wl_pointer_set_cursor(d.pointer orelse return, d.enter_serial, null, 0, 0);
         } else c.wp_cursor_shape_device_v1_set_shape(d.cursor_device orelse return, d.enter_serial, @backingInt(shape));
         d.cursor_shape = shape;
+    }
+
+    /// Asks the compositor to show the window over the whole screen,
+    /// without its frame, or as it was. `fullscreen` changes, and
+    /// `Handler.fullscreened` is told, once it has.
+    pub fn setFullscreen(s: *Surface, on: bool) void {
+        const t = s.toplevel orelse return;
+        if (on) c.xdg_toplevel_set_fullscreen(t, null) else c.xdg_toplevel_unset_fullscreen(t);
     }
 
     /// A new embedded surface in the window, hidden until `place`d.
@@ -867,10 +885,15 @@ pub const Surface = struct {
     fn onSurfaceConfigure(data: ?*anyopaque, xs: ?*c.struct_xdg_surface, serial: u32) callconv(.c) void {
         const s: *Surface = @ptrCast(@alignCast(data));
         c.xdg_surface_ack_configure(xs, serial);
-        if (s.pending) |sz| {
-            s.pending = null;
-            const lw = @max(s.laidOut(sz[0]), s.min_w);
-            const lh = @max(s.laidOut(sz[1]), s.min_h);
+        const switched = s.pending_fullscreen != s.fullscreen;
+        s.fullscreen = s.pending_fullscreen;
+        if (switched and s.fullscreen) s.windowed = .{ s.width, s.height };
+        const size: ?[2]i32 = if (s.pending) |sz|
+            .{ @max(s.laidOut(sz[0]), s.min_w), @max(s.laidOut(sz[1]), s.min_h) }
+        else if (switched and !s.fullscreen) s.windowed else null;
+        s.pending = null;
+        if (size) |sz| {
+            const lw, const lh = sz;
             if (!s.fixed and (lw != s.width or lh != s.height)) {
                 s.width = lw;
                 s.height = lh;
@@ -881,6 +904,7 @@ pub const Surface = struct {
         // is ready to paint.
         s.configured = true;
         s.dirty = true;
+        if (switched) if (s.handler.fullscreened) |f| f(s.handler.ctx, s.fullscreen);
     }
 
     const toplevel_listener: c.struct_xdg_toplevel_listener = .{
@@ -892,9 +916,15 @@ pub const Surface = struct {
 
     /// The compositor's size for the window, taken with the surface's
     /// configure; zero leaves the size to the window.
-    fn onToplevelConfigure(data: ?*anyopaque, _: ?*c.struct_xdg_toplevel, w: i32, h: i32, _: ?*c.struct_wl_array) callconv(.c) void {
+    fn onToplevelConfigure(data: ?*anyopaque, _: ?*c.struct_xdg_toplevel, w: i32, h: i32, states: ?*c.struct_wl_array) callconv(.c) void {
         const s: *Surface = @ptrCast(@alignCast(data));
         if (w > 0 and h > 0) s.pending = .{ w, h };
+        s.pending_fullscreen = false;
+        const a = states orelse return;
+        if (a.size == 0) return;
+        for (@as([*]const u32, @ptrCast(@alignCast(a.data)))[0 .. a.size / 4]) |st| {
+            if (st == c.XDG_TOPLEVEL_STATE_FULLSCREEN) s.pending_fullscreen = true;
+        }
     }
 
     /// The largest size the window should be, such as the screen's area
