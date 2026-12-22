@@ -57,6 +57,8 @@ pub const NavFn = *const fn (ctx: *anyopaque, arena: std.mem.Allocator, path: []
 /// room; more scroll.
 const max_rows = 30;
 const check_space = 16;
+/// A check mark's square, as in a pop-up button's menu.
+const check_px = 14;
 const icon_px = 16;
 const arrow_space = 14;
 /// How far labels sit inside the border at the sides; the first and last
@@ -488,7 +490,7 @@ pub const Menus = struct {
             const col = if (!it.enabled and !it.group) pal.disabled else pal.black;
             var tx = r.x + text_inset;
             if (w.has_check) {
-                if (it.check == true) ui.look.checkMark(cv, .{ .x = tx, .y = r.y + @divTrunc(r.h - 10, 2), .w = 10, .h = 10 }, col);
+                if (it.check == true) ui.look.checkMark(cv, .{ .x = tx, .y = r.y + @divTrunc(r.h - check_px, 2), .w = check_px, .h = check_px }, col);
                 tx += check_space;
             }
             if (w.has_icon) {
