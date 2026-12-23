@@ -637,15 +637,21 @@ pub fn dialogRect(area: Rect, w: i32, h: i32) Rect {
 /// Between a dialog's edge and what it holds.
 pub const dialog_margin = 16;
 
-/// A dialog's raised box at `r`, with its title in bold; returns where
-/// what it holds begins under the title. What lies under the dialog no
-/// longer shapes the pointer.
-pub fn dialogFrame(ui: *Context, r: Rect, title: []const u8) i32 {
+/// A dialog's raised box at `r`, for one that draws a header of its own.
+/// What lies under the dialog no longer shapes the pointer.
+pub fn dialogBox(ui: *Context, r: Rect) void {
     ui.cursor = .default;
+    if (!ui.painting()) return;
+    ui.fill(r, ui.theme.palette.gray);
+    ui.canvas().outline(r, ui.theme.palette.black);
+    ui.relief(r.inset(1), .raised);
+}
+
+/// A dialog's box at `r` with its title in bold; returns where what it
+/// holds begins under the title.
+pub fn dialogFrame(ui: *Context, r: Rect, title: []const u8) i32 {
+    ui.dialogBox(r);
     if (ui.painting()) {
-        ui.fill(r, ui.theme.palette.gray);
-        ui.canvas().outline(r, ui.theme.palette.black);
-        ui.relief(r.inset(1), .raised);
         const f = ui.theme.fonts.bold;
         var buf: [256]u8 = undefined;
         ui.text(f, r.x + dialog_margin, r.y + dialog_margin, ui.theme.palette.black, widgets.fit(f, title, r.w - 2 * dialog_margin, &buf));
@@ -655,24 +661,31 @@ pub fn dialogFrame(ui: *Context, r: Rect, title: []const u8) i32 {
 
 pub const DialogAnswer = enum { none, ok, cancel };
 
+pub const DialogOptions = struct {
+    /// Else `ok` cannot be pressed yet, by Return either.
+    ok_enabled: bool = true,
+};
+
 /// The buttons at the foot of the dialog `id` in `r`: `ok` at the right
 /// end, ringed as Return also presses it, and `cancel` before it, which Escape
 /// does; without one, Escape presses `ok`. Call it last, as it takes the
 /// pass's event, so nothing under the dialog sees it.
-pub fn dialogButtons(ui: *Context, id: Id, r: Rect, ok: []const u8, cancel: ?[]const u8) DialogAnswer {
+pub fn dialogButtons(ui: *Context, id: Id, r: Rect, ok: []const u8, cancel: ?[]const u8, o: DialogOptions) DialogAnswer {
     var out: DialogAnswer = .none;
     const h = ui.theme.metrics.button_height;
     const y = r.y + r.h - dialog_margin - h;
     const ok_w = ui.buttonWidth(ok, 84);
     const x = r.x + r.w - dialog_margin - ok_w;
-    if (ui.button(id.child(.ok), .{ .x = x, .y = y, .w = ok_w, .h = h }, ok, .{ .default = true })) out = .ok;
+    if (ui.button(id.child(.ok), .{ .x = x, .y = y, .w = ok_w, .h = h }, ok, .{ .enabled = o.ok_enabled, .default = true })) out = .ok;
     if (cancel) |s| {
         const w = ui.buttonWidth(s, 84);
         if (ui.button(id.child(.cancel), .{ .x = x - 8 - w, .y = y, .w = w, .h = h }, s, .{})) out = .cancel;
     }
     if (ui.event == .key) switch (ui.event.key.key) {
         .escape => out = if (cancel == null) .ok else .cancel,
-        .enter => out = .ok,
+        .enter => if (o.ok_enabled) {
+            out = .ok;
+        },
         else => {},
     };
     if (ui.event != .motion) ui.event = .none;
@@ -2145,25 +2158,28 @@ test "a dialog's buttons answer Return, Escape and clicks, and take the event" {
     const r = dialogRect(.{ .w = 800, .h = 600 }, 400, 150);
     try std.testing.expectEqual(Rect{ .x = 200, .y = 150, .w = 400, .h = 150 }, r);
     const pass = struct {
-        fn pass(u: *Context, ev: Event, at: Point, dr: Rect, cancel: ?[]const u8) !DialogAnswer {
+        fn pass(u: *Context, ev: Event, at: Point, dr: Rect, cancel: ?[]const u8, o: DialogOptions) !DialogAnswer {
             u.pointer = at;
             u.begin(ev, null);
             defer u.end();
-            const a = u.dialogButtons(.of("d", 0), dr, "OK", cancel);
+            const a = u.dialogButtons(.of("d", 0), dr, "OK", cancel, o);
             try std.testing.expect(u.event == .none);
             return a;
         }
     }.pass;
     const out: Point = .{ .x = 5, .y = 5 };
-    try std.testing.expectEqual(.ok, try pass(&ui, .{ .key = .{ .key = .enter } }, out, r, "Cancel"));
-    try std.testing.expectEqual(.cancel, try pass(&ui, .{ .key = .{ .key = .escape } }, out, r, "Cancel"));
-    try std.testing.expectEqual(.ok, try pass(&ui, .{ .key = .{ .key = .escape } }, out, r, null));
+    try std.testing.expectEqual(.ok, try pass(&ui, .{ .key = .{ .key = .enter } }, out, r, "Cancel", .{}));
+    try std.testing.expectEqual(.cancel, try pass(&ui, .{ .key = .{ .key = .escape } }, out, r, "Cancel", .{}));
+    try std.testing.expectEqual(.ok, try pass(&ui, .{ .key = .{ .key = .escape } }, out, r, null, .{}));
+    // While OK cannot be pressed, Return does nothing and Escape cancels.
+    try std.testing.expectEqual(.none, try pass(&ui, .{ .key = .{ .key = .enter } }, out, r, "Cancel", .{ .ok_enabled = false }));
+    try std.testing.expectEqual(.cancel, try pass(&ui, .{ .key = .{ .key = .escape } }, out, r, "Cancel", .{ .ok_enabled = false }));
     // OK at the right end, Cancel left of it; a press beside them is lost.
     const y = r.y + r.h - dialog_margin - 5;
     for ([_]struct { i32, DialogAnswer }{ .{ 30, .ok }, .{ 130, .cancel }, .{ 300, .none } }) |k| {
         const p: Point = .{ .x = r.x + r.w - k[0], .y = y };
-        try std.testing.expectEqual(.none, try pass(&ui, .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, p, r, "Cancel"));
-        try std.testing.expectEqual(k[1], try pass(&ui, .{ .release = c.BTN_LEFT }, p, r, "Cancel"));
+        try std.testing.expectEqual(.none, try pass(&ui, .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, p, r, "Cancel", .{}));
+        try std.testing.expectEqual(k[1], try pass(&ui, .{ .release = c.BTN_LEFT }, p, r, "Cancel", .{}));
     }
 }
 
