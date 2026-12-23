@@ -169,9 +169,25 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
     } else state.first = 0;
     const overflow = count < n;
 
-    // Handle the pointer, tab by tab.
+    // A tab held and moved past the slop is dragged: it stays in its
+    // place while a faded copy follows the pointer and a line shows the
+    // gap it drops into. Let go there, it moves.
     state.asked = null;
-    var x = r.x + 4;
+    const x0 = r.x + 4;
+    var held: ?usize = null;
+    if (o.asks) for (state.first..state.first + count) |i| {
+        if (ui.active == tabId(id, i)) held = i;
+    };
+    const dragged = held != null and @abs(ui.pointer.x - ui.press.x) > drag_slop;
+    const drop = if (dragged) dropSlot(widths, state.first, count, x0, ui.pointer.x, o, held.?) else null;
+    if (held != null and ui.event == .motion) ui.changed = true;
+    if (drop) |s| if (ui.event == .release) {
+        const from = held.?;
+        state.asked = .{ .move = .{ .from = from, .to = if (s > from) s - 1 else s } };
+    };
+
+    // Handle the pointer, tab by tab.
+    var x = x0;
     var chosen_r: ?Rect = null;
     for (state.first..state.first + count) |i| {
         const chosen = i == selected;
@@ -193,25 +209,6 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         if (o.asks and ui.event == .press and ui.event.press.button == c.BTN_RIGHT and over) {
             ui.event = .none;
             state.asked = .{ .menu = i };
-        }
-        // Dragged past the middle of the tab beside it, it takes its place.
-        // One of another width is passed only once the pointer is still on
-        // the dragged tab afterwards, or they would change back and forth.
-        if (o.asks and ui.dragging(tabId(id, i)) and @abs(ui.pointer.x - ui.press.x) > drag_slop and state.asked == null) {
-            const to: ?usize = if (ui.pointer.x >= x + w - 1 and i + 1 < state.first + count) blk: {
-                const nw = widths_buf[i + 1];
-                const at = x + w - 1 + @max(@divTrunc(nw, 2), nw - w);
-                break :blk if (ui.pointer.x >= at) i + 1 else null;
-            } else if (ui.pointer.x < x and i > state.first) blk: {
-                const pw = widths_buf[i - 1];
-                const at = x + 1 - @max(@divTrunc(pw, 2), pw - w);
-                break :blk if (ui.pointer.x < at) i - 1 else null;
-            } else null;
-            if (to) |t| if (mark(o, t).pinned == mk.pinned) {
-                state.asked = .{ .move = .{ .from = i, .to = t } };
-                ui.active = tabId(id, t);
-                ui.changed = true;
-            };
         }
         if (closable and ui.pressIn(id.child(.close), close_r) != null and action == .none) {
             action = .{ .close = i };
@@ -263,18 +260,23 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         cv.outline(.{ .x = inner.x - 1, .y = inner.y - 1, .w = inner.w + 2, .h = inner.h + 2 }, pal.outline);
     }
     const centre = !o.closable;
+    // The tab dragged fades where it stands, to show which one moves.
+    const moving: ?usize = if (dragged) held else null;
     x = r.x + 4;
     for (state.first..state.first + count) |i| {
         const w = widths_buf[i];
         defer x += w - 1;
         if (i == selected) continue;
         const tr = tabRect(r, x, w, th, false);
+        const under = if (moving == i) Under.of(ui, tr) else null;
         look.face(cv, pal, tr, .normal, .vertical);
         const over = state.hot != null and state.hot.? / 4 == i and state.hot.? < more_hot;
         paintInside(ui, tr, titles[i], i, o, state.hot, !mark(o, i).pinned and o.closable and (over or w >= close_width), centre);
+        if (under) |u| u.fade(cv, moving_opacity);
     }
     if (chosen_r) |s| {
         // Open to the page below it.
+        const under = if (moving == selected) Under.of(ui, .{ .x = s.x, .y = s.y, .w = s.w, .h = s.h + 1 }) else null;
         cv.fill(.{ .x = s.x, .y = s.y, .w = s.w, .h = s.h + 1 }, pal.gray);
         cv.fill(.{ .x = s.x, .y = s.y, .w = s.w, .h = 1 }, pal.outline);
         cv.fill(.{ .x = s.x, .y = s.y, .w = 1, .h = s.h }, pal.outline);
@@ -282,6 +284,7 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         cv.fill(.{ .x = s.x + 1, .y = s.y + 1, .w = s.w - 2, .h = 1 }, pal.white);
         cv.fill(.{ .x = s.x + 1, .y = s.y + 1, .w = 1, .h = s.h }, pal.white);
         paintInside(ui, s, titles[selected], selected, o, state.hot, o.closable and !mark(o, selected).pinned, centre);
+        if (under) |u| u.fade(cv, moving_opacity);
     }
     if (overflow) {
         const pushed = ui.active == menu_id or ui.menu != null and ui.menu.?.id == menu_id;
@@ -299,8 +302,103 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         cv.fill(.{ .x = ix + @divTrunc(iw - 10, 2), .y = iy + @divTrunc(ih - 2, 2), .w = 10, .h = 2 }, pal.mark);
         cv.fill(.{ .x = ix + @divTrunc(iw - 2, 2), .y = iy + @divTrunc(ih - 10, 2), .w = 2, .h = 10 }, pal.mark);
     }
+    if (dragged) {
+        // The copy keeps the offset it was held at, within the strip: a
+        // tab as the chosen one looks, closed at its foot, standing above
+        // the tabs behind.
+        const from = held.?;
+        const w = widths_buf[from];
+        const held_x = edgeX(widths, state.first, from, x0);
+        const gx = std.math.clamp(held_x + ui.pointer.x - ui.press.x, r.x, @max(r.x, r.x + r.w - w));
+        const gr: Rect = .{ .x = gx, .y = r.y, .w = w, .h = th - 1 };
+        if (Under.of(ui, gr)) |under| {
+            cv.fill(gr, pal.gray);
+            cv.outline(gr, pal.outline);
+            cv.fill(.{ .x = gr.x + 1, .y = gr.y + 1, .w = gr.w - 2, .h = 1 }, pal.white);
+            cv.fill(.{ .x = gr.x + 1, .y = gr.y + 1, .w = 1, .h = gr.h - 2 }, pal.white);
+            paintInside(ui, gr, titles[from], from, o, null, false, centre);
+            under.fade(cv, drag_opacity);
+        }
+    }
+    if (drop) |s| cv.fill(.{ .x = edgeX(widths, state.first, s, x0) - 1, .y = r.y, .w = 2, .h = th - 1 }, pal.focus);
     return action;
 }
+
+/// How much of a dragged tab's copy shows over what is under it, in
+/// percent.
+const drag_opacity = 75;
+/// How much of the tab dragged shows where it stands.
+const moving_opacity = 40;
+
+/// The gap tab `from`, dragged with the pointer at `px`, drops into
+/// among the tabs shown, `count` of `widths` from `first` starting at
+/// `x0`: before the first whose middle is right of the pointer, or after
+/// the last, kept among the tabs pinned as it is. Null where it would
+/// stay where it is.
+fn dropSlot(widths: []const i32, first: usize, count: usize, x0: i32, px: i32, o: Options, from: usize) ?usize {
+    var slot = first + count;
+    var x = x0;
+    for (first..first + count) |k| {
+        if (px < x + @divTrunc(widths[k], 2)) {
+            slot = k;
+            break;
+        }
+        x += widths[k] - 1;
+    }
+    var pinned: usize = 0;
+    for (0..widths.len) |k| pinned += @intFromBool(mark(o, k).pinned);
+    slot = if (mark(o, from).pinned) @min(slot, pinned) else @max(slot, pinned);
+    return if (slot == from or slot == from + 1) null else slot;
+}
+
+/// Where tab `k` starts, or the last shown ends, among those shown from
+/// `first` at `x0`: the edge it shares with the one before.
+fn edgeX(widths: []const i32, first: usize, k: usize, x0: i32) i32 {
+    return x0 + span(widths[first..k]) - 1;
+}
+
+/// The device pixels under a rectangle, kept to fade what is then
+/// painted over them back toward them.
+const Under = struct {
+    d: wings.Canvas.Clip,
+    px: []u8,
+
+    /// What is under `r` on the canvas, or null when none of it is on
+    /// the canvas or there is no memory to keep it.
+    fn of(ui: *Context, r: Rect) ?Under {
+        const cv = ui.canvas();
+        var d = cv.deviceRect(r);
+        d.x0 = @max(d.x0, 0);
+        d.y0 = @max(d.y0, 0);
+        d.x1 = @min(d.x1, @as(i32, @intCast(cv.width)));
+        d.y1 = @min(d.y1, @as(i32, @intCast(cv.height)));
+        if (d.x0 >= d.x1 or d.y0 >= d.y1) return null;
+        const u: Under = .{ .d = d, .px = ui.arena.allocator().alloc(u8, @intCast((d.x1 - d.x0) * (d.y1 - d.y0) * 4)) catch return null };
+        for (0..@intCast(d.y1 - d.y0)) |k| @memcpy(u.kept(k), u.row(cv, k));
+        return u;
+    }
+
+    /// Mixes what was painted since `of` with what was under it, keeping
+    /// `percent` of what was painted.
+    fn fade(u: Under, cv: wings.Canvas, percent: u16) void {
+        for (0..@intCast(u.d.y1 - u.d.y0)) |k| for (u.row(cv, k), u.kept(k), 0..) |*p, was, i| {
+            if (i % 4 != 3) p.* = @intCast((p.* * percent + @as(u16, was) * (100 - percent) + 50) / 100);
+        };
+    }
+
+    /// Row `k` of the canvas under the rectangle, from its top.
+    fn row(u: Under, cv: wings.Canvas, k: usize) []u8 {
+        const n: usize = @intCast((u.d.x1 - u.d.x0) * 4);
+        const y = @as(usize, @intCast(u.d.y0)) + k;
+        return cv.pixels[(y * cv.width + @as(usize, @intCast(u.d.x0))) * 4 ..][0..n];
+    }
+
+    /// Row `k` of what was under it.
+    fn kept(u: Under, k: usize) []u8 {
+        const n: usize = @intCast((u.d.x1 - u.d.x0) * 4);
+        return u.px[k * n ..][0..n];
+    }
+};
 
 /// A tab at `x`, `w` wide: the chosen one from the top, the tabs behind
 /// two lower, all down to the page's top edge.
@@ -549,21 +647,49 @@ test "with asks, tabs are dragged past each other, silenced and give menus; pinn
     try std.testing.expectEqual(Ask{ .sound = 1 }, st.asked.?);
     _ = at(&ui, up, one + 220 - 30, &st, o);
     try std.testing.expect(st.asked == null);
-    // Dragged right, tab 1 moves only past the middle of tab 2.
+    // Dragged right, tab 1 moves only once let go, and only past the
+    // middle of tab 2: short of it, it drops back where it was.
     _ = at(&ui, left, one + 50, &st, o);
     _ = at(&ui, .motion, two + 100, &st, o);
+    _ = at(&ui, up, two + 100, &st, o);
     try std.testing.expect(st.asked == null);
+    _ = at(&ui, left, one + 50, &st, o);
     _ = at(&ui, .motion, two + 115, &st, o);
+    try std.testing.expect(st.asked == null);
+    _ = at(&ui, up, two + 115, &st, o);
     try std.testing.expectEqual(Ask{ .move = .{ .from = 1, .to = 2 } }, st.asked.?);
-    // Now tab 2, it stays there while the pointer does.
-    _ = at(&ui, .motion, two + 116, &st, o);
-    try std.testing.expect(st.asked == null);
-    // Left again past tab 1, then never past the pinned tab.
+    // Tab 2 dragged left goes before tab 1, but never before the pinned
+    // tab.
+    _ = at(&ui, left, two + 50, &st, o);
     _ = at(&ui, .motion, one + 100, &st, o);
+    _ = at(&ui, up, one + 100, &st, o);
     try std.testing.expectEqual(Ask{ .move = .{ .from = 2, .to = 1 } }, st.asked.?);
+    _ = at(&ui, left, two + 50, &st, o);
     _ = at(&ui, .motion, 6, &st, o);
-    try std.testing.expect(st.asked == null);
     _ = at(&ui, up, 6, &st, o);
+    try std.testing.expectEqual(Ask{ .move = .{ .from = 2, .to = 1 } }, st.asked.?);
+    // Held, the line in the accent marks the gap after tab 2, and the
+    // copy of tab 1 under the pointer shows the band through it.
+    const px = try gpa.alloc(u8, 800 * 200 * 4);
+    defer gpa.free(px);
+    const surface: Context.Surface = .{ .canvas = .{ .width = 800, .height = 200, .pixels = px }, .images = .none };
+    _ = at(&ui, left, one + 50, &st, o);
+    ui.pointer = .{ .x = two + 200, .y = 12 };
+    ui.begin(.none, surface);
+    _ = tabs(&ui, .of("t", 0), .{ .w = 800, .h = 200 }, &titles, 1, &st, o);
+    ui.end();
+    const pal = &ui.theme.palette;
+    const edge = two + 220 - 1;
+    try std.testing.expectEqual(pal.focus, surface.canvas.get(.{ .x = edge, .y = 1 }));
+    try std.testing.expectEqual(pal.focus, surface.canvas.get(.{ .x = edge - 1, .y = 1 }));
+    // Its top edge, above the tabs behind, over the band: neither
+    // outline nor band.
+    const ghost = surface.canvas.get(.{ .x = edge + 100, .y = 0 });
+    try std.testing.expect(ghost.r > pal.outline.r and ghost.r < pal.shade.r);
+    // Tab 1 itself fades where it stands: its left edge shows the band.
+    const left_edge = surface.canvas.get(.{ .x = one, .y = 1 });
+    try std.testing.expect(left_edge.r > pal.outline.r and left_edge.r < pal.shade.r);
+    _ = at(&ui, up, two + 200, &st, o);
     // Without `asks`, a drag and a right click do nothing.
     _ = at(&ui, left, one + 50, &st, .{});
     _ = at(&ui, .motion, two + 200, &st, .{});
