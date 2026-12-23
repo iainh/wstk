@@ -58,7 +58,14 @@ pub const Target = struct {
     /// over: a release after the pointer has left the surface it was
     /// pressed on is never sent.
     drag: ?*const fn (ctx: *anyopaque, id: usize, from: *client.Surface) void = null,
+    /// The program's drag was dropped at entry `id` of menus opened with
+    /// `openForDrop`, which have closed: before or after it, or into it
+    /// when it has a submenu.
+    drop: ?*const fn (ctx: *anyopaque, id: usize, where: Where) void = null,
 };
+
+/// Where on an entry a drag drops.
+pub const Where = enum { before, into, after };
 
 /// How far a held entry moves before it is dragged.
 const drag_slop = 4;
@@ -100,6 +107,9 @@ const Win = struct {
     highlighted: ?usize = null,
     /// The entry whose submenu is open.
     open_sub: ?usize = null,
+    /// Where the drag over a menu opened to drop on would drop: a line
+    /// shows it before or after an entry.
+    drop_at: ?struct { i: usize, where: Where } = null,
 
     fn height(w: *const Win, i: usize) i32 {
         return if (w.items[i].separator) w.sep_h else w.entry_h;
@@ -233,6 +243,8 @@ pub const Menus = struct {
     /// The entry the button was pressed on in a menu, and where, until
     /// it is let go.
     held: ?struct { level: usize, i: usize, x: i32, y: i32 } = null,
+    /// Opened with `openForDrop`.
+    dropping: bool = false,
     /// The menus opened growing to the left (`Placement.end`), so their
     /// submenus open to the left too.
     end: bool = false,
@@ -254,6 +266,18 @@ pub const Menus = struct {
     /// `highlighted` lit and in view; an open menu is dismissed first.
     /// The items may live in `alloc`.
     pub fn open(m: *Menus, parent: *client.Surface, place: client.Display.Placement, items: []const Item, min_w: i32, highlighted: ?usize, target: Target) void {
+        m.openAs(false, parent, place, items, min_w, highlighted, target);
+    }
+
+    /// Opens `items` as `open` does, for the program's own drag to drop
+    /// on: they take no grab, which would end the drag, and the entry
+    /// under the drag is lit and opens its submenu. A drop on an entry
+    /// tells `Target.drop`.
+    pub fn openForDrop(m: *Menus, parent: *client.Surface, place: client.Display.Placement, items: []const Item, min_w: i32, target: Target) void {
+        m.openAs(true, parent, place, items, min_w, null, target);
+    }
+
+    fn openAs(m: *Menus, dropping: bool, parent: *client.Surface, place: client.Display.Placement, items: []const Item, min_w: i32, highlighted: ?usize, target: Target) void {
         if (m.target) |t| {
             m.target = null;
             m.closeWindows(0);
@@ -265,6 +289,7 @@ pub const Menus = struct {
         m.button = if (parent.handler.ui) |u| u.menu_button else null;
         m.armed = false;
         m.held = null;
+        m.dropping = dropping;
         m.end = place.end;
         const w = m.openAt(parent, place, items, 0, min_w) orelse return m.close();
         if (highlighted) |h| if (h < items.len) {
@@ -320,7 +345,8 @@ pub const Menus = struct {
             .paint = paint,
             .input = input,
             .close = onClose,
-        }, w.width + 2, h + 2 + 2 * w.pad, place, true) catch {
+            .dnd = dnd,
+        }, w.width + 2, h + 2 + 2 * w.pad, place, !m.dropping) catch {
             gpa.destroy(w);
             return null;
         };
@@ -505,6 +531,66 @@ pub const Menus = struct {
         }
     }
 
+    /// The program's drag over a menu opened for it to drop on.
+    fn dnd(ctx: *anyopaque, ev: client.Dnd) client.DndReply {
+        const w: *Win = @ptrCast(@alignCast(ctx));
+        const m = w.menus;
+        if (!m.dropping) return .none;
+        switch (ev) {
+            .enter => |p| return dragOver(w, p.x, p.y),
+            .motion => |p| return dragOver(w, p.x, p.y),
+            .leave => {
+                w.drop_at = null;
+                if (w.open_sub == null) w.highlighted = null;
+                w.surface.redraw();
+                return .none;
+            },
+            .drop => |p| {
+                _ = dragOver(w, p.x, p.y);
+                const at = w.drop_at orelse return .none;
+                const t = m.target orelse return .none;
+                const drop = t.drop orelse return .none;
+                const id = w.items[at.i].id;
+                m.target = null;
+                m.close();
+                drop(t.ctx, id, at.where);
+                return .move;
+            },
+        }
+    }
+
+    /// Where the drag at (x, y) would drop: an entry with a submenu is
+    /// lit, and opens it, over its middle half; otherwise a line shows
+    /// which side of the entry under it.
+    fn dragOver(w: *Win, x: i32, y: i32) client.DndReply {
+        const m = w.menus;
+        const before = w.drop_at;
+        const i = w.itemAt(x, y) orelse {
+            w.drop_at = null;
+            if (before != null) w.surface.redraw();
+            return .none;
+        };
+        const top = w.itemY(i).?;
+        const h = w.height(i);
+        const dy = y - top;
+        const where: Where = if (!cascades(w.items[i]))
+            (if (dy < @divTrunc(h, 2)) .before else .after)
+        else if (dy < @divTrunc(h, 4))
+            .before
+        else if (dy >= h - @divTrunc(h, 4))
+            .after
+        else
+            .into;
+        w.drop_at = .{ .i = i, .where = where };
+        const lit: ?usize = if (where == .into) i else null;
+        if (lit != w.highlighted or before == null or before.?.i != i or before.?.where != where) w.surface.redraw();
+        if (lit != w.highlighted) {
+            w.highlighted = lit;
+            if (lit) |idx| m.openSub(w, idx) else m.closeWindows(w.level + 1);
+        }
+        return .move;
+    }
+
     fn paint(ctx: *anyopaque, frame: *ui.Paint) ?ui.Rect {
         const w: *Win = @ptrCast(@alignCast(ctx));
         const theme = w.menus.theme;
@@ -552,6 +638,11 @@ pub const Menus = struct {
                 } else cv.triangle(.{ .{ ax, ay - 4 }, .{ ax + 5, ay }, .{ ax, ay + 4 } }, col);
             }
         }
+        // Where a drag would drop, between two entries.
+        if (w.drop_at) |d| if (d.where != .into) if (w.itemY(d.i)) |y| {
+            const ly = if (d.where == .before) y - 1 else y + w.height(d.i) - 1;
+            cv.fill(.{ .x = 4, .y = ly, .w = w.width - 6, .h = 2 }, pal.focus);
+        };
         // Where a long list is scrolled to.
         if (w.items.len > w.rows) {
             const track_h = all.h - 4;

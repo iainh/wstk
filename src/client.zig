@@ -1792,6 +1792,8 @@ pub const Display = struct {
         const f = s.handler.dnd orelse return;
         // The program's own drags take their action from the keys.
         const reply = d.keysAction(f(s.handler.ctx, ev));
+        // A drop may close the surface, such as a menu dropped on.
+        if (!d.alive(s)) return;
         if (d.manual_drag) s.setCursor(switch (reply) {
             .none => .no_drop,
             .copy => .copy,
@@ -2042,7 +2044,7 @@ pub const Display = struct {
             } else {
                 if (d.pointer_focus) |s| {
                     d.dndTo(s, .{ .drop = .{ .x = d.pointer_x, .y = d.pointer_y, .uris = null, .action = d.dropAction() } });
-                    s.setCursor(.default);
+                    if (d.alive(s)) s.setCursor(.default);
                 }
                 d.dragEnded();
                 return;
