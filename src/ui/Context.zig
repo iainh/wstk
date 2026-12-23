@@ -782,9 +782,15 @@ fn paintMenu(ui: *Context, m: *Menu) void {
 pub const FieldResult = enum { none, edited, submitted };
 
 pub const FieldOptions = struct {
+    /// Else it takes no input, gives up the keyboard and rests as a
+    /// faint outline.
+    enabled: bool = true,
     /// Shown dimmed while the field is empty and does not have the
     /// keyboard, such as "Search".
     placeholder: ?[]const u8 = null,
+    /// Shown with the keyboard too, until something is typed: for a
+    /// field that always has it.
+    placeholder_focused: bool = false,
 };
 
 /// Puts `t`'s selection on the clipboard, and takes it out of the field
@@ -831,6 +837,12 @@ pub fn received(ui: *Context, data: []const u8) void {
 /// clipboard keys use the context's clipboard, when it has one.
 pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOptions) Allocator.Error!FieldResult {
     t.rect = r;
+    if (!o.enabled) {
+        if (ui.focus == id) ui.focus = null;
+        if (ui.active == id) ui.active = null;
+        if (ui.painting()) look.textField(ui.canvas(), &ui.theme.palette, t, .{ .enabled = false });
+        return .none;
+    }
     var result: FieldResult = .none;
     // Shift with a click in the field with the keyboard extends its
     // selection, in standard editing.
@@ -890,7 +902,7 @@ pub fn textField(ui: *Context, id: Id, t: *wings.TextField, r: Rect, o: FieldOpt
         },
         else => {},
     };
-    if (ui.painting()) look.textField(ui.canvas(), &ui.theme.palette, t, .{ .focused = has_focus, .placeholder = o.placeholder });
+    if (ui.painting()) look.textField(ui.canvas(), &ui.theme.palette, t, .{ .focused = has_focus, .placeholder = o.placeholder, .placeholder_focused = o.placeholder_focused });
     return result;
 }
 
@@ -2153,4 +2165,31 @@ test "a dialog's buttons answer Return, Escape and clicks, and take the event" {
         try std.testing.expectEqual(.none, try pass(&ui, .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, p, r, "Cancel"));
         try std.testing.expectEqual(k[1], try pass(&ui, .{ .release = c.BTN_LEFT }, p, r, "Cancel"));
     }
+}
+
+test "a disabled text field gives up the keyboard and takes no keys or clicks" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    var t = wings.TextField.init(ui.theme.fonts.normal, .{});
+    defer t.deinit(gpa);
+    try t.setText(gpa, "abc");
+    const id: Id = .of("f", 0);
+    const r: Rect = .{ .x = 10, .y = 10, .w = 200, .h = 20 };
+    ui.pointer = .{ .x = 50, .y = 20 };
+    for ([_]Event{ .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, .{ .key = .{ .key = .backspace } }, .{ .key = .{ .key = .enter } } }) |ev| {
+        ui.focus = id;
+        ui.begin(ev, null);
+        try std.testing.expectEqual(.none, try ui.textField(id, &t, r, .{ .enabled = false }));
+        ui.end();
+        try std.testing.expect(ui.focus == null);
+        try std.testing.expectEqualStrings("abc", t.text.items);
+    }
+    // Enabled again, a click gives it the keyboard.
+    ui.begin(.{ .press = .{ .button = c.BTN_LEFT, .time = 0 } }, null);
+    _ = try ui.textField(id, &t, r, .{});
+    ui.end();
+    try std.testing.expect(ui.focused(id));
 }

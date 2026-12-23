@@ -122,6 +122,9 @@ pub fn checkMark(cv: Canvas, r: Rect, col: Rgb) void {
 pub const grip = wings.grip;
 
 pub const FieldState = struct {
+    /// Else it takes no text for now: only a faint outline on what is
+    /// under it, with its text dimmed.
+    enabled: bool = true,
     /// It has the keyboard: drawn with a focus ring and its cursor.
     focused: bool = false,
     /// The blinking cursor is showing.
@@ -129,6 +132,9 @@ pub const FieldState = struct {
     /// Shown dimmed while the field is empty and not focused, such as
     /// "Search", where text typed will start.
     placeholder: ?[]const u8 = null,
+    /// Shown while the field is focused too, until something is typed:
+    /// for a field that always has the keyboard.
+    placeholder_focused: bool = false,
 };
 
 /// `field` at its rectangle, in its own font: its text on white from its scroll position,
@@ -140,11 +146,16 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldSt
     const w = t.rect.w;
     const h = t.rect.h;
     const corners = wings.Corners.save(v, 0, 0, w, h);
-    wings.fill(v, 0, 0, w, h, pal.white);
+    if (st.enabled) wings.fill(v, 0, 0, w, h, pal.white);
     var buf: [256]u8 = undefined;
     const visible = t.shown(t.view_position, t.text.items.len, &buf);
     const tx = t.offsetWidth() + 1;
     const ty = t.offsetWidth();
+    if (!st.enabled) {
+        if (visible.len > 0) wings.drawString(v, t.font, pal.disabled, tx, ty, visible);
+        v.outline(.{ .w = w, .h = h }, pal.shade);
+        return corners.round(v, pal.shade);
+    }
     // The selection's background, from the view's start at most, under
     // the text, which is drawn once over it. Glyphs start where a fill
     // from the same logical pixel does, at any scale.
@@ -155,9 +166,10 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldSt
         wings.fill(v, rx, ty, t.widthFrom(start, sel.end), @intCast(t.font.height), pal.selection);
     }
     if (visible.len > 0) wings.drawString(v, t.font, pal.black, tx, ty, visible);
-    if (st.placeholder) |s| if (t.text.items.len == 0 and !st.focused) {
+    if (st.placeholder) |s| if (t.text.items.len == 0 and (!st.focused or st.placeholder_focused)) {
         const f = v.clipped(tx, 0, w - 2, h);
-        wings.drawString(f, t.font, pal.secondary, tx, ty, s);
+        // Clear of the cursor.
+        wings.drawString(f, t.font, pal.secondary, if (st.focused) tx + 5 else tx, ty, s);
     };
     wings.well(v, pal, 0, 0, w, h, st.focused);
     corners.round(v, if (st.focused) pal.focus else pal.outline);
