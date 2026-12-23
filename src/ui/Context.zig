@@ -1506,7 +1506,8 @@ pub const SliderOptions = struct {
 pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool {
     const min = o.min;
     const max = o.max;
-    const knob_w: i32 = 12;
+    // Odd, so its point, its grip and the tick under it share a middle column.
+    const knob_w: i32 = 13;
     const span = r.w - knob_w;
     var changed = false;
     if (ui.pressOn(id, r)) {
@@ -1620,6 +1621,9 @@ fn indicator(cvs: font.Canvas, pal: *const wings.Palette, x_: i32, y_: i32, w_: 
     Shape.draw(cvs, x + 1, y + 1, x + w - 1, y + h, if (pressed) face.bottom else Rgb.mix(face.bottom, pal.black, 18, 100), cx, point, tip_in, shoulder_in);
     Shape.draw(cvs, x + 1, y + 1, x + w - 2, y + h, if (pressed) face.top else pal.white, cx - 0.5, point, tip_in + 0.5, shoulder_in);
     Shape.draw(cvs, x + 2, y + 2, x + w - 2, y + h, if (pressed) Rgb.mix(face.top, face.bottom, 1, 2) else face.bottom, cx, point, 2 * tip_in, 2 * shoulder_in);
+    // The scroller knob's grip, across the tab's body above its point.
+    const body_h: i32 = h_ - @as(i32, @intFromFloat(@ceil(point)));
+    wings.grip(cvs, pal, .{ .x = x_, .y = y_ + 1, .w = w_ - 2, .h = body_h }, .horizontal, 2);
 }
 
 fn slideTo(ui: *Context, r: Rect, span: i32, knob_w: i32, value: *f32, min: f32, max: f32) bool {
