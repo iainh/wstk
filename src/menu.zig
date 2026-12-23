@@ -60,7 +60,8 @@ pub const Target = struct {
     drag: ?*const fn (ctx: *anyopaque, id: usize, from: *client.Surface) void = null,
     /// The program's drag was dropped at entry `id` of menus opened with
     /// `openForDrop`, which have closed: before or after it, or into it
-    /// when it has a submenu.
+    /// when it has a submenu or is a disabled entry with an id, such as
+    /// a placeholder in an empty folder.
     drop: ?*const fn (ctx: *anyopaque, id: usize, where: Where) void = null,
 };
 
@@ -124,11 +125,17 @@ const Win = struct {
     }
 
     fn itemAt(w: *const Win, x: i32, y: i32) ?usize {
+        const i = w.rowAt(x, y) orelse return null;
+        return if (choosable(w.items[i])) i else null;
+    }
+
+    /// The entry at (x, y), whatever it is.
+    fn rowAt(w: *const Win, x: i32, y: i32) ?usize {
         if (x < 1 or x >= w.width + 1) return null;
         var top: i32 = 1 + w.pad;
         for (w.top..@min(w.items.len, w.top + w.rows)) |i| {
             const h = w.height(i);
-            if (y >= top and y < top + h) return if (choosable(w.items[i])) i else null;
+            if (y >= top and y < top + h) return i;
             top += h;
         }
         return null;
@@ -150,6 +157,12 @@ const Win = struct {
 
 fn choosable(it: Item) bool {
     return it.enabled and !it.separator and !it.group;
+}
+
+/// Whether a drag can drop on the entry: any it could choose, and a
+/// disabled one with an id, which takes the drop into what it stands for.
+fn droppable(it: Item) bool {
+    return choosable(it) or (!it.separator and !it.group and it.id != 0);
 }
 
 fn cascades(it: Item) bool {
@@ -565,7 +578,9 @@ pub const Menus = struct {
     fn dragOver(w: *Win, x: i32, y: i32) client.DndReply {
         const m = w.menus;
         const before = w.drop_at;
-        const i = w.itemAt(x, y) orelse {
+        const row = w.rowAt(x, y);
+        const at: ?usize = if (row) |r| (if (droppable(w.items[r])) r else null) else null;
+        const i = at orelse {
             w.drop_at = null;
             if (before != null) w.surface.redraw();
             return .none;
@@ -573,7 +588,9 @@ pub const Menus = struct {
         const top = w.itemY(i).?;
         const h = w.height(i);
         const dy = y - top;
-        const where: Where = if (!cascades(w.items[i]))
+        const where: Where = if (!w.items[i].enabled)
+            .into
+        else if (!cascades(w.items[i]))
             (if (dy < @divTrunc(h, 2)) .before else .after)
         else if (dy < @divTrunc(h, 4))
             .before
@@ -582,7 +599,7 @@ pub const Menus = struct {
         else
             .into;
         w.drop_at = .{ .i = i, .where = where };
-        const lit: ?usize = if (where == .into) i else null;
+        const lit: ?usize = if (where == .into and cascades(w.items[i])) i else null;
         if (lit != w.highlighted or before == null or before.?.i != i or before.?.where != where) w.surface.redraw();
         if (lit != w.highlighted) {
             w.highlighted = lit;
@@ -638,9 +655,11 @@ pub const Menus = struct {
                 } else cv.triangle(.{ .{ ax, ay - 4 }, .{ ax + 5, ay }, .{ ax, ay + 4 } }, col);
             }
         }
-        // Where a drag would drop, between two entries.
-        if (w.drop_at) |d| if (d.where != .into) if (w.itemY(d.i)) |y| {
-            const ly = if (d.where == .before) y - 1 else y + w.height(d.i) - 1;
+        // Where a drag would drop, between two entries, or at the top
+        // of a disabled entry that stands for where it goes, such as an
+        // empty folder's.
+        if (w.drop_at) |d| if (d.where != .into or !w.items[d.i].enabled) if (w.itemY(d.i)) |y| {
+            const ly = if (d.where == .after) y + w.height(d.i) - 1 else y - 1;
             cv.fill(.{ .x = 4, .y = ly, .w = w.width - 6, .h = 2 }, pal.focus);
         };
         // Where a long list is scrolled to.
