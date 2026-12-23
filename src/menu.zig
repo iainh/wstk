@@ -40,6 +40,9 @@ pub const Item = struct {
     sub: ?[]const Item = null,
     /// A folder whose contents `Menus.nav` makes the submenu of.
     nav: ?[]const u8 = null,
+    /// Pressed and moved, it is dragged: `Target.drag` is told, then the
+    /// menus close.
+    drags: bool = false,
 };
 
 /// Told what the menus came to: an entry chosen, or closed with none.
@@ -48,7 +51,17 @@ pub const Target = struct {
     /// `arg` is valid only during the call.
     choose: *const fn (ctx: *anyopaque, id: usize, arg: ?[]const u8) void,
     dismissed: ?*const fn (ctx: *anyopaque) void = null,
+    /// An entry that `drags` is dragged out of menu `from`, which still
+    /// has the pointer, so the program can start its drag there with
+    /// `Display.startDrag`; the menus close after. The compositor sends
+    /// the button's release to the drag, not to the windows it moves
+    /// over: a release after the pointer has left the surface it was
+    /// pressed on is never sent.
+    drag: ?*const fn (ctx: *anyopaque, id: usize, from: *client.Surface) void = null,
 };
+
+/// How far a held entry moves before it is dragged.
+const drag_slop = 4;
 
 /// Builds a folder's entries in `arena`.
 pub const NavFn = *const fn (ctx: *anyopaque, arena: std.mem.Allocator, path: []const u8) []const Item;
@@ -217,6 +230,9 @@ pub const Menus = struct {
     /// The pointer moved onto an entry since the menus opened, so a release
     /// chooses: the press that opened them may still be held.
     armed: bool = false,
+    /// The entry the button was pressed on in a menu, and where, until
+    /// it is let go.
+    held: ?struct { level: usize, i: usize, x: i32, y: i32 } = null,
     /// The menus opened growing to the left (`Placement.end`), so their
     /// submenus open to the left too.
     end: bool = false,
@@ -248,6 +264,7 @@ pub const Menus = struct {
         m.parent = parent;
         m.button = if (parent.handler.ui) |u| u.menu_button else null;
         m.armed = false;
+        m.held = null;
         m.end = place.end;
         const w = m.openAt(parent, place, items, 0, min_w) orelse return m.close();
         if (highlighted) |h| if (h < items.len) {
@@ -337,6 +354,9 @@ pub const Menus = struct {
 
     /// Closes the menus from `level` up, the deepest first.
     fn closeWindows(m: *Menus, level: usize) void {
+        if (m.held) |h| if (h.level >= level) {
+            m.held = null;
+        };
         while (m.stack.items.len > level) {
             const w = m.stack.pop().?;
             if (m.disp.alive(w.surface)) w.surface.destroy();
@@ -382,6 +402,18 @@ pub const Menus = struct {
         m.releaseButton();
         _ = m.arena.reset(.retain_capacity);
         t.choose(t.ctx, id, arg);
+    }
+
+    /// Entry `i` of `w`, held, is dragged out; the menus close.
+    fn dragOut(m: *Menus, w: *Win, i: usize) void {
+        m.held = null;
+        const t = m.target orelse return;
+        const drag = t.drag orelse return;
+        m.target = null;
+        drag(t.ctx, w.items[i].id, w.surface);
+        m.closeWindows(0);
+        m.releaseButton();
+        _ = m.arena.reset(.retain_capacity);
     }
 
     /// A key typed while the menus are open: true when they took it.
@@ -437,6 +469,9 @@ pub const Menus = struct {
         const m = w.menus;
         switch (ev) {
             .motion => |p| {
+                if (m.held) |h| if (h.level == w.level and (@abs(p.x - h.x) > drag_slop or @abs(p.y - h.y) > drag_slop)) {
+                    return m.dragOut(w, h.i);
+                };
                 const i = w.itemAt(p.x, p.y);
                 if (i != null) m.armed = true;
                 if (i == w.highlighted) return;
@@ -454,9 +489,12 @@ pub const Menus = struct {
             .press => |p| {
                 m.armed = true;
                 const i = w.itemAt(p.x, p.y) orelse return;
+                const takes = if (m.target) |t| t.drag != null else false;
+                if (w.items[i].drags and takes) m.held = .{ .level = w.level, .i = i, .x = p.x, .y = p.y };
                 if (onlyOpens(w.items[i])) m.openSub(w, i);
             },
             .release => |r| {
+                m.held = null;
                 if (!m.armed) return;
                 const i = w.itemAt(r.x, r.y) orelse return;
                 m.choose(w, i);
