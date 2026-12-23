@@ -20,6 +20,8 @@ pub const Id = widgets.Id;
 pub const look = @import("look.zig");
 /// Tabs over a page, as Activity Monitor switches its pages.
 pub const tabs = @import("tabs.zig");
+/// A list with columns to sort by and resize.
+pub const table = @import("table.zig");
 pub const TextField = @import("TextField.zig");
 
 // ---- values ----
