@@ -400,14 +400,33 @@ pub fn textHeight(f: *font.WMFont, text: []const u8, width: i32, wrap: bool) i32
     return h;
 }
 
+/// The narrowest width, up to `width`, that wraps `text` over as few
+/// lines as `width` does without breaking a word, so that its lines come
+/// out about as long as each other and none is left with one word.
+fn evenWidth(f: *font.WMFont, text: []const u8, width: i32) i32 {
+    const h = textHeight(f, text, width, true);
+    if (h <= f.height) return width;
+    var least: i32 = 0;
+    var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (words.next()) |word| least = @max(least, textWidth(f, word));
+    var most = width;
+    while (least < most) {
+        const mid = least + @divTrunc(most - least, 2);
+        if (textHeight(f, text, mid, true) == h) most = mid else least = mid + 1;
+    }
+    return most;
+}
+
 /// Draws `text` from (x, y), each line aligned in `width` and wrapped
-/// there when `wrap`.
+/// there when `wrap`; centred text that wraps is broken into lines of
+/// about the same length.
 pub fn paintText(cv: Canvas, f: *font.WMFont, x: i32, y_: i32, width: i32, alignment: Alignment, col: Rgb, wrap: bool, text: []const u8) void {
     var ptr = text;
     var y = y_;
     const fheight: i32 = @intCast(f.height);
+    const wrap_w = if (wrap and alignment == .center) evenWidth(f, text, width) else width;
     while (ptr.len > 0) {
-        var count = fitText(ptr, f, width, wrap);
+        var count = fitText(ptr, f, wrap_w, wrap);
         const lw = textWidth(f, ptr[0..count]);
         const lx = switch (alignment) {
             .left => x,
@@ -582,4 +601,40 @@ test "a view moves what is drawn on it and keeps it inside its rectangle" {
         const want: Rgb = if (!inside) black else if (y == 3) .{ .r = 1, .g = 2, .b = 3 } else white;
         try std.testing.expectEqual(want, get(cv, @intCast(x), @intCast(y)));
     };
+}
+
+test "centred text that wraps leaves no word alone on its last line, and grows no taller" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var fonts = try Fonts.init(&lib, .{});
+    defer fonts.deinit();
+    const f = fonts.normal;
+    const text = "mmmm mmmm mmmm mmmm mmmm mm";
+    // As wide as all but the last word: greedy lines leave it alone.
+    const w = textWidth(f, text[0..24]) + 1;
+    const h = textHeight(f, text, w, true);
+    try std.testing.expectEqual(2 * @as(i32, @intCast(f.height)), h);
+    const px = try gpa.alloc(u8, @intCast(w * 3 * h * 4));
+    defer gpa.free(px);
+    const cv: Canvas = .{ .width = @intCast(w), .height = @intCast(3 * h), .pixels = px };
+    fill(cv, 0, 0, w, 3 * h, white);
+    paintText(cv, f, 0, 0, w, .center, black, true, text);
+    // How far each line's ink reaches, and none under the second.
+    var ink: [2]i32 = .{ 0, 0 };
+    var y: i32 = 0;
+    while (y < 3 * h) : (y += 1) {
+        var first: ?i32 = null;
+        var last: i32 = 0;
+        var x: i32 = 0;
+        while (x < w) : (x += 1) if (!std.meta.eql(get(cv, x, y), white)) {
+            if (first == null) first = x;
+            last = x;
+        };
+        const x0 = first orelse continue;
+        try std.testing.expect(y < h);
+        const row: usize = @intCast(@divTrunc(y, @as(i32, @intCast(f.height))));
+        ink[row] = @max(ink[row], last - x0);
+    }
+    try std.testing.expect(ink[1] > @divTrunc(ink[0], 2));
 }
