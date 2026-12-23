@@ -10,8 +10,12 @@ white: Rgb,
 black: Rgb,
 /// The panel background.
 gray: Rgb,
-/// Dimmed text and the outer edge of reliefs.
+/// The outer edge of reliefs, and lines and fills as dark.
 dark_gray: Rgb,
+/// Text that matters less than the rest, such as notes and
+/// placeholders: dark enough to read on the panel, a menu, white and
+/// the selection.
+secondary: Rgb,
 /// The inner shade of reliefs and the etched lines of group frames.
 shade: Rgb,
 /// The one-pixel outline of controls (buttons, fields, check boxes).
@@ -57,6 +61,7 @@ pub const default: Palette = .{
     .black = .gray(0),
     .gray = .gray(0xd8),
     .dark_gray = .gray(0x80),
+    .secondary = .gray(0x58),
     .shade = .gray(0xb0),
     .outline = .gray(0x8c),
     .disabled = .gray(0x9c),
