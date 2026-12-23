@@ -342,6 +342,9 @@ pub const Canvas = struct {
         /// The corners' radius, in logical pixels.
         radius: f32 = 0,
         fill: Rgb,
+        /// When set, the fill runs from `fill` at the box's top to this
+        /// at its bottom, blended at each device pixel.
+        fill_bottom: ?Rgb = null,
         /// How much the fill covers what is under it, 0 to 255.
         fill_alpha: u8 = 0xff,
         edge: Rgb,
@@ -369,10 +372,15 @@ pub const Canvas = struct {
         const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(cv.fdevY(y0)))));
         const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(cv.fdevX(x1)))));
         const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(cv.fdevY(y1)))));
-        const fill_px = [4]u8{ o.fill.r, o.fill.g, o.fill.b, 0xff };
+        var fill_px = [4]u8{ o.fill.r, o.fill.g, o.fill.b, 0xff };
         const edge_px = [4]u8{ o.edge.r, o.edge.g, o.edge.b, 0xff };
+        const ramp: Ramp = .{ .rgb0 = o.fill, .rgb1 = o.fill_bottom orelse o.fill, .s0 = cy - hy, .s1 = cy + hy };
         var py = py0;
         while (py < py1) : (py += 1) {
+            if (o.fill_bottom != null) {
+                const f = ramp.at(@as(f32, @floatFromInt(py)) + 0.5);
+                fill_px = .{ f.r, f.g, f.b, 0xff };
+            }
             const qy = @abs(@as(f32, @floatFromInt(py)) + 0.5 - cy) - (hy - r);
             var px = px0;
             while (px < px1) : (px += 1) {

@@ -1530,23 +1530,13 @@ pub fn slider(ui: *Context, id: Id, r: Rect, value: *f32, o: SliderOptions) bool
         const body_h = r.h - tick_h;
         const ty = r.y + @divTrunc(body_h - track_h, 2);
         const mid = kx + @divTrunc(knob_w, 2);
-        const track = wings.Corners.save(cvs, r.x, ty, r.w, track_h);
-        wings.gradient(cvs, r.x + 1, ty + 1, mid - r.x - 1, track_h - 2, pal.accent_top, pal.accent_bottom, .vertical);
-        wings.gradient(cvs, mid, ty + 1, r.x + r.w - 1 - mid, track_h - 2, pal.track.top, pal.track.bottom, .vertical);
-        wings.rectangle(cvs, r.x, ty, r.w - 1, track_h - 1, pal.outline);
-        track.round(cvs, pal.outline);
+        groove(cvs, &pal, r.x, ty, r.w, mid);
         var i: i32 = 0;
         while (i <= 4) : (i += 1) {
             const x = r.x + @divTrunc(knob_w, 2) + @divTrunc(span * i, 4);
             wings.line(cvs, x, r.y + r.h - tick_h + 1, x, r.y + r.h - 1, pal.outline);
         }
-        const knob: Rect = .{ .x = kx, .y = r.y, .w = knob_w, .h = body_h };
-        const face: wings.Face = if (ui.active == id) .pushed else .normal;
-        const corners = wings.Corners.save(cvs, knob.x, knob.y, knob.w, knob.h);
-        wings.controlFace(cvs, &pal, knob.x, knob.y, knob.w, knob.h, face, .horizontal);
-        // Only slightly round: the thumb is small.
-        corners.roundTo(cvs, if (face == .pushed) pal.face_pushed.edge else pal.face.edge, 2);
-        wings.grip(cvs, &pal, .{ .x = knob.x + 1, .y = knob.y, .w = knob.w - 2, .h = knob.h }, .horizontal, 2);
+        indicator(cvs, &pal, kx, r.y, knob_w, body_h, ui.active == id);
     }
     return changed;
 }
@@ -1566,6 +1556,71 @@ pub fn dragEnds(ui: *const Context, id: Id) bool {
 
 /// The height of a slider's track.
 const track_h = 7;
+
+/// A slider's track, as Mac OS 8's Platinum cuts it into the window: a
+/// groove with a shadow along its top and light along its bottom, and
+/// no outline. Up to `fill_to` it holds the accent, shading from light
+/// at its top to deep at its bottom. Everything is drawn at device pixels, so it stays
+/// smooth on a scaled output.
+fn groove(cvs: font.Canvas, pal: *const wings.Palette, x_: i32, y_: i32, w_: i32, fill_to: i32) void {
+    const x: f32 = @floatFromInt(x_);
+    const y: f32 = @floatFromInt(y_);
+    const x1 = x + @as(f32, @floatFromInt(w_));
+    const h: f32 = track_h;
+    const r = h / 2;
+    const flat = struct {
+        fn box(cv: font.Canvas, x0: f32, y0: f32, x1_: f32, y1: f32, radius: f32, col: wings.Rgb, alpha: u8) void {
+            cv.box(x0, y0, x1_, y1, .{ .radius = radius, .fill = col, .fill_alpha = alpha, .edge = col, .edge_width = 0 });
+        }
+    };
+    // The light below the groove, its shadow above, then its floor.
+    flat.box(cvs, x, y + 1, x1, y + h, r, pal.white, 0xff);
+    flat.box(cvs, x, y, x1, y + h - 1, r, Rgb.mix(pal.trough.top, pal.black, 22, 100), 0xff);
+    flat.box(cvs, x + 0.5, y + 1, x1 - 0.5, y + h - 1, r - 1, pal.trough.bottom, 0xff);
+    const f1: f32 = @floatFromInt(fill_to);
+    if (f1 <= x + 1) return;
+    // The accent, light along its top and deepening to its bottom.
+    const accent = pal.accent_bottom;
+    cvs.box(x + 0.5, y + 1, f1, y + h - 1, .{
+        .radius = r - 1,
+        .fill = Rgb.mix(accent, pal.white, 50, 100),
+        .fill_bottom = Rgb.mix(accent, pal.black, 15, 100),
+        .edge = accent,
+        .edge_width = 0,
+    });
+}
+
+/// A slider's indicator, as Platinum draws one beside tick marks: a
+/// grey tab, light along its top and left and shaded along its bottom
+/// and right, pointing down at the ticks. `pressed` darkens its face.
+fn indicator(cvs: font.Canvas, pal: *const wings.Palette, x_: i32, y_: i32, w_: i32, h_: i32, pressed: bool) void {
+    const x: f32 = @floatFromInt(x_);
+    const y: f32 = @floatFromInt(y_);
+    const w: f32 = @floatFromInt(w_);
+    const h: f32 = @floatFromInt(h_);
+    // The point's height, and how its sloping sides move when the shape
+    // is inset by one pixel.
+    const point = w / 2 - 1;
+    const slope = point / (w / 2);
+    const tip_in = @sqrt(1 + slope * slope);
+    const shoulder_in = tip_in - slope;
+    const Shape = struct {
+        fn draw(cv: font.Canvas, l: f32, t: f32, rt: f32, b: f32, col: wings.Rgb, sx: f32, pt: f32, tin: f32, shin: f32) void {
+            const sh = b - pt - shin;
+            const tip = b - tin;
+            cv.box(l, t, rt, sh, .{ .radius = 1.5, .fill = col, .edge = col, .edge_width = 0 });
+            cv.triangle(.{ .{ l, sh - 0.5 }, .{ rt, sh - 0.5 }, .{ sx, tip } }, col);
+        }
+    };
+    const cx = x + w / 2;
+    const face = if (pressed) pal.face_pushed else pal.face;
+    const edge = face.edge;
+    // Its edge; shade below and right, light above and left; its face.
+    Shape.draw(cvs, x, y, x + w, y + h, edge, cx, point, 0, 0);
+    Shape.draw(cvs, x + 1, y + 1, x + w - 1, y + h, if (pressed) face.bottom else Rgb.mix(face.bottom, pal.black, 18, 100), cx, point, tip_in, shoulder_in);
+    Shape.draw(cvs, x + 1, y + 1, x + w - 2, y + h, if (pressed) face.top else pal.white, cx - 0.5, point, tip_in + 0.5, shoulder_in);
+    Shape.draw(cvs, x + 2, y + 2, x + w - 2, y + h, if (pressed) Rgb.mix(face.top, face.bottom, 1, 2) else face.bottom, cx, point, 2 * tip_in, 2 * shoulder_in);
+}
 
 fn slideTo(ui: *Context, r: Rect, span: i32, knob_w: i32, value: *f32, min: f32, max: f32) bool {
     const pos = std.math.clamp(ui.pointer.x - r.x - @divTrunc(knob_w, 2), 0, span);
