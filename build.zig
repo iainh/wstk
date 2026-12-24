@@ -1,6 +1,7 @@
 const std = @import("std");
 
-/// Libraries every program using wstk links (resolved with pkg-config).
+/// Libraries every program using wstk links (resolved with pkg-config),
+/// and whose headers wstk.h and wstk-client.h include.
 /// The "wstk" module links them, and the image decoders' below, so a
 /// program lists only libraries of its own.
 const core_libs = [_][]const u8{
@@ -9,9 +10,6 @@ const core_libs = [_][]const u8{
     "freetype2",
     "fontconfig",
 };
-
-/// Libraries whose headers wstk.h and wstk-client.h include.
-const header_libs = core_libs ++ [_][]const u8{ "libpng", "libjpeg" };
 
 /// The image formats src/render/raster/codec.c decodes, each through a
 /// library, and each a build option. Only PNG is on by default; a program
@@ -76,7 +74,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     tc.addIncludePath(b.path("src"));
-    for (header_libs) |lib| tc.linkSystemLibrary(lib, .{});
+    for (core_libs) |lib| tc.linkSystemLibrary(lib, .{});
     // libpulse's headers, for sound.zig; the tests do not call it.
     tc.linkSystemLibrary("libpulse", .{});
 
@@ -161,7 +159,7 @@ fn addCodec(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
 pub fn addIncludes(wstk: *std.Build.Dependency, tc: *std.Build.Step.TranslateC) void {
     tc.addIncludePath(wstk.path("src"));
     tc.addIncludePath(wstk.namedLazyPath("protocols"));
-    for (header_libs) |lib| tc.linkSystemLibrary(lib, .{});
+    for (core_libs) |lib| tc.linkSystemLibrary(lib, .{});
 }
 
 /// A Wayland protocol's XML file and the name of the files generated

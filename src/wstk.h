@@ -31,8 +31,6 @@
 #include FT_GLYPH_H
 #include <fontconfig/fontconfig.h>
 #include <fontconfig/fcfreetype.h>
-#include <png.h>
-#include <jpeglib.h>
 #include "render/raster/codec.h"
 
 #endif
