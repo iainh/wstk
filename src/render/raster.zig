@@ -73,6 +73,7 @@ pub const LoadError = load.LoadError;
 pub const LoadOptions = load.LoadOptions;
 pub const FileFormat = load.FileFormat;
 pub const loadImage = load.loadImage;
+pub const decodeImage = load.decodeImage;
 pub const savePng = load.savePng;
 pub const savePngText = load.savePngText;
 pub const identifyFormat = load.identifyFormat;

@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "codec.h"
 
@@ -32,9 +31,25 @@
 
 #ifndef WS_RASTER_NO_PNG
 
-int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded *out)
+/* libpng reads the file from memory through this. */
+struct png_source {
+	const uint8_t *data;
+	size_t len, pos;
+};
+
+static void png_read_source(png_structp png, png_bytep buf, size_t n)
 {
-	FILE *f;
+	struct png_source *src = png_get_io_ptr(png);
+
+	if (n > src->len - src->pos)
+		png_error(png, "unexpected end of file");
+	memcpy(buf, src->data + src->pos, n);
+	src->pos += n;
+}
+
+int ws_raster_decode_png(const uint8_t *data_in, size_t len, double sgamma, struct ws_raster_decoded *out)
+{
+	struct png_source src = { data_in, len, 0 };
 	png_structp png;
 	png_infop pinfo, einfo;
 	png_color_16p bkcolor;
@@ -47,24 +62,17 @@ int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded
 	size_t rowbytes;
 
 	memset(out, 0, sizeof(*out));
-	f = fopen(path, "rb");
-	if (!f)
-		return WS_RASTER_OPEN;
 	png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-	if (!png) {
-		fclose(f);
+	if (!png)
 		return WS_RASTER_NOMEMORY;
-	}
 	pinfo = png_create_info_struct(png);
 	einfo = pinfo ? png_create_info_struct(png) : NULL;
 	if (!einfo) {
 		png_destroy_read_struct(&png, pinfo ? &pinfo : NULL, NULL);
-		fclose(f);
 		return WS_RASTER_NOMEMORY;
 	}
 	if (setjmp(png_jmpbuf(png))) {
 		png_destroy_read_struct(&png, &pinfo, &einfo);
-		fclose(f);
 		if (rows) {
 			for (y = 0; y < height; y++)
 				free(rows[y]);
@@ -73,12 +81,11 @@ int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded
 		free(data);
 		return WS_RASTER_INTERNAL;
 	}
-	png_init_io(png, f);
+	png_set_read_fn(png, &src, png_read_source);
 	png_read_info(png, pinfo);
 	png_get_IHDR(png, pinfo, &width, &height, &depth, &color_type, &junk, &junk, &junk);
 	if (width < 1 || height < 1) {
 		png_destroy_read_struct(&png, &pinfo, &einfo);
-		fclose(f);
 		return WS_RASTER_BADIMAGEFILE;
 	}
 	if (png_get_valid(png, pinfo, PNG_INFO_tRNS))
@@ -88,7 +95,6 @@ int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded
 	/* RCreateImage's limit */
 	if (width > 20000 || height > 20000) {
 		png_destroy_read_struct(&png, &pinfo, &einfo);
-		fclose(f);
 		return WS_RASTER_NOMEMORY;
 	}
 
@@ -129,7 +135,6 @@ int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded
 	png_read_image(png, rows);
 	png_read_end(png, einfo);
 	png_destroy_read_struct(&png, &pinfo, &einfo);
-	fclose(f);
 
 	/* wrlib copies width*channels bytes of each row whatever libpng
 	 * produced; the transforms above always give 8-bit RGB(A) here. */
@@ -196,9 +201,10 @@ int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int al
 }
 
 #else
-int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded *out)
+int ws_raster_decode_png(const uint8_t *data, size_t len, double sgamma, struct ws_raster_decoded *out)
 {
-	(void)path;
+	(void)data;
+	(void)len;
 	(void)sgamma;
 	(void)out;
 	return WS_RASTER_UNSUPPORTED;
@@ -231,11 +237,10 @@ static void jpeg_exit(j_common_ptr cinfo)
 	longjmp(err->jmp, 1);
 }
 
-int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out)
+int ws_raster_decode_jpeg(const uint8_t *src, size_t len, struct ws_raster_decoded *out)
 {
 	struct jpeg_decompress_struct cinfo;
 	struct jpeg_err jerr;
-	FILE *volatile file;
 	uint8_t *volatile data = NULL;
 	JSAMPROW volatile row = NULL;
 	JSAMPROW buffer[1];
@@ -244,20 +249,16 @@ int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out)
 	int rc = WS_RASTER_OK;
 
 	memset(out, 0, sizeof(*out));
-	file = fopen(path, "rb");
-	if (!file)
-		return WS_RASTER_OPEN;
 	cinfo.err = jpeg_std_error(&jerr.pub);
 	jerr.pub.error_exit = jpeg_exit;
 	if (setjmp(jerr.jmp)) {
 		jpeg_destroy_decompress(&cinfo);
-		fclose(file);
 		free(row);
 		free(data);
 		return WS_RASTER_INTERNAL;
 	}
 	jpeg_create_decompress(&cinfo);
-	jpeg_stdio_src(&cinfo, file);
+	jpeg_mem_src(&cinfo, (unsigned char *)src, len);
 	jpeg_read_header(&cinfo, TRUE);
 	if (cinfo.image_width < 1 || cinfo.image_height < 1) {
 		rc = WS_RASTER_BADIMAGEFILE;
@@ -301,16 +302,16 @@ int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out)
 	data = NULL;
 done:
 	jpeg_destroy_decompress(&cinfo);
-	fclose(file);
 	free(row);
 	free(data);
 	return rc;
 }
 
 #else
-int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out)
+int ws_raster_decode_jpeg(const uint8_t *data, size_t len, struct ws_raster_decoded *out)
 {
-	(void)path;
+	(void)data;
+	(void)len;
 	(void)out;
 	return WS_RASTER_UNSUPPORTED;
 }
@@ -335,8 +336,74 @@ static void unpremultiply(uint8_t *p, size_t n)
 #endif
 
 #ifndef WS_RASTER_NO_TIFF
-int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
+/* libtiff reads the file from memory through these. */
+struct tiff_source {
+	const uint8_t *data;
+	toff_t len, pos;
+};
+
+static tmsize_t tiff_read(thandle_t h, void *buf, tmsize_t n)
 {
+	struct tiff_source *src = h;
+
+	if (n < 0)
+		return -1;
+	if ((toff_t)n > src->len - src->pos)
+		n = (tmsize_t)(src->len - src->pos);
+	memcpy(buf, src->data + src->pos, (size_t)n);
+	src->pos += (toff_t)n;
+	return n;
+}
+
+static tmsize_t tiff_write(thandle_t h, void *buf, tmsize_t n)
+{
+	(void)h;
+	(void)buf;
+	(void)n;
+	return -1;
+}
+
+static toff_t tiff_seek(thandle_t h, toff_t off, int whence)
+{
+	struct tiff_source *src = h;
+	toff_t base = whence == SEEK_CUR ? src->pos : whence == SEEK_END ? src->len : 0;
+
+	if (off > (toff_t)-1 - base)
+		return (toff_t)-1;
+	src->pos = base + off > src->len ? src->len : base + off;
+	return src->pos;
+}
+
+static int tiff_close(thandle_t h)
+{
+	(void)h;
+	return 0;
+}
+
+static toff_t tiff_size(thandle_t h)
+{
+	return ((struct tiff_source *)h)->len;
+}
+
+static int tiff_map(thandle_t h, void **base, toff_t *size)
+{
+	struct tiff_source *src = h;
+
+	*base = (void *)src->data;
+	*size = src->len;
+	return 1;
+}
+
+static void tiff_unmap(thandle_t h, void *base, toff_t size)
+{
+	(void)h;
+	(void)base;
+	(void)size;
+}
+
+int ws_raster_decode_tiff(const uint8_t *src_data, size_t len, struct ws_raster_decoded *out)
+{
+	struct tiff_source src = { src_data, len, 0 };
 	TIFF *tif;
 	uint32_t width = 0, height = 0, *raster, i;
 	uint16_t extra = 0, *info = NULL;
@@ -347,9 +414,9 @@ int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
 	memset(out, 0, sizeof(*out));
 	TIFFSetWarningHandler(NULL);
 	TIFFSetErrorHandler(NULL);
-	tif = TIFFOpen(path, "r");
+	tif = TIFFClientOpen("image", "r", &src, tiff_read, tiff_write, tiff_seek, tiff_close, tiff_size, tiff_map, tiff_unmap);
 	if (!tif)
-		return access(path, R_OK) == 0 ? WS_RASTER_BADIMAGEFILE : WS_RASTER_OPEN;
+		return WS_RASTER_BADIMAGEFILE;
 	TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
 	TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
 	TIFFGetFieldDefaulted(tif, TIFFTAG_EXTRASAMPLES, &extra, &info);
@@ -398,58 +465,36 @@ int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
 }
 
 #else
-int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
+int ws_raster_decode_tiff(const uint8_t *data, size_t len, struct ws_raster_decoded *out)
 {
-	(void)path;
+	(void)data;
+	(void)len;
 	(void)out;
 	return WS_RASTER_UNSUPPORTED;
 }
 #endif /* WS_RASTER_NO_TIFF */
 
 #ifndef WS_RASTER_NO_WEBP
-int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out)
+int ws_raster_decode_webp(const uint8_t *buf, size_t len, struct ws_raster_decoded *out)
 {
-	FILE *f;
-	long len;
-	uint8_t *buf, *data;
+	uint8_t *data;
 	WebPBitstreamFeatures feat;
 	size_t stride, size;
 	int ok;
 
 	memset(out, 0, sizeof(*out));
-	f = fopen(path, "rb");
-	if (!f)
-		return WS_RASTER_OPEN;
-	if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) <= 0 || len > (64L << 20) || fseek(f, 0, SEEK_SET) != 0) {
-		fclose(f);
+	if (WebPGetFeatures(buf, len, &feat) != VP8_STATUS_OK || feat.has_animation || feat.width < 1 ||
+		feat.height < 1)
 		return WS_RASTER_BADIMAGEFILE;
-	}
-	buf = malloc(len);
-	if (!buf) {
-		fclose(f);
+	if (feat.width > 20000 || feat.height > 20000)
 		return WS_RASTER_NOMEMORY;
-	}
-	ok = fread(buf, 1, len, f) == (size_t)len;
-	fclose(f);
-	if (!ok || WebPGetFeatures(buf, len, &feat) != VP8_STATUS_OK || feat.has_animation ||
-		feat.width < 1 || feat.height < 1) {
-		free(buf);
-		return WS_RASTER_BADIMAGEFILE;
-	}
-	if (feat.width > 20000 || feat.height > 20000) {
-		free(buf);
-		return WS_RASTER_NOMEMORY;
-	}
 	stride = (size_t)feat.width * (feat.has_alpha ? 4 : 3);
 	size = stride * feat.height;
 	data = malloc(size + 4);
-	if (!data) {
-		free(buf);
+	if (!data)
 		return WS_RASTER_NOMEMORY;
-	}
 	ok = (feat.has_alpha ? WebPDecodeRGBAInto(buf, len, data, size, stride)
 			     : WebPDecodeRGBInto(buf, len, data, size, stride)) != NULL;
-	free(buf);
 	if (!ok) {
 		free(data);
 		return WS_RASTER_BADIMAGEFILE;
@@ -462,17 +507,20 @@ int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out)
 }
 
 #else
-int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out)
+int ws_raster_decode_webp(const uint8_t *data, size_t len, struct ws_raster_decoded *out)
 {
-	(void)path;
+	(void)data;
+	(void)len;
 	(void)out;
 	return WS_RASTER_UNSUPPORTED;
 }
 #endif /* WS_RASTER_NO_WEBP */
 
 #ifndef WS_RASTER_NO_SVG
-int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded *out)
+int ws_raster_decode_svg(const uint8_t *src, size_t len, const char *base, uint32_t size, struct ws_raster_decoded *out)
 {
+	GInputStream *stream;
+	GFile *base_file;
 	RsvgHandle *h;
 	GError *err = NULL;
 	gboolean has_w, has_h, has_vb;
@@ -486,9 +534,13 @@ int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded
 	int stride, ok;
 
 	memset(out, 0, sizeof(*out));
-	if (access(path, R_OK) != 0)
-		return WS_RASTER_OPEN;
-	h = rsvg_handle_new_from_file(path, &err);
+	/* librsvg reads gzipped (SVGZ) files too. */
+	stream = g_memory_input_stream_new_from_data(src, (gssize)len, NULL);
+	base_file = base ? g_file_new_for_path(base) : NULL;
+	h = rsvg_handle_new_from_stream_sync(stream, base_file, RSVG_HANDLE_FLAGS_NONE, NULL, &err);
+	if (base_file)
+		g_object_unref(base_file);
+	g_object_unref(stream);
 	if (!h) {
 		g_clear_error(&err);
 		return WS_RASTER_BADIMAGEFILE;
@@ -559,9 +611,11 @@ int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded
 	return WS_RASTER_OK;
 }
 #else
-int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded *out)
+int ws_raster_decode_svg(const uint8_t *data, size_t len, const char *base, uint32_t size, struct ws_raster_decoded *out)
 {
-	(void)path;
+	(void)data;
+	(void)len;
+	(void)base;
 	(void)size;
 	(void)out;
 	return WS_RASTER_UNSUPPORTED;

@@ -552,3 +552,27 @@ test "TIFF, WebP and SVG load with straight alpha" {
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, px[right..][0..3]);
     try std.testing.expect(px[right + 3] >= 127 and px[right + 3] <= 128);
 }
+
+test "decodeImage reads a file in memory as loadImage reads it" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(std.testing.io, &dir_buf)];
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ "p_rgb8_bkgd.png", "p_pal8_trns.png", "j_prog.jpg", "t_alpha.tiff", "t_rgb.webp", "t_rect.svg", "n_p6.ppm", "tile.xpm" }) |f| {
+        const data = @embedFile("testdata/" ++ f);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = f, .data = data });
+        const want = try raster.loadImage(gpa, try std.fmt.bufPrintSentinel(&buf, "{s}/" ++ f, .{dir}, 0), .{ .png_screen_gamma = 2.2 });
+        defer want.release();
+        const got = try raster.decodeImage(gpa, data, .{ .png_screen_gamma = 2.2 });
+        defer got.release();
+        try std.testing.expectEqual(want.width, got.width);
+        try std.testing.expectEqual(want.height, got.height);
+        try std.testing.expectEqual(want.hasAlpha(), got.hasAlpha());
+        try std.testing.expectEqual(want.background, got.background);
+        try std.testing.expectEqualSlices(u8, want.pixels(), got.pixels());
+    }
+    try std.testing.expectError(error.BadFormat, raster.decodeImage(gpa, @embedFile("testdata/unknown.bin"), .{}));
+    try std.testing.expectError(error.Internal, raster.decodeImage(gpa, @embedFile("testdata/p_trunc.png"), .{}));
+    try std.testing.expectError(error.BadImageFile, raster.decodeImage(gpa, "\x89PNG", .{}));
+}

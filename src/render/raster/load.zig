@@ -1,5 +1,6 @@
 //! RLoadImage: identifies a file by its first 32 bytes, as wrlib's load.c
-//! does, and hands it to the matching loader. PNG, JPEG, TIFF and WebP go
+//! does, and hands it to the matching loader; decodeImage does the same
+//! for a file already in memory. PNG, JPEG, TIFF and WebP go
 //! through their libraries in codec.c, and so does SVG, which wrlib does
 //! not read, through librsvg. GIF is not supported; wrlib's in-memory
 //! image cache is not ported (it only saves time). A program built
@@ -65,29 +66,44 @@ pub fn pngScreenGammaFromEnv() f64 {
     return if (g < 1.0E-3) 1 else g;
 }
 
-const max_file = 64 << 20;
+/// The largest file loadImage reads.
+const max_file = 256 << 20;
 
 /// RLoadImage(context, path, 0).
 pub fn loadImage(gpa: std.mem.Allocator, path: [:0]const u8, opts: LoadOptions) LoadError!*Image {
-    const f = c.fopen(path.ptr, "rb") orelse return error.Open;
-    var head: [32]u8 = undefined;
-    const n = c.fread(&head, 1, head.len, f);
-    _ = c.fclose(f);
-    const known = identifyFormat(head[0..n]);
+    const data = try readFile(gpa, path);
+    defer gpa.free(data);
+    const known = identifyFormat(data);
     const format: FileFormat = if ((known == null or known == .unknown) and isSvgPath(path)) .svg else known orelse return error.Read;
+    return decodeAs(gpa, format, data, path, opts);
+}
+
+/// loadImage for a file already in memory, such as one received over a
+/// socket. The format is known by its first bytes as loadImage knows it,
+/// and an SVG, which has no signature, by its starting with an XML tag or
+/// being gzipped.
+pub fn decodeImage(gpa: std.mem.Allocator, data: []const u8, opts: LoadOptions) LoadError!*Image {
+    const known = identifyFormat(data) orelse return error.BadImageFile;
+    return decodeAs(gpa, if (known == .unknown and looksLikeSvg(data)) .svg else known, data, null, opts);
+}
+
+fn looksLikeSvg(data: []const u8) bool {
+    if (std.mem.startsWith(u8, data, "\x1f\x8b")) return true;
+    const text = std.mem.trimStart(u8, if (std.mem.startsWith(u8, data, "\xef\xbb\xbf")) data[3..] else data, " \t\r\n");
+    return std.mem.startsWith(u8, text, "<");
+}
+
+/// `path`, when known, is the file's, against which an SVG names others.
+fn decodeAs(gpa: std.mem.Allocator, format: FileFormat, data: []const u8, path: ?[*:0]const u8, opts: LoadOptions) LoadError!*Image {
     var out: c.struct_ws_raster_decoded = undefined;
     return switch (format) {
-        .png => decoded(gpa, c.ws_raster_load_png(path.ptr, opts.png_screen_gamma orelse pngScreenGammaFromEnv(), &out), &out),
-        .jpeg => decoded(gpa, c.ws_raster_load_jpeg(path.ptr, &out), &out),
-        .tiff => decoded(gpa, c.ws_raster_load_tiff(path.ptr, &out), &out),
-        .webp => decoded(gpa, c.ws_raster_load_webp(path.ptr, &out), &out),
-        .svg => decoded(gpa, c.ws_raster_load_svg(path.ptr, opts.svg_size orelse 0, &out), &out),
-        .xpm, .ppm => {
-            const data = try readFile(gpa, path);
-            defer gpa.free(data);
-            if (format == .xpm) return @import("load_xpm.zig").loadXpm(gpa, data);
-            return @import("load_ppm.zig").loadPpm(gpa, data);
-        },
+        .png => decoded(gpa, c.ws_raster_decode_png(data.ptr, data.len, opts.png_screen_gamma orelse pngScreenGammaFromEnv(), &out), &out),
+        .jpeg => decoded(gpa, c.ws_raster_decode_jpeg(data.ptr, data.len, &out), &out),
+        .tiff => decoded(gpa, c.ws_raster_decode_tiff(data.ptr, data.len, &out), &out),
+        .webp => decoded(gpa, c.ws_raster_decode_webp(data.ptr, data.len, &out), &out),
+        .svg => decoded(gpa, c.ws_raster_decode_svg(data.ptr, data.len, path, opts.svg_size orelse 0, &out), &out),
+        .xpm => @import("load_xpm.zig").loadXpm(gpa, data),
+        .ppm => @import("load_ppm.zig").loadPpm(gpa, data),
         else => error.BadFormat,
     };
 }

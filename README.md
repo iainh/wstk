@@ -79,7 +79,8 @@ the dependency:
 const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize, .jpeg = true, .svg = true });
 ```
 
-`raster.loadImage` fails with `error.BadFormat` on a format that is off,
+`raster.loadImage`, and `raster.decodeImage` for a file already in
+memory, fail with `error.BadFormat` on a format that is off,
 and the program links neither its decoder nor its library. That matters
 most for SVG: librsvg brings in some 30 shared libraries, which slow
 every start of the program. XPM and PNM are decoded in Zig and always
