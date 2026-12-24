@@ -126,16 +126,17 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         if (ch.index < n) action = .{ .select = ch.index };
     };
 
-    // Lay out: the buttons at the right end, as tabs behind are, and the
-    // tabs in the rest.
-    const button_w = th;
-    var right = r.x + r.w - 4;
-    const new_r: Rect = .{ .x = right - button_w, .y = r.y + 2, .w = button_w, .h = th - 2 };
-    if (o.new_button) right = new_r.x - 3;
-    const more_r: Rect = .{ .x = right - button_w, .y = r.y + 2, .w = button_w, .h = th - 2 };
+    // Lay out: the tabs from the left, the new tab button just after the
+    // last tab shown and the menu button at the right end, both square in
+    // the middle of the band; the tabs keep room for them.
+    const button_w = th - 5;
+    const button_y = r.y + @divTrunc(th - 1 - button_w, 2);
+    const right = r.x + r.w - 4;
+    const more_r: Rect = .{ .x = right - button_w, .y = button_y, .w = button_w, .h = button_w };
+    const new_room = if (o.new_button) 3 + button_w else 0;
     var widths_buf: [256]i32 = undefined;
     const widths = widths_buf[0..@min(n, widths_buf.len)];
-    var room = right - (r.x + 4);
+    var room = right - new_room - (r.x + 4);
     var pinned: i32 = 0;
     for (0..widths.len) |i| pinned += @intFromBool(mark(o, i).pinned);
     const wide = @as(i32, @intCast(widths.len)) - pinned;
@@ -153,7 +154,7 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         // They do not fit: a menu of them all at the end, and as many as
         // fit from `first`, which follows the chosen tab (or the last
         // tab shown, when the chosen one is past it).
-        room = more_r.x - 3 - (r.x + 4);
+        room = more_r.x - 3 - new_room - (r.x + 4);
         const follow = @min(selected, widths.len - 1);
         state.first = @min(state.first, follow);
         while (true) {
@@ -168,6 +169,12 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
         count = end - state.first;
     } else state.first = 0;
     const overflow = count < n;
+    const new_r: Rect = .{
+        .x = r.x + 4 + span(widths[state.first .. state.first + count]) - 1 + 3,
+        .y = button_y,
+        .w = button_w,
+        .h = button_w,
+    };
 
     // A tab held and moved past the slop is dragged: it stays in its
     // place while a faded copy follows the pointer and a line shows the
@@ -289,18 +296,28 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
     if (overflow) {
         const pushed = ui.active == menu_id or ui.menu != null and ui.menu.?.id == menu_id;
         look.face(cv, pal, more_r, if (pushed) .pushed else .normal, .vertical);
-        look.arrow(cv, .{ .x = more_r.x, .y = more_r.y, .w = more_r.w, .h = more_r.h - 1 }, .down, 8, pal.mark);
+        // A crisp arrow of rows two narrower each, as wide as the face is
+        // odd or even across, so it sits in the middle at any size.
+        const iw = more_r.w - 2;
+        const top = more_r.y + 1 + @divTrunc(iw - 5, 2);
+        var k: i32 = 0;
+        while (k < 5) : (k += 1) {
+            const w = 8 + @mod(iw, 2) - 2 * k;
+            cv.fill(.{ .x = more_r.x + 1 + @divTrunc(iw - w, 2), .y = top + k, .w = w, .h = 1 }, pal.mark);
+        }
     }
     if (o.new_button) {
         const pushed = ui.active == id.child(.new) and new_r.contains(ui.pointer);
         look.face(cv, pal, new_r, if (pushed) .pushed else .normal, .vertical);
-        // Two crisp bars, so the plus sits in the middle at any size.
+        // Two crisp bars, as thick as the face is odd or even across, so
+        // the plus sits in the middle at any size.
         const ix = new_r.x + 1;
         const iy = new_r.y + 1;
         const iw = new_r.w - 2;
-        const ih = new_r.h - 2;
-        cv.fill(.{ .x = ix + @divTrunc(iw - 10, 2), .y = iy + @divTrunc(ih - 2, 2), .w = 10, .h = 2 }, pal.mark);
-        cv.fill(.{ .x = ix + @divTrunc(iw - 2, 2), .y = iy + @divTrunc(ih - 10, 2), .w = 2, .h = 10 }, pal.mark);
+        const t = 2 + @mod(iw, 2);
+        const l = 8 + t;
+        cv.fill(.{ .x = ix + @divTrunc(iw - l, 2), .y = iy + @divTrunc(iw - t, 2), .w = l, .h = t }, pal.mark);
+        cv.fill(.{ .x = ix + @divTrunc(iw - t, 2), .y = iy + @divTrunc(iw - l, 2), .w = t, .h = l }, pal.mark);
     }
     if (dragged) {
         // The copy keeps the offset it was held at, within the strip: a
@@ -568,7 +585,7 @@ test "the chosen tab stays in view when the tabs overflow, and the buttons answe
     _ = at(&ui, .none, none, surface, r, &titles, 10, &st, o);
     // As many as fit between the left end and the menu button, the
     // chosen tab 10 the last of them.
-    const room = r.w - 4 - th - 3 - th - 3 - 4;
+    const room = r.w - 4 - (th - 5) - 3 - (3 + th - 5) - 4;
     const fit = @divTrunc(room - 1, min_width - 1);
     try std.testing.expectEqual(@as(usize, @intCast(10 + 1 - fit)), st.first);
     // A press on the first tab shown chooses it.
@@ -581,13 +598,14 @@ test "the chosen tab stays in view when the tabs overflow, and the buttons answe
     const middle: widgets.Event = .{ .press = .{ .button = c.BTN_MIDDLE, .time = 0 } };
     try std.testing.expectEqual(Action{ .close = st.first }, at(&ui, middle, first, null, r, &titles, 10, &st, o));
     try std.testing.expectEqual(Action.none, at(&ui, middle, first, null, r, &titles, 10, &st, .{ .closable = false }));
-    // The new tab button asks on its release, not its press.
-    const plus: wings.Point = .{ .x = r.w - 4 - @divTrunc(th, 2), .y = @divTrunc(th, 2) };
+    // The new tab button, just after the last tab shown, asks on its
+    // release, not its press.
+    const plus: wings.Point = .{ .x = 4 + fit * (min_width - 1) + 3 + @divTrunc(th - 5, 2), .y = @divTrunc(th - 1, 2) };
     try std.testing.expectEqual(Action.none, at(&ui, press, plus, null, r, &titles, 10, &st, o));
     try std.testing.expectEqual(Action.new, at(&ui, release, plus, null, r, &titles, 10, &st, o));
     // The menu button lists every tab, inside the window; choosing one
     // reaches the caller.
-    const more: wings.Point = .{ .x = plus.x - th - 3, .y = plus.y };
+    const more: wings.Point = .{ .x = r.w - 4 - @divTrunc(th - 5, 2), .y = plus.y };
     _ = at(&ui, press, more, null, r, &titles, 10, &st, o);
     const m = ui.menu orelse return error.NoMenu;
     try std.testing.expectEqual(titles.len, m.items.items.len);
