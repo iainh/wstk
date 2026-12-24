@@ -6,8 +6,10 @@
 //!
 //! A program imports this as the module "wstk" that build.zig exports,
 //! which is rooted here so that these files may import each other across
-//! src/, and links render/raster/codec.c and their libraries but libpulse,
-//! which a program that plays sounds links itself. The program
+//! src/, and links render/raster/codec.c's decoders for the image formats
+//! the program turned on (PNG by default; see build.zig) and their
+//! libraries, but not libpulse, which a program that plays sounds links
+//! itself. The program
 //! provides the "c" module they import, which includes wstk.h (or
 //! wstk-client.h, for `client`) and libpulse's header for `sound`.
 

@@ -6,14 +6,31 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <png.h>
-#include <jpeglib.h>
-#include <tiffio.h>
 #include <unistd.h>
-#include <webp/decode.h>
-#include <librsvg/rsvg.h>
 
 #include "codec.h"
+
+/* Each format's decoder is compiled in unless WS_RASTER_NO_<FORMAT> is
+ * defined; then it is a stub that returns WS_RASTER_UNSUPPORTED, and a
+ * program need not link its library. build.zig defines them for the
+ * formats a program did not ask for. */
+#ifndef WS_RASTER_NO_PNG
+#include <png.h>
+#endif
+#ifndef WS_RASTER_NO_JPEG
+#include <jpeglib.h>
+#endif
+#ifndef WS_RASTER_NO_TIFF
+#include <tiffio.h>
+#endif
+#ifndef WS_RASTER_NO_WEBP
+#include <webp/decode.h>
+#endif
+#ifndef WS_RASTER_NO_SVG
+#include <librsvg/rsvg.h>
+#endif
+
+#ifndef WS_RASTER_NO_PNG
 
 int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded *out)
 {
@@ -178,6 +195,30 @@ int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int al
 	return WS_RASTER_OK;
 }
 
+#else
+int ws_raster_load_png(const char *path, double sgamma, struct ws_raster_decoded *out)
+{
+	(void)path;
+	(void)sgamma;
+	(void)out;
+	return WS_RASTER_UNSUPPORTED;
+}
+
+int ws_raster_save_png(const char *path, uint32_t width, uint32_t height, int alpha, const uint8_t *data,
+	const char *const *text, int ntext)
+{
+	(void)path;
+	(void)width;
+	(void)height;
+	(void)alpha;
+	(void)data;
+	(void)text;
+	(void)ntext;
+	return WS_RASTER_UNSUPPORTED;
+}
+#endif /* WS_RASTER_NO_PNG */
+
+#ifndef WS_RASTER_NO_JPEG
 struct jpeg_err {
 	struct jpeg_error_mgr pub;
 	jmp_buf jmp;
@@ -266,6 +307,16 @@ done:
 	return rc;
 }
 
+#else
+int ws_raster_load_jpeg(const char *path, struct ws_raster_decoded *out)
+{
+	(void)path;
+	(void)out;
+	return WS_RASTER_UNSUPPORTED;
+}
+#endif /* WS_RASTER_NO_JPEG */
+
+#if !defined(WS_RASTER_NO_TIFF) || !defined(WS_RASTER_NO_SVG)
 /* Turns premultiplied RGBA into straight RGBA in place. */
 static void unpremultiply(uint8_t *p, size_t n)
 {
@@ -281,6 +332,9 @@ static void unpremultiply(uint8_t *p, size_t n)
 	}
 }
 
+#endif
+
+#ifndef WS_RASTER_NO_TIFF
 int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
 {
 	TIFF *tif;
@@ -343,6 +397,16 @@ int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
 	return WS_RASTER_OK;
 }
 
+#else
+int ws_raster_load_tiff(const char *path, struct ws_raster_decoded *out)
+{
+	(void)path;
+	(void)out;
+	return WS_RASTER_UNSUPPORTED;
+}
+#endif /* WS_RASTER_NO_TIFF */
+
+#ifndef WS_RASTER_NO_WEBP
 int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out)
 {
 	FILE *f;
@@ -397,6 +461,16 @@ int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out)
 	return WS_RASTER_OK;
 }
 
+#else
+int ws_raster_load_webp(const char *path, struct ws_raster_decoded *out)
+{
+	(void)path;
+	(void)out;
+	return WS_RASTER_UNSUPPORTED;
+}
+#endif /* WS_RASTER_NO_WEBP */
+
+#ifndef WS_RASTER_NO_SVG
 int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded *out)
 {
 	RsvgHandle *h;
@@ -484,3 +558,12 @@ int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded
 	out->data = data;
 	return WS_RASTER_OK;
 }
+#else
+int ws_raster_load_svg(const char *path, uint32_t size, struct ws_raster_decoded *out)
+{
+	(void)path;
+	(void)size;
+	(void)out;
+	return WS_RASTER_UNSUPPORTED;
+}
+#endif /* WS_RASTER_NO_SVG */

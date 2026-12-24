@@ -13,6 +13,8 @@
 #define WS_RASTER_BADIMAGEFILE 2
 #define WS_RASTER_NOMEMORY 3
 #define WS_RASTER_INTERNAL 4
+/* The program was built without this format's decoder (see codec.c). */
+#define WS_RASTER_UNSUPPORTED 5
 
 struct ws_raster_decoded {
 	uint32_t width, height;

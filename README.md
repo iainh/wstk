@@ -71,6 +71,21 @@ code and the image decoders (`src/render/raster/codec.c`). The glue code
 and the decoders are static libraries, so a program links only the parts
 it uses.
 
+Of the image decoders, only PNG's is built by default. A program that
+loads JPEG, TIFF, WebP or SVG images turns those formats on when it adds
+the dependency:
+
+```zig
+const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize, .jpeg = true, .svg = true });
+```
+
+`raster.loadImage` fails with `error.BadFormat` on a format that is off,
+and the program links neither its decoder nor its library. That matters
+most for SVG: librsvg brings in some 30 shared libraries, which slow
+every start of the program. XPM and PNM are decoded in Zig and always
+load. `zig build -Dsvg=true` and the rest do the same for a build of wstk
+itself.
+
 To build a program against a checkout of wstk instead of its release,
 such as one with changes it needs before they are released, run
 `zig build --fork=../wstk`.

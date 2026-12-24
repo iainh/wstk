@@ -1,23 +1,35 @@
 const std = @import("std");
 
-/// Libraries wstk links (resolved with pkg-config). The "wstk" module links
-/// them, so a program lists only libraries of its own.
-const system_libs = header_libs ++ [_][]const u8{
-    // The image decoders (src/render/raster/codec.c).
-    "libtiff-4",
-    "libwebp",
-    "librsvg-2.0",
-};
-
-/// Libraries whose headers wstk.h and wstk-client.h include.
-const header_libs = [_][]const u8{
+/// Libraries every program using wstk links (resolved with pkg-config).
+/// The "wstk" module links them, and the image decoders' below, so a
+/// program lists only libraries of its own.
+const core_libs = [_][]const u8{
     "wayland-client",
     "xkbcommon",
     "freetype2",
     "fontconfig",
-    "libpng",
-    "libjpeg",
 };
+
+/// Libraries whose headers wstk.h and wstk-client.h include.
+const header_libs = core_libs ++ [_][]const u8{ "libpng", "libjpeg" };
+
+/// The image formats src/render/raster/codec.c decodes, each through a
+/// library, and each a build option. Only PNG is on by default; a program
+/// that loads others turns them on, as in
+/// `b.dependency("wstk", .{ .svg = true })`. A program links only the
+/// decoders it asked for and their libraries (librsvg alone brings in
+/// some 30 shared libraries); raster.loadImage fails with
+/// error.BadFormat on the rest. XPM and PPM are decoded in Zig and always
+/// load.
+const image_formats = [_]ImageFormat{
+    .{ .name = "png", .lib = "libpng", .default = true },
+    .{ .name = "jpeg", .lib = "libjpeg" },
+    .{ .name = "tiff", .lib = "libtiff-4" },
+    .{ .name = "webp", .lib = "libwebp" },
+    .{ .name = "svg", .lib = "librsvg-2.0" },
+};
+
+const ImageFormat = struct { name: []const u8, lib: []const u8, default: bool = false };
 
 /// Wayland client protocols from wayland-protocols that wstk generates
 /// headers and glue code for: the ones client.zig needs, then ones its
@@ -68,15 +80,14 @@ pub fn build(b: *std.Build) void {
     // libpulse's headers, for sound.zig; the tests do not call it.
     tc.linkSystemLibrary("libpulse", .{});
 
-    // The image decoders, as a static library so that a program links them,
-    // and their libraries, only when it loads images.
-    const codec = b.addLibrary(.{
-        .name = "wstk-codec",
-        .linkage = .static,
-        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
-    });
-    for (system_libs) |lib| codec.root_module.linkSystemLibrary(lib, .{});
-    codec.root_module.addCSourceFile(.{ .file = b.path("src/render/raster/codec.c") });
+    // The image decoders the program asked for; wstk's own tests decode
+    // every format.
+    var asked: [image_formats.len]bool = undefined;
+    for (image_formats, &asked) |f, *on| {
+        on.* = b.option(bool, f.name, b.fmt("Decode {s} images (default: {})", .{ f.name, f.default })) orelse f.default;
+    }
+    const codec = addCodec(b, target, optimize, asked);
+    const test_codec = addCodec(b, target, optimize, @splat(true));
 
     // The client protocols' headers, for programs' "c" modules (see
     // addIncludes), and their glue code, also a static library so that a
@@ -112,12 +123,36 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "c", .module = tc.createModule() }},
     });
-    for ([_]*std.Build.Module{ toolkit, mod }) |m| {
-        for (system_libs) |lib| m.linkSystemLibrary(lib, .{});
-        m.linkLibrary(codec);
+    for ([_]*std.Build.Module{ toolkit, mod }, [_]Codec{ codec, test_codec }) |m, k| {
+        for (core_libs) |lib| m.linkSystemLibrary(lib, .{});
+        for (image_formats, k.formats) |f, on| if (on) m.linkSystemLibrary(f.lib, .{});
+        m.linkLibrary(k.lib);
     }
     const tests = b.addTest(.{ .root_module = mod });
     b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
+}
+
+/// The image decoders for `formats` (in image_formats' order), as a static
+/// library so that a program links them, and their libraries, only when
+/// it loads images. The others are stubs that fail (see codec.c).
+const Codec = struct { lib: *std.Build.Step.Compile, formats: [image_formats.len]bool };
+
+fn addCodec(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, formats: [image_formats.len]bool) Codec {
+    const lib = b.addLibrary(.{
+        .name = "wstk-codec",
+        .linkage = .static,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    var flags: std.ArrayList([]const u8) = .empty;
+    for (image_formats, formats) |f, on| {
+        if (on) {
+            lib.root_module.linkSystemLibrary(f.lib, .{});
+        } else {
+            flags.append(b.allocator, b.fmt("-DWS_RASTER_NO_{s}", .{std.ascii.allocUpperString(b.allocator, f.name) catch @panic("OOM")})) catch @panic("OOM");
+        }
+    }
+    lib.root_module.addCSourceFile(.{ .file = b.path("src/render/raster/codec.c"), .flags = flags.items });
+    return .{ .lib = lib, .formats = formats };
 }
 
 /// Puts wstk's headers on a program's "c" module: wstk.h, wstk-client.h

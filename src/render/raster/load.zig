@@ -2,7 +2,9 @@
 //! does, and hands it to the matching loader. PNG, JPEG, TIFF and WebP go
 //! through their libraries in codec.c, and so does SVG, which wrlib does
 //! not read, through librsvg. GIF is not supported; wrlib's in-memory
-//! image cache is not ported (it only saves time).
+//! image cache is not ported (it only saves time). A program built
+//! without a format's decoder (see build.zig) gets error.BadFormat for
+//! its files, and does not link its library.
 
 const std = @import("std");
 const c = @import("c");
@@ -107,6 +109,7 @@ fn decoded(gpa: std.mem.Allocator, rc: c_int, out: *c.struct_ws_raster_decoded) 
         c.WS_RASTER_OPEN => return error.Open,
         c.WS_RASTER_BADIMAGEFILE => return error.BadImageFile,
         c.WS_RASTER_NOMEMORY => return error.OutOfMemory,
+        c.WS_RASTER_UNSUPPORTED => return error.BadFormat,
         else => return error.Internal,
     }
     defer c.free(out.data);
