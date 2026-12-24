@@ -1132,8 +1132,11 @@ pub const Display = struct {
     keymap: ?*c.struct_xkb_keymap = null,
     xkb_state: ?*c.struct_xkb_state = null,
     /// Dead keys and Compose sequences, by the locale's table; null when
-    /// it has none.
+    /// it has none. Compiled at the first key press: the table has
+    /// thousands of sequences, and compiling it took about a millisecond
+    /// before a window could show.
     compose: ?*c.struct_xkb_compose_state = null,
+    compose_loaded: bool = false,
     mods: Mods = .{},
     /// How much windows' layouts are enlarged on screen, for a font larger
     /// than they were laid out for (see `setZoom`).
@@ -1210,7 +1213,6 @@ pub const Display = struct {
         _ = c.wl_display_roundtrip(display);
         if (d.compositor == null or d.shm == null or d.wm_base == null) return error.MissingGlobals;
         d.xkb = c.xkb_context_new(c.XKB_CONTEXT_NO_FLAGS);
-        d.compose = newCompose(d.xkb);
         d.repeat_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
         if (d.ddm != null and d.seat != null) {
             d.data_device = c.wl_data_device_manager_get_data_device(d.ddm.?, d.seat.?);
@@ -1857,6 +1859,10 @@ pub const Display = struct {
             return false;
         }
         var composed = false;
+        if (!d.compose_loaded) {
+            d.compose_loaded = true;
+            d.compose = newCompose(d.xkb);
+        }
         if (d.compose) |cs| if (!repeat and c.xkb_compose_state_feed(cs, sym) == c.XKB_COMPOSE_FEED_ACCEPTED) {
             switch (c.xkb_compose_state_get_status(cs)) {
                 // Part of a sequence, or the key that broke one off, which
