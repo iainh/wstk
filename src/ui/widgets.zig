@@ -29,13 +29,13 @@ pub const Id = enum(u64) {
 
     /// The widget called `name`, the `index`th of that name.
     pub fn of(name: []const u8, index: usize) Id {
-        return @enumFromInt(std.hash.Wyhash.hash(index, name));
+        return @fromBackingInt(@intCast(std.hash.Wyhash.hash(index, name)));
     }
 
     /// A part of this widget, such as a list's scroller or a scroller's
     /// arrow.
     pub fn child(id: Id, comptime part: @EnumLiteral()) Id {
-        return @enumFromInt(std.hash.Wyhash.hash(@intFromEnum(id), @tagName(part)));
+        return @fromBackingInt(@intCast(std.hash.Wyhash.hash(@backingInt(id), @tagName(part))));
     }
 };
 
@@ -190,17 +190,19 @@ pub fn paintScroller(cv: font.Canvas, pal: *const wings.Palette, r: Rect, axis: 
 /// `s`, or as much of it as fits in `w` followed by an ellipsis.
 pub fn fit(f: *font.WMFont, s: []const u8, w: i32, buf: *[256]u8) []const u8 {
     if (wings.textWidth(f, s) <= w) return s;
-    // A usize: @min with buf.len - 3 alone would make it a u8, which
-    // n + 3 overflows.
-    var n: usize = @min(s.len, buf.len - 3);
-    while (n > 0) : (n -= 1) {
-        // Cut only between UTF-8 characters.
-        if (n < s.len and s[n] & 0xc0 == 0x80) continue;
-        // And not after a space, which would stand before the ellipsis.
+    const ellipsis = "\u{2026}";
+    // The longest start of the text that leaves room for the ellipsis,
+    // cut only between clusters, and not after a space, which would
+    // stand before the ellipsis.
+    var n: usize = @min(f.fittingPrefix(s, w - wings.textWidth(f, ellipsis)) catch 0, buf.len - ellipsis.len);
+    if (n < s.len and n > 0) n = font.clusterBefore(s, font.clusterAfter(s, n));
+    while (n > 0) : (n = font.clusterBefore(s, n)) {
         if (s[n - 1] == ' ') continue;
         @memcpy(buf[0..n], s[0..n]);
-        @memcpy(buf[n..][0..3], "\u{2026}");
-        if (wings.textWidth(f, buf[0 .. n + 3]) <= w) return buf[0 .. n + 3];
+        @memcpy(buf[n..][0..ellipsis.len], ellipsis);
+        // Shaped on its own, the start can be a pixel wider than inside
+        // the whole text.
+        if (wings.textWidth(f, buf[0 .. n + ellipsis.len]) <= w) return buf[0 .. n + ellipsis.len];
     }
     return "";
 }

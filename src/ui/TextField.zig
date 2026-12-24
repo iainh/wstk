@@ -7,8 +7,9 @@
 const std = @import("std");
 const wings = @import("wings.zig");
 const keys = @import("keys.zig");
-const Library = @import("../render/font.zig").Library;
-const WMFont = @import("../render/font.zig").WMFont;
+const text_font = @import("../render/font.zig");
+const Library = text_font.Library;
+const WMFont = text_font.WMFont;
 const Allocator = std.mem.Allocator;
 const Canvas = wings.Canvas;
 const Rect = wings.Rect;
@@ -254,17 +255,14 @@ pub fn shown(t: *const TextField, start: usize, end: usize, buf: *[256]u8) []con
     return buf[0 .. n * m.len];
 }
 
+/// The bytes from `pos` to the next place the cursor may stop: a whole
+/// cluster, so an accent is not split from its letter.
 fn charForward(s: []const u8, pos: usize, limit: usize) usize {
-    var p = pos + 1;
-    while (p < limit and s[p] & 0xc0 == 0x80) p += 1;
-    return @min(p, limit) - pos;
+    return @min(text_font.clusterAfter(s[0..limit], pos), limit) - pos;
 }
 
 fn charBackward(s: []const u8, pos: usize) usize {
-    if (pos == 0) return 0;
-    var p = pos - 1;
-    while (p > 0 and s[p] & 0xc0 == 0x80) p -= 1;
-    return pos - p;
+    return pos - text_font.clusterBefore(s, pos);
 }
 
 /// Scrolls right until the end of the text is in view.
