@@ -1047,11 +1047,11 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
             const saved = ui.surface.?.canvas;
             // The selection reaches the outline, or the scroller, on
             // both sides, over the pixel of white or shadow inside them.
+            // Other rows are on the list's white, filled above.
             if (sel) wings.fill(saved, rr.x - 1, rr.y, rr.w + 2, rr.h, ui.theme.palette.selection);
             const row = saved.view(rr);
             ui.surface.?.canvas = row;
             defer ui.surface.?.canvas = saved;
-            wings.fill(row, 0, 0, rr.w, rr.h, if (sel) ui.theme.palette.selection else ui.theme.palette.white);
             rows.drawRow(ui, .{ .index = i, .rect = .{ .w = rr.w, .h = row_h }, .selected = sel });
         }
     }
