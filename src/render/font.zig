@@ -829,6 +829,10 @@ pub const Library = struct {
         _ = c.FcConfigEnableHome(prev);
         if (config == null) return error.FontconfigInit;
         errdefer c.FcConfigDestroy(config);
+        // FcDefaultSubstitute reads the current configuration, which
+        // fontconfig would otherwise load a second time, scanning every
+        // font directory again.
+        if (c.FcConfigSetCurrent(config) == c.FcFalse) return error.FontconfigInit;
         var ft: c.FT_Library = null;
         if (c.FT_Init_FreeType(&ft) != 0) return error.FreetypeInit;
         return .{ .gpa = gpa, .config = config.?, .ft = ft, .opts = opts };
