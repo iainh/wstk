@@ -1,0 +1,15 @@
+# Strings the font tests shape, one per line: "shape" lines are compared
+# with hb-shape's glyphs and clusters, "bidi" lines with the visual order
+# fribidi gives. Lines starting with # are comments.
+shape	WAVE AV To Yo
+shape	office ffi fl
+shape	q́ ä ậ
+shape	Привет, мир
+shape	Σίσυφος
+shape	سلام عليكم
+shape	שָׁלוֹם
+shape	1,234,567 K
+bidi	abc שלום def
+bidi	שלום abc עולם
+bidi	שלום 123 עולם
+bidi	abc سلام 42 def

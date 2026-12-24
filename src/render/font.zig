@@ -2338,72 +2338,44 @@ fn coverage(g: *const Glyph, i: usize) @Vector(4, u8) {
 
 const golden = @import("font/golden.zig");
 
-/// A library that renders as the Xft the golden results came from, with
-/// no fallback fonts.
+/// A library that matches fonts as the Xft the golden results came from,
+/// with no fallback fonts.
 fn testLibrary() !Library {
-    try skipWithoutGoldenFonts();
     return Library.init(std.testing.allocator, .{ .dpi = golden.dpi, .system_config_only = true, .fallback_fonts = false });
+}
+
+/// Whether the font file a golden result was recorded with is installed;
+/// other machines resolve the same names to other fonts, so a result
+/// whose file is missing is skipped.
+fn installed(file: []const u8) bool {
+    var buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{file}, 0) catch return false;
+    return c.access(z.ptr, c.R_OK) == 0;
 }
 
 /// Skips a test whose expected results come from font/golden.zig unless
 /// every font file it was recorded with is installed. Other machines
 /// resolve the same names to other fonts.
 pub fn skipWithoutGoldenFonts() !void {
-    for (golden.patterns) |p| {
-        var buf: [std.fs.max_path_bytes:0]u8 = undefined;
-        const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{p.file}, 0) catch return error.SkipZigTest;
-        if (c.access(z.ptr, c.R_OK) != 0) return error.SkipZigTest;
-    }
+    for (golden.patterns) |p| if (!installed(p.file)) return error.SkipZigTest;
 }
 
-/// FNV-1a over the RGB bytes, as golden.c hashes X images.
-fn rgbHash(canvas: Canvas) u64 {
-    var h: u64 = 0xcbf29ce484222325;
-    for (0..canvas.width * canvas.height) |i| for (canvas.pixels[i * 4 ..][0..3]) |b| {
-        h ^= b;
-        h *%= 0x100000001b3;
-    };
-    return h;
-}
-
-test "fonts, extents and drawing match Xft on a software X server" {
-    const gpa = std.testing.allocator;
+test "fonts open the files Xft opens, with its metrics" {
     var lib = try testLibrary();
     defer lib.deinit();
-    var fonts: [golden.patterns.len]*Font = undefined;
-    for (golden.patterns, &fonts) |p, *f| {
-        f.* = try lib.openName(p.name);
-        errdefer f.*.deinit();
-        try std.testing.expectEqualStrings(p.file, f.*.file());
-        try std.testing.expectEqual(p.ascent, f.*.ascent);
-        try std.testing.expectEqual(p.descent, f.*.descent);
-        try std.testing.expectEqual(p.height, f.*.height);
-        try std.testing.expectEqual(p.max_advance_width, f.*.max_advance_width);
+    var checked: usize = 0;
+    for (golden.patterns) |p| {
+        if (!installed(p.file)) continue;
+        const f = try lib.openName(p.name);
+        defer f.deinit();
+        try std.testing.expectEqualStrings(p.file, f.file());
+        try std.testing.expectEqual(p.ascent, f.ascent);
+        try std.testing.expectEqual(p.descent, f.descent);
+        try std.testing.expectEqual(p.height, f.height);
+        try std.testing.expectEqual(p.max_advance_width, f.max_advance_width);
+        checked += 1;
     }
-    defer for (fonts) |f| f.deinit();
-
-    for (golden.extents) |e| {
-        const got = try fonts[e.pattern].textExtentsUtf8(golden.strings[e.string]);
-        const want: GlyphInfo = .{ .x = e.x, .y = e.y, .width = e.width, .height = e.height, .x_off = e.x_off, .y_off = e.y_off };
-        std.testing.expectEqual(want, got) catch |err| {
-            std.debug.print("extents of {s} / \"{s}\"\n", .{ golden.patterns[e.pattern].name, golden.strings[e.string] });
-            return err;
-        };
-    }
-
-    for (golden.images) |img| {
-        const col = golden.colors[img.color];
-        const pixels = try gpa.alloc(u8, @as(usize, img.width) * img.height * 4);
-        defer gpa.free(pixels);
-        for (0..pixels.len / 4) |i|
-            pixels[i * 4 ..][0..4].* = .{ @truncate(col.bg >> 16), @truncate(col.bg >> 8), @truncate(col.bg), 0xff };
-        const canvas: Canvas = .{ .width = img.width, .height = img.height, .pixels = pixels };
-        try fonts[img.pattern].drawStringUtf8(canvas, .{ .red = col.r, .green = col.g, .blue = col.b, .alpha = col.a }, img.x, img.y, golden.strings[img.string]);
-        std.testing.expectEqual(img.hash, rgbHash(canvas)) catch |err| {
-            std.debug.print("image of {s} / \"{s}\" / colour {d} at {d},{d}\n", .{ golden.patterns[img.pattern].name, golden.strings[img.string], img.color, img.x, img.y });
-            return err;
-        };
-    }
+    if (checked == 0) return error.SkipZigTest;
 }
 
 test "characters the font lacks are drawn with the font fontconfig ranks next" {
@@ -2449,18 +2421,25 @@ test "WINGs font names resolve as WMCreateFont does" {
     for (golden.wm_names) |n| {
         lib.opts.antialiased_text = n.antialiased;
         const f = try lib.createFont(n.input);
-        if (n.file) |file| {
+        if (n.file != null) {
             const font = f orelse {
                 std.debug.print("{s} did not open\n", .{n.input});
                 return error.TestUnexpectedResult;
             };
             defer font.release();
             try std.testing.expectEqualStrings(n.name.?, font.name);
-            try std.testing.expectEqualStrings(file, font.font.file());
+            // Fontconfig decides the file, and its choice changes with
+            // the fonts installed: the font is the one the name matches.
+            const m = try lib.match(font.name.ptr);
+            defer c.FcPatternDestroy(m);
+            var want: [*c]c.FcChar8 = null;
+            try std.testing.expect(c.FcPatternGetString(m, c.FC_FILE, 0, &want) == c.FcResultMatch);
+            try std.testing.expectEqualStrings(std.mem.span(@as([*:0]const u8, @ptrCast(want))), font.font.file());
         } else try std.testing.expectEqual(null, f);
     }
 
     // getFont falls back to "fixed"; fonts opened under one name are shared.
+    if (!installed(golden.patterns[0].file)) return;
     lib.opts.antialiased_text = true;
     const fixed = try lib.getFont("Sans:weight=bogus");
     defer fixed.release();
@@ -2472,6 +2451,293 @@ test "WINGs font names resolve as WMCreateFont does" {
     try std.testing.expectEqual(title, again);
     try std.testing.expectEqual(14, title.height);
     try std.testing.expectEqual(11, title.y);
+}
+
+const shaping = @import("font/shaping.zig");
+
+/// The tests' subset of DejaVu Sans (see tools/font-shaping), opened
+/// from a file as fontconfig would open it: the glyph indices in
+/// shaping.zig are this file's.
+const SubsetTest = struct {
+    tmp: std.testing.TmpDir,
+    path_buf: [std.fs.max_path_bytes:0]u8 = undefined,
+    path: [:0]const u8 = "",
+    lib: Library,
+    font: *Font,
+
+    /// In place: the library must not move while its fonts are open.
+    fn init(t: *SubsetTest, px: f64, opts: Library.Options) !void {
+        t.tmp = std.testing.tmpDir(.{});
+        errdefer t.tmp.cleanup();
+        try t.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "subset.ttf", .data = @embedFile("font/testdata/DejaVuSans-subset.ttf") });
+        var dir: [std.fs.max_path_bytes]u8 = undefined;
+        const n = try t.tmp.dir.realPath(std.testing.io, &dir);
+        t.path = try std.fmt.bufPrintSentinel(&t.path_buf, "{s}/subset.ttf", .{dir[0..n]}, 0);
+        t.lib = try Library.init(std.testing.allocator, opts);
+        errdefer t.lib.deinit();
+        t.font = try t.open(px);
+    }
+
+    fn open(t: *SubsetTest, px: f64) !*Font {
+        const p = c.FcPatternCreate() orelse return error.OutOfMemory;
+        _ = c.FcPatternAddString(p, c.FC_FILE, @ptrCast(t.path.ptr));
+        _ = c.FcPatternAddDouble(p, c.FC_PIXEL_SIZE, px);
+        _ = c.FcConfigSubstitute(t.lib.config, p, c.FcMatchPattern);
+        t.lib.defaultSubstitute(p);
+        return Font.open(&t.lib, p);
+    }
+
+    /// The font as a WMFont, as createFont would make it.
+    fn wmFont(t: *SubsetTest) !*WMFont {
+        const gpa = t.lib.gpa;
+        const wm = try gpa.create(WMFont);
+        wm.* = .{
+            .lib = &t.lib,
+            .font = try t.open(12),
+            .name = try gpa.dupeSentinel(u8, "subset", 0),
+            .height = @intCast(t.font.ascent + t.font.descent),
+            .y = t.font.ascent,
+        };
+        return wm;
+    }
+
+    fn deinit(t: *SubsetTest) void {
+        t.font.deinit();
+        t.lib.deinit();
+        t.tmp.cleanup();
+    }
+};
+
+fn subsetTest(t: *SubsetTest) !void {
+    try t.init(12, .{ .system_config_only = true, .fallback_fonts = false });
+}
+
+test "text shapes to the glyphs and clusters HarfBuzz gives" {
+    var t: SubsetTest = undefined;
+    try subsetTest(&t);
+    defer t.deinit();
+    for (shaping.shapes) |case| {
+        errdefer std.debug.print("shaping \"{s}\"\n", .{case.text});
+        const s = try t.font.shape(case.text);
+        try std.testing.expectEqual(case.glyphs.len, s.glyphs.len);
+        for (case.glyphs, s.glyphs) |want, got| {
+            try std.testing.expectEqual(want[0], got.index);
+            try std.testing.expectEqual(want[1], got.cluster);
+            try std.testing.expectEqual(t.font, got.font);
+        }
+    }
+}
+
+test "text of both directions is laid out in the order fribidi gives" {
+    var t: SubsetTest = undefined;
+    try subsetTest(&t);
+    defer t.deinit();
+    for (shaping.bidi) |case| {
+        errdefer std.debug.print("laying out \"{s}\"\n", .{case.text});
+        // Each byte offset's code point index.
+        var cp_at: [64]u16 = undefined;
+        var n: u16 = 0;
+        var it = std.unicode.Utf8View.initUnchecked(case.text).iterator();
+        while (true) : (n += 1) {
+            const at = it.i;
+            if (it.nextCodepointSlice() == null) break;
+            cp_at[at] = n;
+        }
+        try std.testing.expectEqual(case.ltov.len, n);
+        const s = try t.font.shape(case.text);
+        // Glyphs left to right are at fribidi's positions left to right; a
+        // ligature takes its first character's place.
+        try std.testing.expect(s.glyphs.len + 1 >= n);
+        var last: u16 = 0;
+        for (s.glyphs) |g| {
+            const v = case.ltov[cp_at[g.cluster]];
+            try std.testing.expect(v >= last);
+            last = v;
+        }
+        try std.testing.expectEqual(n - 1, last);
+    }
+}
+
+/// A canvas pixel the tests draw over: no two neighbours alike.
+fn backdrop(i: usize) u8 {
+    return @truncate(i *% 37 +% (i >> 5) *% 11);
+}
+
+test "glyphs are blended onto the canvas as FreeType renders them, inside the clip" {
+    var t: SubsetTest = undefined;
+    try subsetTest(&t);
+    defer t.deinit();
+    const gpa = std.testing.allocator;
+    const f = t.font;
+    // A second face of the file, for the reference.
+    var face: c.FT_Face = null;
+    try std.testing.expectEqual(0, c.FT_New_Face(t.lib.ft, t.path.ptr, 0, &face));
+    defer _ = c.FT_Done_Face(face);
+    try std.testing.expect(c.FT_Set_Char_Size(face, 12 * 64, 12 * 64, 0, 0) == 0);
+
+    const w = 90;
+    const h = 24;
+    const got = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(got);
+    const want = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(want);
+    const colors = [_]Color{
+        .{ .red = 0, .green = 0, .blue = 0, .alpha = 0xffff },
+        .{ .red = 0xc000, .green = 0x2000, .blue = 0x8000, .alpha = 0xffff },
+        // Premultiplied, half see-through.
+        .{ .red = 0x6000, .green = 0x1000, .blue = 0x4000, .alpha = 0x8000 },
+    };
+    const clips = [_]?Canvas.Clip{ null, .{ .x0 = 10, .y0 = 6, .x1 = 47, .y1 = 15 }, .{ .x0 = -4, .y0 = -4, .x1 = 200, .y1 = 11 } };
+    // Pens that put glyphs off each edge as well as inside.
+    const pens = [_][2]i32{ .{ 3, 16 }, .{ -6, 9 }, .{ 40, 26 } };
+    for ([_][]const u8{ "WAVE AV To Yo", "Привет, мир", "سلام عليكم", "q\u{301} ä ậ" }) |text| {
+        for (colors) |col| for (clips) |clip| for (pens) |pen| {
+            for (got, want, 0..) |*g, *x, i| {
+                g.* = backdrop(i);
+                x.* = backdrop(i);
+            }
+            var layers: [w * h]u8 = @splat(0);
+            try f.drawStringUtf8(.{ .width = w, .height = h, .pixels = got, .clip = clip }, col, pen[0], pen[1], text);
+
+            const b: Canvas.Clip = if (clip) |k| .{ .x0 = @max(0, k.x0), .y0 = @max(0, k.y0), .x1 = @min(w, k.x1), .y1 = @min(h, k.y1) } else .{ .x0 = 0, .y0 = 0, .x1 = w, .y1 = h };
+            const src = [4]f64{ @floatFromInt(col.red >> 8), @floatFromInt(col.green >> 8), @floatFromInt(col.blue >> 8), @floatFromInt(col.alpha >> 8) };
+            for ((try f.shape(text)).glyphs) |p| {
+                try std.testing.expectEqual(0, c.FT_Load_Glyph(face, p.index, f.load_flags));
+                const slot = face.*.glyph;
+                try std.testing.expectEqual(0, c.FT_Render_Glyph(slot, @backingInt(f.mode)));
+                const bm = slot.*.bitmap;
+                const ox = pen[0] + p.x + slot.*.bitmap_left;
+                const oy = pen[1] + p.y - slot.*.bitmap_top;
+                for (0..bm.rows) |r| for (0..bm.width) |col_i| {
+                    const px = ox + @as(i32, @intCast(col_i));
+                    const py = oy + @as(i32, @intCast(r));
+                    if (px < b.x0 or px >= b.x1 or py < b.y0 or py >= b.y1) continue;
+                    const cov = bm.buffer[r * @as(usize, @intCast(bm.pitch)) + col_i];
+                    const at = @as(usize, @intCast(py)) * w + @as(usize, @intCast(px));
+                    if (cov != 0) layers[at] += 1;
+                    const m = @as(f64, @floatFromInt(cov)) / 255;
+                    const d = want[at * 4 ..][0..4];
+                    for (d, src) |*ch, s| {
+                        const v = s * m + @as(f64, @floatFromInt(ch.*)) * (1 - src[3] / 255 * m);
+                        ch.* = @intFromFloat(@min(255, @round(v)));
+                    }
+                };
+            }
+            // Each glyph over a pixel may round it one step apart.
+            for (got, want, 0..) |g, x, i| {
+                if (@abs(@as(i16, g) - x) > @max(1, layers[i / 4])) {
+                    std.debug.print("\"{s}\" at ({}, {}), clip {any}: pixel ({}, {}) channel {} is {}, FreeType gives {}\n", .{ text, pen[0], pen[1], clip, i / 4 % w, i / 4 / w, i % 4, g, x });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        };
+    }
+}
+
+test "kerning pulls pairs together, and fixed-pitch fonts keep their cells" {
+    var t: SubsetTest = undefined;
+    try subsetTest(&t);
+    defer t.deinit();
+    const f = t.font;
+    var kerned: usize = 0;
+    for ([_][2][]const u8{ .{ "A", "V" }, .{ "T", "o" }, .{ "Y", "o" }, .{ "W", "A" } }) |pair| {
+        var both: [2]u8 = undefined;
+        both = .{ pair[0][0], pair[1][0] };
+        const apart = (try f.textExtentsUtf8(pair[0])).x_off + (try f.textExtentsUtf8(pair[1])).x_off;
+        const together = (try f.textExtentsUtf8(&both)).x_off;
+        try std.testing.expect(together <= apart);
+        if (together < apart) kerned += 1;
+    }
+    try std.testing.expect(kerned >= 2);
+
+    // The ink box holds every glyph, and the pen ends where the last
+    // glyph's advance takes it.
+    const e = try f.textExtentsUtf8("WAVE AV");
+    const s = try f.shape("WAVE AV");
+    const last = s.glyphs[s.glyphs.len - 1];
+    try std.testing.expectEqual(last.x + (try f.glyph(last.index)).info.x_off, s.x_off);
+    for (s.glyphs) |p| {
+        const g = (try f.glyph(p.index)).info;
+        try std.testing.expect(p.x - g.x >= -@as(i32, e.x));
+        try std.testing.expect(p.x - g.x + g.width <= @as(i32, e.width) - e.x);
+    }
+
+    const mono = t.lib.openName("monospace:pixelsize=12") catch return;
+    defer mono.deinit();
+    if (mono.spacing < c.FC_MONO) return;
+    const cell = (try mono.textExtentsUtf8("i")).x_off;
+    try std.testing.expectEqual(5 * cell, (try mono.textExtentsUtf8("AVToW")).x_off);
+}
+
+test "characters the font lacks split the text into runs of the fonts that have them" {
+    const gpa = std.testing.allocator;
+    var lib = try Library.init(gpa, .{ .system_config_only = true });
+    defer lib.deinit();
+    const font = try lib.openName("Sans:pixelsize=12");
+    defer font.deinit();
+    const text = "a\u{3042}b\u{1F600}c";
+    const s = try font.shape(text);
+    var clusters: [8]u32 = undefined;
+    var n: usize = 0;
+    for (s.glyphs) |p| {
+        if (n == clusters.len) return error.TestUnexpectedResult;
+        clusters[n] = p.cluster;
+        n += 1;
+        const cp = decodeAt(text, p.cluster).cp;
+        // Skip where no installed font has the character.
+        if (try p.font.charIndex(cp) == 0) return error.SkipZigTest;
+        if (cp < 0x80) try std.testing.expectEqual(font, p.font);
+        if (cp > 0x80) try std.testing.expect(p.font != font);
+    }
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 4, 5, 9 }, clusters[0..n]);
+    // The pen advances across the runs without a gap or overlap.
+    for (s.glyphs[1..], s.glyphs[0 .. s.glyphs.len - 1]) |p, prev|
+        try std.testing.expectEqual(prev.x + (try prev.font.glyph(prev.index)).info.x_off, p.x);
+}
+
+test "the cursor and cut text stop only between clusters" {
+    // q and an acute, a precomposed a with diaeresis, a thumbs up with a
+    // skin tone, x, and a family joined by ZWJs.
+    const s = "q\u{301}\u{e4}\u{1F44D}\u{1F3FD}x\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    const stops = [_]usize{ 0, 3, 5, 13, 14, 32 };
+    var p: usize = 0;
+    for (stops[1..]) |want| {
+        p = clusterAfter(s, p);
+        try std.testing.expectEqual(want, p);
+    }
+    try std.testing.expectEqual(s.len, clusterAfter(s, s.len));
+    var i = stops.len - 1;
+    while (i > 0) : (i -= 1) try std.testing.expectEqual(stops[i - 1], clusterBefore(s, stops[i]));
+    // From inside a cluster, the cluster's own start.
+    try std.testing.expectEqual(0, clusterBefore(s, 2));
+    try std.testing.expectEqual(5, clusterBefore(s, 10));
+
+    var t: SubsetTest = undefined;
+    try subsetTest(&t);
+    defer t.deinit();
+    const wm = try t.wmFont();
+    defer wm.release();
+    const marks = "Title q\u{301}q\u{301} a\u{308}\u{1EAD}q\u{301} \u{1EAD}\u{1EAD}";
+    var bounds: [64]bool = @splat(false);
+    p = 0;
+    while (p < marks.len) : (p = clusterAfter(marks, p)) bounds[p] = true;
+    bounds[marks.len] = true;
+    const full = try wm.widthOfString(marks);
+    var prev: usize = 0;
+    var width: i32 = 0;
+    while (width <= full + 1) : (width += 1) {
+        const n = try wm.fittingPrefix(marks, width);
+        try std.testing.expect(bounds[n]);
+        try std.testing.expect(n >= prev);
+        prev = n;
+        const cut = try shrinkString(std.testing.allocator, wm, marks, width);
+        defer std.testing.allocator.free(cut);
+        if (std.mem.indexOf(u8, cut, "...")) |dots| {
+            const rest = cut[dots + 3 ..];
+            try std.testing.expect(rest.len == 0 or bounds[marks.len - rest.len]);
+        }
+    }
+    try std.testing.expectEqual(marks.len, prev);
 }
 
 /// pixman's MUL_UN8: x * a / 255, rounded.

@@ -57,6 +57,8 @@ Parts of wrlib carry their own origins, which the port keeps:
   >
   > Except as contained in this notice, the name of The Open Group shall not be used in advertising or otherwise to promote the sale, use or other dealings in this Software without prior written authorization from The Open Group.
 
+- `src/render/font/testdata/DejaVuSans-subset.ttf`, which the text tests shape, is a subset of DejaVu Sans 2.37 made by `tools/font-shaping/gen.sh`. DejaVu's changes are in the public domain and its glyphs derive from Bitstream Vera and Arev, under the licences in `src/render/font/testdata/DejaVuSans-LICENSE`.
+
 ## Wayland protocols
 
 - `protocol/waystep-dock-v1.xml` is WayStep's own protocol, under wstk's licence (GPL-2.0-or-later), as the file states.
