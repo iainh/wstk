@@ -42,6 +42,7 @@ const client_protocols = [_]struct { []const u8, []const u8 }{
     .{ "staging/fractional-scale/fractional-scale-v1.xml", "fractional-scale-v1" },
     .{ "staging/cursor-shape/cursor-shape-v1.xml", "cursor-shape-v1" },
     .{ "staging/xdg-activation/xdg-activation-v1.xml", "xdg-activation-v1" },
+    .{ "unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml", "keyboard-shortcuts-inhibit-unstable-v1" },
     // cursor-shape's glue code refers to the tablet tool interface.
     .{ "stable/tablet/tablet-v2.xml", "tablet-v2" },
     .{ "stable/linux-dmabuf/linux-dmabuf-v1.xml", "linux-dmabuf-v1" },

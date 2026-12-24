@@ -6,7 +6,7 @@ const std = @import("std");
 const c = @import("c");
 
 /// The modifiers held with a key.
-pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false };
+pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false, super: bool = false };
 
 pub const Key = union(enum) {
     left,

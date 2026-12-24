@@ -288,6 +288,60 @@ pub fn parseShortcut(map: ModifierMap, spec: []const u8) ShortcutError!Shortcut 
 
 const max_shortcut_length = 32;
 
+/// The modifiers in the order shortcuts name them, with their X names
+/// and the names on the keys (Alt on Mod1, Super on Mod4, as in
+/// Xwayland's keymap).
+const shortcut_mods = [_]struct { u32, []const u8, []const u8 }{
+    .{ Mod.control, "Control", "Ctrl" }, .{ Mod.shift, "Shift", "Shift" },
+    .{ Mod.mod1, "Mod1", "Alt" },        .{ Mod.mod4, "Mod4", "Super" },
+    .{ Mod.mod2, "Mod2", "Mod2" },       .{ Mod.mod3, "Mod3", "Mod3" },
+    .{ Mod.mod5, "Mod5", "Mod5" },
+};
+
+/// The text `parseShortcut` reads back as `sc`: "None", or the modifiers
+/// by their X names and the keysym's name, such as "Mod1+Shift+Tab".
+/// Null when `buf` is too small.
+pub fn shortcutSpec(buf: []u8, sc: Shortcut) ?[]const u8 {
+    if (sc.keysym == 0) return "None";
+    var w: std.Io.Writer = .fixed(buf);
+    for (shortcut_mods) |m| if (sc.modifiers & m[0] != 0) w.print("{s}+", .{m[1]}) catch return null;
+    var name: [64]u8 = undefined;
+    const n = c.xkb_keysym_get_name(sc.keysym, &name, name.len);
+    if (n <= 0 or n >= name.len) return null;
+    w.writeAll(name[0..@intCast(n)]) catch return null;
+    return w.buffered();
+}
+
+/// What `sc` reads as on the keys, such as "Ctrl+Alt+T" or "Super+F3";
+/// "" for none. Null when `buf` is too small.
+pub fn shortcutLabel(buf: []u8, sc: Shortcut) ?[]const u8 {
+    if (sc.keysym == 0) return "";
+    var w: std.Io.Writer = .fixed(buf);
+    for (shortcut_mods) |m| if (sc.modifiers & m[0] != 0) w.print("{s}+", .{m[2]}) catch return null;
+    const names = [_]struct { u32, []const u8 }{
+        .{ c.XKB_KEY_XF86LaunchA, "Window Overview" }, .{ c.XKB_KEY_space, "Space" },
+        .{ c.XKB_KEY_Prior, "Page Up" },               .{ c.XKB_KEY_Next, "Page Down" },
+        .{ c.XKB_KEY_ISO_Left_Tab, "Tab" },            .{ c.XKB_KEY_Print, "Print Screen" },
+    };
+    for (names) |k| if (k[0] == sc.keysym) {
+        w.writeAll(k[1]) catch return null;
+        return w.buffered();
+    };
+    const upper = c.xkb_keysym_to_upper(sc.keysym);
+    var name: [64]u8 = undefined;
+    const cp = c.xkb_keysym_to_utf32(upper);
+    if (cp > 0x20 and cp < 0x7f) {
+        w.writeByte(@intCast(cp)) catch return null;
+        return w.buffered();
+    }
+    const n = c.xkb_keysym_get_name(sc.keysym, &name, name.len);
+    if (n <= 0 or n >= name.len) return null;
+    var text = name[0..@intCast(n)];
+    if (std.mem.startsWith(u8, text, "XF86")) text = text[4..];
+    w.writeAll(text) catch return null;
+    return w.buffered();
+}
+
 // The options, in Window Maker's order (staticOptionList and optionList in
 // src/defaults.c; KEEP_XKB_LOCK_STATUS is off). Order matters: PixmapPath
 // is converted before the textures that search it.
@@ -546,6 +600,11 @@ pub const options = [_]Option{
     .{ .key = "ScreenCaptureKey", .default = "None", .kind = .keybind },
     .{ .key = "WindowCaptureKey", .default = "None", .kind = .keybind },
     .{ .key = "PartialCaptureKey", .default = "None", .kind = .keybind },
+    // WayStep's own: the overview of the windows, which Apple's keyboards
+    // open with their window overview key (F3, XF86LaunchA), and tiling the
+    // windows in a grid.
+    .{ .key = "OverviewKey", .default = "XF86LaunchA", .kind = .keybind },
+    .{ .key = "TileWindowsKey", .default = "None", .kind = .keybind },
     .{ .key = "NormalCursor", .default = "(builtin, left_ptr)", .kind = .cursor },
     .{ .key = "ArrowCursor", .default = "(builtin, top_left_arrow)", .kind = .cursor },
     .{ .key = "MoveCursor", .default = "(builtin, fleur)", .kind = .cursor },
@@ -608,6 +667,13 @@ pub const options = [_]Option{
     .{ .key = "TouchpadAcceleration", .default = "Adaptive", .kind = .enumeration, .names = &accel_profiles },
     .{ .key = "TouchpadMiddleEmulation", .default = "NO", .kind = .boolean },
     .{ .key = "TouchpadTapButtons", .default = "LRM", .kind = .enumeration, .names = &tap_button_maps },
+    // WayStep's own: what a four-finger swipe each way does (pointer.zig).
+    // Fingers moving left bring the workspace on the right, as macOS's
+    // swipes between Spaces do.
+    .{ .key = "SwipeUpAction", .default = "Overview", .kind = .enumeration, .names = &swipe_actions },
+    .{ .key = "SwipeDownAction", .default = "TileWindows", .kind = .enumeration, .names = &swipe_actions },
+    .{ .key = "SwipeLeftAction", .default = "NextWorkspace", .kind = .enumeration, .names = &swipe_actions },
+    .{ .key = "SwipeRightAction", .default = "PreviousWorkspace", .kind = .enumeration, .names = &swipe_actions },
     // WayStep's own: the notification server and its popups (notify.zig).
     .{ .key = "Notifications", .default = "YES", .kind = .boolean },
     .{ .key = "NotificationPosition", .default = "TopRight", .kind = .enumeration, .names = &notification_positions },
@@ -678,6 +744,13 @@ const touchpad_modes = [_]EnumName{
     .{ .name = "Enabled", .value = 0 },
     .{ .name = "Disabled", .value = 1 },
     .{ .name = "DisabledWithMouse", .value = 2 },
+};
+const swipe_actions = [_]EnumName{
+    .{ .name = "None", .value = 0 },
+    .{ .name = "Overview", .value = 1 },
+    .{ .name = "TileWindows", .value = 2 },
+    .{ .name = "NextWorkspace", .value = 3 },
+    .{ .name = "PreviousWorkspace", .value = 4 },
 };
 const scroll_methods = [_]EnumName{
     .{ .name = "TwoFinger", .value = 0 },
@@ -844,6 +917,7 @@ pub const WorkspaceBorder = packed struct(u8) { left_right: bool, top_bottom: bo
 pub const DragMaximized = enum(u8) { move = 0, restore_geometry = 1, unmaximize = 2, no_move = 3, _ };
 pub const BellMode = enum(u8) { visual = 0, sound = 1, none = 2, _ };
 pub const PowerAction = enum(u8) { @"suspend" = 0, hibernate = 1, power_off = 2, lock = 3, nothing = 4, _ };
+pub const SwipeAction = enum(u8) { none = 0, overview = 1, tile_windows = 2, next_workspace = 3, previous_workspace = 4, _ };
 
 // Loading and converting.
 
@@ -1803,6 +1877,23 @@ test "key bindings" {
     try testing.expectEqual(Shortcut{}, try parseShortcut(map, "none"));
     try testing.expectError(error.InvalidModifier, parseShortcut(map, "Alt+x"));
     try testing.expectError(error.InvalidKeysym, parseShortcut(map, "Mod1+NoSuchKey"));
+
+    // Written back, a shortcut reads as the same one.
+    var buf: [64]u8 = undefined;
+    for ([_][]const u8{ "Mod1+Shift+Tab", "Control+Mod4+F3", "XF86LaunchA", "None" }) |spec| {
+        const sc = try parseShortcut(map, spec);
+        try testing.expectEqual(sc, try parseShortcut(map, shortcutSpec(&buf, sc).?));
+    }
+    try testing.expectEqualStrings("Control+Mod1+Delete", shortcutSpec(&buf, .{ .modifiers = Mod.mod1 | Mod.control, .keysym = 0xffff }).?);
+    try testing.expectEqual(@as(?[]const u8, null), shortcutSpec(buf[0..6], .{ .modifiers = Mod.mod1, .keysym = 0xffff }));
+
+    // Labelled as on the keys.
+    try testing.expectEqualStrings("Ctrl+Alt+T", shortcutLabel(&buf, .{ .modifiers = Mod.mod1 | Mod.control, .keysym = 't' }).?);
+    try testing.expectEqualStrings("Shift+Super+Tab", shortcutLabel(&buf, .{ .modifiers = Mod.mod4 | Mod.shift, .keysym = 0xfe20 }).?);
+    try testing.expectEqualStrings("Window Overview", shortcutLabel(&buf, try parseShortcut(map, "XF86LaunchA")).?);
+    try testing.expectEqualStrings("AudioMute", shortcutLabel(&buf, try parseShortcut(map, "XF86AudioMute")).?);
+    try testing.expectEqualStrings("Alt+F4", shortcutLabel(&buf, try parseShortcut(map, "Mod1+F4")).?);
+    try testing.expectEqualStrings("", shortcutLabel(&buf, .{}).?);
 }
 
 /// The stock Settings.in with its placeholders filled in.
@@ -1825,23 +1916,24 @@ test "the option table matches the stock Settings domain" {
     // Options newer than the stock file, which Window Maker fills in
     // from their built-in defaults, and WayStep's own.
     const not_in_stock = [_][]const u8{
-        "SwitchPanelIconSize",   "EnforceIconMargin",          "HotCorners",              "HotCornerDelay",
-        "HotCornerEdge",         "HotCornerActions",           "CenterKey",               "MoveTo12to6Head",
-        "MoveTo6to12Head",       "CaptureCursor",              "DbClickFullScreen",       "CloseRootMenuByLeftOrRightMouseClick",
-        "BellMode",              "OutputScales",               "OutputLayout",            "CursorTheme",
-        "CursorSize",            "WindowShadows",              "KeyboardLayouts",         "KeyboardModel",
-        "KeyboardOptions",       "KeyRepeat",                  "KeyRepeatDelay",          "KeyRepeatRate",
-        "LeftHanded",            "MouseSpeed",                 "MouseAcceleration",       "MouseNaturalScroll",
-        "MouseMiddleEmulation",  "Touchpad",                   "TouchpadSpeed",           "TouchpadTapToClick",
-        "TouchpadTapAndDrag",    "TouchpadDragLock",           "TouchpadNaturalScroll",   "TouchpadScrollMethod",
-        "TouchpadClickMethod",   "TouchpadDisableWhileTyping", "NumLock",                 "MouseScrollSpeed",
-        "TouchpadScrollSpeed",   "TouchpadAcceleration",       "TouchpadMiddleEmulation", "TouchpadTapButtons",
-        "Notifications",         "NotificationPosition",       "NotificationTimeout",     "NotificationDoNotDisturb",
-        "ScreenBlankDelay",      "ScreenDim",                  "ScreenLock",              "ScreenLockDelay",
-        "LockOnSuspend",         "LockCommand",                "SuspendOnBatteryDelay",   "SuspendOnACDelay",
-        "PowerButtonAction",     "LidCloseAction",             "LowBatteryLevel",         "CriticalBatteryLevel",
-        "CriticalBatteryAction", "PowerSaverOnLowBattery",     "KeyboardBacklight",       "KeyboardBacklightAuto",
-        "KeyboardBacklightIdleDelay",
+        "SwitchPanelIconSize",     "EnforceIconMargin",                    "HotCorners",                 "HotCornerDelay",
+        "HotCornerEdge",           "HotCornerActions",                     "CenterKey",                  "MoveTo12to6Head",
+        "MoveTo6to12Head",         "OverviewKey",                          "TileWindowsKey",             "CaptureCursor",
+        "DbClickFullScreen",       "CloseRootMenuByLeftOrRightMouseClick", "BellMode",                   "OutputScales",
+        "OutputLayout",            "CursorTheme",                          "CursorSize",                 "WindowShadows",
+        "KeyboardLayouts",         "KeyboardModel",                        "KeyboardOptions",            "KeyRepeat",
+        "KeyRepeatDelay",          "KeyRepeatRate",                        "LeftHanded",                 "MouseSpeed",
+        "MouseAcceleration",       "MouseNaturalScroll",                   "MouseMiddleEmulation",       "Touchpad",
+        "TouchpadSpeed",           "TouchpadTapToClick",                   "TouchpadTapAndDrag",         "TouchpadDragLock",
+        "TouchpadNaturalScroll",   "TouchpadScrollMethod",                 "TouchpadClickMethod",        "TouchpadDisableWhileTyping",
+        "NumLock",                 "MouseScrollSpeed",                     "TouchpadScrollSpeed",        "TouchpadAcceleration",
+        "TouchpadMiddleEmulation", "TouchpadTapButtons",                   "SwipeUpAction",              "SwipeDownAction",
+        "SwipeLeftAction",         "SwipeRightAction",                     "Notifications",              "NotificationPosition",
+        "NotificationTimeout",     "NotificationDoNotDisturb",             "ScreenBlankDelay",           "ScreenDim",
+        "ScreenLock",              "ScreenLockDelay",                      "LockOnSuspend",              "LockCommand",
+        "SuspendOnBatteryDelay",   "SuspendOnACDelay",                     "PowerButtonAction",          "LidCloseAction",
+        "LowBatteryLevel",         "CriticalBatteryLevel",                 "CriticalBatteryAction",      "PowerSaverOnLowBattery",
+        "KeyboardBacklight",       "KeyboardBacklightAuto",                "KeyboardBacklightIdleDelay",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a

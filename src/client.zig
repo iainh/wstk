@@ -26,7 +26,8 @@
 //!
 //! The program's "c" module must include wstk-client.h, which has the
 //! client headers of xdg-shell, xdg-decoration, viewporter,
-//! fractional-scale, cursor-shape and xdg-activation; wstk links their
+//! fractional-scale, cursor-shape, xdg-activation and
+//! keyboard-shortcuts-inhibit; wstk links their
 //! glue code. With linux-dmabuf-v1's header too, the toolkit also shows
 //! buffers the GPU made (see `Dmabuf`), with xdg-foreign-unstable-v2's it
 //! names a window to other programs (see `Surface.exportHandle`), and with
@@ -567,6 +568,8 @@ pub const Surface = struct {
     /// zxdg_exported_v2 that keeps it (see `exportHandle`).
     handle: ?[:0]u8 = null,
     exported: ?*anyopaque = null,
+    /// See `inhibitShortcuts`.
+    shortcuts_inhibitor: ?*c.struct_zwp_keyboard_shortcuts_inhibitor_v1 = null,
     /// See `embed`.
     embeds: std.ArrayList(*Embedded) = .empty,
 
@@ -751,6 +754,22 @@ pub const Surface = struct {
         _ = c.zxdg_exported_v2_add_listener(x, &Listener.listener, s);
     }
 
+    /// While `on`, asks the compositor to send the window every key while
+    /// it has the keyboard, its own shortcuts too, so that a program can
+    /// record a shortcut the compositor already uses. Nothing happens
+    /// when the compositor has no keyboard-shortcuts-inhibit.
+    pub fn inhibitShortcuts(s: *Surface, on: bool) void {
+        if (!on) {
+            if (s.shortcuts_inhibitor) |x| c.zwp_keyboard_shortcuts_inhibitor_v1_destroy(x);
+            s.shortcuts_inhibitor = null;
+            return;
+        }
+        if (s.shortcuts_inhibitor != null) return;
+        const m = s.disp.shortcuts_inhibit_manager orelse return;
+        const seat = s.disp.seat orelse return;
+        s.shortcuts_inhibitor = c.zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(m, s.wl, seat);
+    }
+
     /// A new embedded surface in the window, hidden until `place`d.
     pub fn embed(s: *Surface) !*Embedded {
         const d = s.disp;
@@ -811,6 +830,7 @@ pub const Surface = struct {
         if (s.frame_cb) |cb| c.wl_callback_destroy(cb);
         if (comptime has_foreign) if (s.exported) |x| c.zxdg_exported_v2_destroy(@ptrCast(x));
         if (s.handle) |h| gpa.free(h);
+        if (s.shortcuts_inhibitor) |x| c.zwp_keyboard_shortcuts_inhibitor_v1_destroy(x);
         if (s.fractional) |f| c.wp_fractional_scale_v1_destroy(f);
         if (s.viewport) |v| c.wp_viewport_destroy(v);
         if (s.decoration) |dd| c.zxdg_toplevel_decoration_v1_destroy(dd);
@@ -1113,6 +1133,7 @@ pub const Display = struct {
     cursor_shape_manager: ?*c.struct_wp_cursor_shape_manager_v1 = null,
     ddm: ?*c.struct_wl_data_device_manager = null,
     activation: ?*c.struct_xdg_activation_v1 = null,
+    shortcuts_inhibit_manager: ?*c.struct_zwp_keyboard_shortcuts_inhibit_manager_v1 = null,
     subcompositor: ?*c.struct_wl_subcompositor = null,
     /// zwp_linux_dmabuf_v1 and its default feedback, when the program
     /// includes the protocol and the compositor offers version 4.
@@ -1431,6 +1452,16 @@ pub const Display = struct {
     /// stops running it when null.
     pub fn setHook(d: *Display, hook: ?Hook) void {
         d.hook = hook;
+    }
+
+    /// The keysym key `code` (an evdev code, as `Input.key` gives it)
+    /// types with no modifiers in the first layout, such as `1` where
+    /// Shift makes it `!`; 0 when there is none.
+    pub fn baseKeysym(d: *const Display, code: u32) u32 {
+        const k = d.keymap orelse return 0;
+        var syms: [*c]const c.xkb_keysym_t = null;
+        if (c.xkb_keymap_key_get_syms_by_level(k, code + 8, 0, 0, &syms) < 1) return 0;
+        return syms[0];
     }
 
     pub fn quit(d: *Display) void {
@@ -1952,6 +1983,8 @@ pub const Display = struct {
             d.cursor_shape_manager = @ptrCast(bind(reg, name, &c.wp_cursor_shape_manager_v1_interface, 1));
         } else if (eql(u8, iface, "xdg_activation_v1")) {
             d.activation = @ptrCast(bind(reg, name, &c.xdg_activation_v1_interface, 1));
+        } else if (eql(u8, iface, "zwp_keyboard_shortcuts_inhibit_manager_v1")) {
+            d.shortcuts_inhibit_manager = @ptrCast(bind(reg, name, &c.zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1));
         } else if (eql(u8, iface, "wl_data_device_manager")) {
             d.ddm = @ptrCast(bind(reg, name, &c.wl_data_device_manager_interface, @min(version, 3)));
         }
@@ -2211,7 +2244,12 @@ pub const Display = struct {
                 return c.xkb_state_mod_name_is_active(s, name, c.XKB_STATE_MODS_EFFECTIVE) > 0;
             }
         }.f;
-        d.mods = .{ .shift = active(st, c.XKB_MOD_NAME_SHIFT), .ctrl = active(st, c.XKB_MOD_NAME_CTRL), .alt = active(st, c.XKB_MOD_NAME_ALT) };
+        d.mods = .{
+            .shift = active(st, c.XKB_MOD_NAME_SHIFT),
+            .ctrl = active(st, c.XKB_MOD_NAME_CTRL),
+            .alt = active(st, c.XKB_MOD_NAME_ALT),
+            .super = active(st, c.XKB_MOD_NAME_LOGO),
+        };
     }
 
     fn onRepeatInfo(data: ?*anyopaque, _: ?*c.struct_wl_keyboard, rate: i32, delay: i32) callconv(.c) void {

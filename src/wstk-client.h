@@ -1,7 +1,10 @@
 /* wstk.h and the Wayland client headers the toolkit's windows
- * (client.zig) use. wstk generates these protocols' headers and links
- * their glue code; it also generates linux-dmabuf-v1, ext-session-lock-v1,
- * xdg-output-unstable-v1 and alpha-modifier-v1, which a program includes
+ * (client.zig) use: xdg-shell, xdg-decoration, viewporter,
+ * fractional-scale, cursor-shape, xdg-activation and
+ * keyboard-shortcuts-inhibit. wstk generates these protocols' headers
+ * and links their glue code; it also generates linux-dmabuf-v1,
+ * ext-session-lock-v1, xdg-output-unstable-v1 and alpha-modifier-v1,
+ * which a program includes
  * when it uses them (wstk-lock.h includes the last three), and the
  * protocols in protocol/: waystep-dock-v1,
  * wlr-foreign-toplevel-management-unstable-v1,
@@ -25,5 +28,6 @@
 #include "fractional-scale-v1-client-protocol.h"
 #include "cursor-shape-v1-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
+#include "keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
 
 #endif
