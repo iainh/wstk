@@ -48,9 +48,19 @@ pub const Mark = struct {
     progress: ?f32 = null,
     /// A speaker before the close button.
     sound: enum { none, playing, muted } = .none,
+    /// A microphone, then a camera, before the speaker, while the page
+    /// records from them. They show; they are not buttons.
+    microphone: bool = false,
+    camera: bool = false,
     /// Only as wide as its icon, without a close button. Tabs pinned come
-    /// before the others.
+    /// before the others. Its speaker, microphone and camera show in
+    /// place of its icon, the tab wide enough for them.
     pinned: bool = false,
+
+    /// How many of the speaker, microphone and camera it shows.
+    fn indicators(mk: Mark) i32 {
+        return @as(i32, @intFromBool(mk.sound != .none)) + @intFromBool(mk.microphone) + @intFromBool(mk.camera);
+    }
 };
 
 /// What the tabs keep between passes.
@@ -84,6 +94,14 @@ const close_width = 120;
 
 /// The width of a pinned tab: its icon and a margin.
 const pinned_width = 34;
+/// How far apart the speaker, microphone and camera are, each 16 wide.
+const indicator_pitch = 18;
+
+/// A pinned tab's width: its icon's, or its speaker, microphone and
+/// camera side by side in its place, with the same margin.
+fn pinnedWidth(mk: Mark) i32 {
+    return pinned_width + indicator_pitch * @max(mk.indicators() - 1, 0);
+}
 /// How far a tab pressed moves before it is dragged.
 const drag_slop = 5;
 
@@ -138,15 +156,19 @@ pub fn tabs(ui: *Context, id: Id, r: Rect, titles: []const []const u8, selected:
     const widths = widths_buf[0..@min(n, widths_buf.len)];
     var room = right - new_room - (r.x + 4);
     var pinned: i32 = 0;
-    for (0..widths.len) |i| pinned += @intFromBool(mark(o, i).pinned);
+    var pinned_span: i32 = 0;
+    for (0..widths.len) |i| if (mark(o, i).pinned) {
+        pinned += 1;
+        pinned_span += pinnedWidth(mark(o, i)) - 1;
+    };
     const wide = @as(i32, @intCast(widths.len)) - pinned;
-    const tw = if (wide == 0) o.max_width else std.math.clamp(@divTrunc(room - 1 - pinned * (pinned_width - 1), wide) + 1, min_width, o.max_width);
+    const tw = if (wide == 0) o.max_width else std.math.clamp(@divTrunc(room - 1 - pinned_span, wide) + 1, min_width, o.max_width);
     for (widths, titles[0..widths.len], 0..) |*w, t, i| {
         const mk = mark(o, i);
-        w.* = if (mk.pinned) pinned_width else switch (o.widths) {
+        w.* = if (mk.pinned) pinnedWidth(mk) else switch (o.widths) {
             .fill => tw,
             .fit => ui.textWidth(f, t) + 24 + (if (o.closable) @as(i32, 20) else 0) +
-                (if (mk.icon != null) @as(i32, icon_space) else 0) + if (mk.sound != .none) @as(i32, 20) else 0,
+                (if (mk.icon != null) @as(i32, icon_space) else 0) + 20 * mk.indicators(),
         };
     }
     var count = widths.len;
@@ -472,7 +494,20 @@ fn paintInside(ui: *Context, r: Rect, title: []const u8, i: usize, o: Options, h
     }
     var buf: [256]u8 = undefined;
     if (mk.pinned) {
-        if (mk.icon) |img| {
+        if (mk.indicators() > 0) {
+            // Left to right as they are right to left on other tabs:
+            // camera, microphone, speaker.
+            var ix = r.x + @divTrunc(r.w - (indicator_pitch * mk.indicators() - 2), 2);
+            if (mk.camera) {
+                camera(cv, .{ .x = ix, .y = iy, .w = 16, .h = 16 }, pal);
+                ix += indicator_pitch;
+            }
+            if (mk.microphone) {
+                microphone(cv, .{ .x = ix, .y = iy, .w = 16, .h = 16 }, pal);
+                ix += indicator_pitch;
+            }
+            if (mk.sound != .none) speaker(cv, .{ .x = ix, .y = iy, .w = 16, .h = 16 }, pal, mk.sound == .muted, false);
+        } else if (mk.icon) |img| {
             ui.image(img, .{ .x = r.x + @divTrunc(r.w - 16, 2), .y = iy, .w = 16, .h = 16 });
         } else {
             const n = if (title.len > 0) std.unicode.utf8ByteSequenceLength(title[0]) catch 1 else 0;
@@ -482,13 +517,50 @@ fn paintInside(ui: *Context, r: Rect, title: []const u8, i: usize, o: Options, h
         return;
     }
     const lead: i32 = if (mk.icon != null) icon_space else 0;
-    const trail: i32 = (if (closable) @as(i32, 20) else 0) + if (mk.sound != .none) @as(i32, 18) else 0;
+    const trail: i32 = (if (closable) @as(i32, 20) else 0) + indicator_pitch * mk.indicators();
     const s = widgets.fit(f, title, r.w - 16 - lead - trail, &buf);
     const tx = if (centre) r.x + @divTrunc(r.w - lead - ui.textWidth(f, s), 2) else r.x + 8;
     if (mk.icon) |img| ui.image(img, .{ .x = tx, .y = iy, .w = 16, .h = 16 });
     ui.text(f, tx + lead, ty, pal.black, s);
-    if (mk.sound != .none) speaker(cv, soundRect(r, closable), pal, mk.sound == .muted, hot == 4 * i + hot_sound);
+    // Right to left from the close button: the speaker, the microphone,
+    // the camera, each in the place of the one before when it is not
+    // there.
+    var at = soundRect(r, closable);
+    if (mk.sound != .none) {
+        speaker(cv, at, pal, mk.sound == .muted, hot == 4 * i + hot_sound);
+        at.x -= indicator_pitch;
+    }
+    if (mk.microphone) {
+        microphone(cv, at, pal);
+        at.x -= indicator_pitch;
+    }
+    if (mk.camera) camera(cv, at, pal);
     if (closable) close(cv, closeRect(r), pal, hot == 4 * i + hot_close);
+}
+
+/// A microphone on its stand, 16 pixels square at `r`.
+fn microphone(cv: wings.Canvas, r: Rect, pal: *const wings.Palette) void {
+    const x: f32 = @floatFromInt(r.x);
+    const y: f32 = @floatFromInt(r.y);
+    const col = pal.mark;
+    cv.box(x + 5.5, y + 1.5, x + 10.5, y + 10.5, .{ .radius = 2.5, .fill = col, .edge = col, .edge_width = 0 });
+    // The holder curving under it, the stem and the foot.
+    cv.line(x + 3.5, y + 7, x + 3.5, y + 9, 1.5, .round, col);
+    cv.line(x + 12.5, y + 7, x + 12.5, y + 9, 1.5, .round, col);
+    cv.line(x + 3.5, y + 9, x + 6, y + 12, 1.5, .round, col);
+    cv.line(x + 12.5, y + 9, x + 10, y + 12, 1.5, .round, col);
+    cv.line(x + 6, y + 12, x + 10, y + 12, 1.5, .round, col);
+    cv.line(x + 8, y + 12, x + 8, y + 14.5, 1.5, .square, col);
+    cv.line(x + 5.5, y + 14.5, x + 10.5, y + 14.5, 1.5, .round, col);
+}
+
+/// A video camera, its lens to the right, 16 pixels square at `r`.
+fn camera(cv: wings.Canvas, r: Rect, pal: *const wings.Palette) void {
+    const x: f32 = @floatFromInt(r.x);
+    const y: f32 = @floatFromInt(r.y);
+    const col = pal.mark;
+    cv.box(x + 1, y + 4, x + 11, y + 12, .{ .radius = 2, .fill = col, .edge = col, .edge_width = 0 });
+    cv.triangle(.{ .{ x + 10, y + 8 }, .{ x + 15, y + 4.5 }, .{ x + 15, y + 11.5 } }, col);
 }
 
 /// A tab's speaker, with waves while it plays and struck out when muted,
@@ -713,4 +785,48 @@ test "with asks, tabs are dragged past each other, silenced and give menus; pinn
     _ = at(&ui, .motion, two + 200, &st, .{});
     try std.testing.expect(st.asked == null);
     _ = at(&ui, up, 6, &st, .{});
+}
+
+test "a pinned tab grows for its microphone and camera, which leave the speaker where it was" {
+    const gpa = std.testing.allocator;
+    const font = @import("../render/font.zig");
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const titles = [_][]const u8{ "pinned", "one", "two" };
+    const marks = [_]Mark{ .{ .pinned = true, .microphone = true, .camera = true }, .{ .sound = .playing, .camera = true }, .{} };
+    const o: Options = .{ .marks = &marks, .asks = true };
+    var st: State = .{};
+    const px = try gpa.alloc(u8, 800 * 200 * 4);
+    defer gpa.free(px);
+    const surface: Context.Surface = .{ .canvas = .{ .width = 800, .height = 200, .pixels = px }, .images = .none };
+    const at = struct {
+        fn pass(u: *Context, ev: widgets.Event, x: i32, sf: ?Context.Surface, s: *State, opts: Options) Action {
+            u.pointer = .{ .x = x, .y = 12 };
+            u.begin(ev, sf);
+            defer u.end();
+            return tabs(u, .of("t", 0), .{ .w = 800, .h = 200 }, &titles, 2, s, opts);
+        }
+    }.pass;
+    const left: widgets.Event = .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } };
+    const up: widgets.Event = .{ .release = c.BTN_LEFT };
+    _ = at(&ui, .none, -1, surface, &st, o);
+    // Two glyphs side by side: the pinned tab is one pitch wider than its
+    // icon would make it, and a press past where that would end is still
+    // on it.
+    const pw = pinned_width + indicator_pitch;
+    try std.testing.expectEqual(Action{ .select = 0 }, at(&ui, left, 4 + pw - 6, null, &st, o));
+    _ = at(&ui, up, 4 + pw - 6, null, &st, o);
+    const one = 4 + pw - 1;
+    try std.testing.expectEqual(Action{ .select = 1 }, at(&ui, left, one + 6, null, &st, o));
+    _ = at(&ui, up, one + 6, null, &st, o);
+    // Tab 1's speaker is still left of its close button and silences it;
+    // its camera, left of the speaker, is no button.
+    try std.testing.expectEqual(Action.none, at(&ui, left, one + 220 - 30, null, &st, o));
+    try std.testing.expectEqual(Ask{ .sound = 1 }, st.asked.?);
+    _ = at(&ui, up, one + 220 - 30, null, &st, o);
+    _ = at(&ui, left, one + 220 - 30 - indicator_pitch, null, &st, o);
+    try std.testing.expect(st.asked == null);
+    _ = at(&ui, up, one + 220 - 30 - indicator_pitch, null, &st, o);
 }
