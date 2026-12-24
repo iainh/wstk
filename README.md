@@ -95,8 +95,8 @@ such as one with changes it needs before they are released, run
 
 You need Zig 0.17.1, `wayland-scanner` and, found with pkg-config,
 wayland-client, wayland-protocols, xkbcommon, FreeType, fontconfig,
-libpng, libjpeg (or libjpeg-turbo), libtiff, libwebp, librsvg and
-libpulse's headers.
+HarfBuzz, fribidi, libpng, libjpeg (or libjpeg-turbo), libtiff, libwebp,
+librsvg and libpulse's headers.
 
 ```sh
 zig build test

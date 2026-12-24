@@ -801,6 +801,10 @@ pub const Library = struct {
     ft: c.FT_Library,
     opts: Options,
     wm_fonts: std.StringHashMapUnmanaged(*WMFont) = .empty,
+    /// The buffer HarfBuzz shapes in, made on first need, and the space
+    /// shaping reuses.
+    hb_buffer: ?*c.hb_buffer_t = null,
+    shaping: Shaping = .{},
 
     pub const Options = struct {
         /// Xft.dpi, or dpiFromScreen of the output.
@@ -842,9 +846,22 @@ pub const Library = struct {
         var it = lib.wm_fonts.valueIterator();
         while (it.next()) |f| f.*.destroy();
         lib.wm_fonts.deinit(lib.gpa);
+        if (lib.hb_buffer) |b| c.hb_buffer_destroy(b);
+        lib.shaping.deinit(lib.gpa);
         _ = c.FT_Done_FreeType(lib.ft);
         c.FcConfigDestroy(lib.config);
         lib.* = undefined;
+    }
+
+    fn hbBuffer(lib: *Library) Error!*c.hb_buffer_t {
+        if (lib.hb_buffer) |b| return b;
+        const b = c.hb_buffer_create() orelse return error.OutOfMemory;
+        if (c.hb_buffer_allocation_successful(b) == 0) {
+            c.hb_buffer_destroy(b);
+            return error.OutOfMemory;
+        }
+        lib.hb_buffer = b;
+        return b;
     }
 
     /// XftFontMatch of FcNameParse(name). The caller owns the result.
@@ -962,7 +979,7 @@ pub fn shrinkString(gpa: Allocator, fnt: *WMFont, string_: []const u8, width_: i
     var p2: usize = p;
     var t: usize = (p2 - p1) / 2;
     while (p2 > p1 and p1 != t) {
-        const w = textWidth(fnt, string[p - t ..]);
+        const w = textWidth(fnt, string[clusterAt(string, p - t)..]);
         if (w > width) {
             p2 = t;
             t = p1 + (p2 - p1) / 2;
@@ -974,8 +991,16 @@ pub fn shrinkString(gpa: Allocator, fnt: *WMFont, string_: []const u8, width_: i
             p2 = t;
         }
     }
-    try text.appendSlice(gpa, string[p - p1 ..]);
+    try text.appendSlice(gpa, string[clusterAt(string, p - p1)..]);
     return text.toOwnedSlice(gpa);
+}
+
+/// `i`, or the first place after it where a cluster starts, so a kept end
+/// of a string does not start with an accent.
+fn clusterAt(s: []const u8, i: usize) usize {
+    if (i == 0 or i >= s.len) return i;
+    const before = clusterBefore(s, clusterAfter(s, i));
+    return if (before == i) i else clusterAfter(s, before);
 }
 
 fn textWidth(fnt: *WMFont, s: []const u8) i32 {
@@ -1021,7 +1046,38 @@ pub const WMFont = struct {
 
     /// WMWidthOfString: the pen advance of the UTF-8 text.
     pub fn widthOfString(f: *WMFont, text: []const u8) Error!i32 {
-        return (try f.font.textExtentsUtf8(text)).x_off;
+        if (text.len == 0) return 0;
+        return (try f.font.shape(text)).x_off;
+    }
+
+    /// The length of the longest start of `text` that ends between
+    /// clusters and whose glyphs fit in `width` pixels where the whole
+    /// text puts them. Text with right-to-left runs is measured start by
+    /// start instead.
+    pub fn fittingPrefix(f: *WMFont, text: []const u8, width: i32) Error!usize {
+        const s = try f.font.shape(text);
+        if (s.x_off <= width) return text.len;
+        var best: usize = 0;
+        var last: u32 = 0;
+        for (s.glyphs, 0..) |p, i| {
+            if (p.cluster < last) break;
+            // Where a cluster starts, the pen has drawn everything before it.
+            if (i == 0 or p.cluster != last) {
+                if (p.x > width) return best;
+                best = p.cluster;
+            }
+            last = p.cluster;
+        } else return best;
+        // Out of order: right-to-left text.
+        best = 0;
+        var at: usize = 0;
+        while (at < text.len) {
+            const next = clusterAfter(text, at);
+            if (try f.widthOfString(text[0..next]) > width) break;
+            best = next;
+            at = next;
+        }
+        return best;
     }
 
     /// WMDrawString: draws with the top of the text at y. On a scaled
@@ -1036,38 +1092,17 @@ pub const WMFont = struct {
         const sf = try f.scaled(s);
         const dx = canvas.devX(x);
         const dy = canvas.devY(y) + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(f.y)) * s)));
-        // Each glyph's advance at device pixels: where the 1x pen is
-        // after it, scaled and rounded, less where it was before.
-        const gpa = f.lib.gpa;
-        var adv: std.ArrayList(i32) = .empty;
-        defer adv.deinit(gpa);
-        {
-            const runs = try f.font.glyphsUtf8(text);
-            var start: usize = 0;
-            // From x, so each glyph starts on the device pixel a fill
-            // from the same logical pixel starts on.
-            var pen: i32 = x;
-            for (runs) |r| {
-                for (f.font.scratch.items[start..r.end]) |g| {
-                    const next = pen + if (g < r.font.glyph_count) (try r.font.glyph(g)).info.x_off else 0;
-                    try adv.append(gpa, canvas.devX(next) - canvas.devX(pen));
-                    pen = next;
-                }
-                start = r.end;
-            }
-        }
-        const runs = try sf.glyphsUtf8(text);
-        // A different count of glyphs (another fallback font matched at
-        // this size): the scaled font's own advances.
-        if (sf.scratch.items.len != adv.items.len) return sf.drawStringUtf8(canvas, color, dx, dy, text);
-        var pen_x = dx;
-        var start: usize = 0;
-        for (runs) |r| {
-            const a = adv.items[start..r.end];
-            try r.font.drawGlyphs(canvas, color, pen_x, dy, sf.scratch.items[start..r.end], a);
-            for (a) |v| pen_x += v;
-            start = r.end;
-        }
+        const one = try f.font.shape(text);
+        const big = try sf.shape(text);
+        // Other glyphs at this size (another fallback font matched): the
+        // scaled font's own layout.
+        if (big.glyphs.len != one.glyphs.len) return drawPlaced(canvas, color, dx, dy, big.glyphs, null);
+        // Each glyph from the device pixel its 1x origin falls on, as a
+        // fill from the same logical pixel starts on.
+        const xs = &f.lib.shaping.xs;
+        try xs.resize(f.lib.gpa, one.glyphs.len);
+        for (one.glyphs, xs.items) |p, *v| v.* = canvas.devX(x + p.x);
+        try drawPlaced(canvas, color, 0, dy, big.glyphs, xs.items);
     }
 
     /// The same font at `scale` times its pixel size, kept with the
@@ -1270,20 +1305,16 @@ pub const Font = struct {
     /// only the glyphs drawn, and a glyph never moves once loaded.
     pages: []?*[glyph_page]?Glyph,
     chars: std.AutoHashMapUnmanaged(u32, u32) = .empty,
-    scratch: std.ArrayList(u32) = .empty,
-    runs: std.ArrayList(Run) = .empty,
-    /// compositeRun's masks, kept from one run to the next: one byte a
-    /// pixel for glyphs with one coverage, four for subpixel glyphs.
-    mask_a8: std.ArrayList(u8) = .empty,
-    mask_argb: std.ArrayList(@Vector(4, u8)) = .empty,
     /// The fonts for characters this font lacks, found on first need.
     fallback: ?Fallback = null,
+    /// HarfBuzz's view of the face, made when the font first shapes.
+    hb_font: ?*c.hb_font_t = null,
+    /// Strings this font has shaped, by their text; emptied when
+    /// `shaped_max` are kept. A table draws the same strings each frame.
+    shaped: std.StringHashMapUnmanaged(Shaped) = .empty,
 
     const glyph_page = 64;
-
-    /// The glyphs in `scratch` before `end` and after the previous run's
-    /// end, drawn with `font`.
-    const Run = struct { font: *Font, end: usize };
+    const shaped_max = 1024;
 
     const Fallback = struct {
         /// The fonts fontconfig ranks for this font's family and style,
@@ -1480,10 +1511,9 @@ pub const Font = struct {
         };
         gpa.free(font.pages);
         font.chars.deinit(gpa);
-        font.scratch.deinit(gpa);
-        font.mask_a8.deinit(gpa);
-        font.mask_argb.deinit(gpa);
-        font.runs.deinit(gpa);
+        font.forgetShaped();
+        font.shaped.deinit(gpa);
+        if (font.hb_font) |h| c.hb_font_destroy(h);
         if (font.fallback) |*fb| {
             for (fb.fonts) |f| if (f) |o| o.deinit();
             gpa.free(fb.fonts);
@@ -1577,288 +1607,226 @@ pub const Font = struct {
         return &font.fallback.?;
     }
 
-    /// The glyphs of a UTF-8 string, as XftDrawStringUtf8 maps it: decoding
-    /// stops at the first invalid sequence. The glyphs are in `scratch`,
-    /// split into runs by the font each is drawn with. Valid until the
-    /// next call.
-    fn glyphsUtf8(font: *Font, text: []const u8) Error![]const Run {
+    /// The glyphs of a UTF-8 string, shaped with HarfBuzz and laid out left
+    /// to right. Decoding stops at the first invalid sequence, as Xft's
+    /// does. The result is kept for the next time the text is drawn or
+    /// measured, and is valid until this font shapes again.
+    pub fn shape(font: *Font, text: []const u8) Error!Shaped {
+        if (font.shaped.get(text)) |s| return s;
         const gpa = font.lib.gpa;
-        font.scratch.clearRetainingCapacity();
-        font.runs.clearRetainingCapacity();
+        const sh = &font.lib.shaping;
+        try font.itemize(text);
+        sh.glyphs.clearRetainingCapacity();
+        var pen_x: i32 = 0;
+        var pen_y: i32 = 0;
+        const buf = try font.lib.hbBuffer();
+        for (sh.order.items) |ri| {
+            const r = sh.runs.items[ri];
+            c.hb_buffer_clear_contents(buf);
+            c.hb_buffer_add_codepoints(buf, sh.cps.items.ptr, @intCast(sh.cps.items.len), @intCast(r.start), @intCast(r.end - r.start));
+            c.hb_buffer_set_direction(buf, if (r.level & 1 != 0) c.HB_DIRECTION_RTL else c.HB_DIRECTION_LTR);
+            c.hb_buffer_set_script(buf, r.script);
+            c.hb_buffer_set_language(buf, c.hb_language_get_default());
+            const hf = r.font.hbFont();
+            c.hb_shape(hf, buf, null, 0);
+            var n: c_uint = 0;
+            const infos = c.hb_buffer_get_glyph_infos(buf, &n);
+            const positions = c.hb_buffer_get_glyph_positions(buf, &n);
+            // A fixed-pitch, transformed or emboldened font keeps the
+            // advances Xft gives it; others take HarfBuzz's kerning and
+            // mark positions on top of them.
+            const free = r.font.spacing < c.FC_MONO and !r.font.transform and !r.font.embolden and
+                r.font.matrix.xx == 0x10000 and r.font.matrix.xy == 0 and r.font.matrix.yx == 0 and r.font.matrix.yy == 0x10000;
+            try sh.glyphs.ensureUnusedCapacity(gpa, n);
+            for (infos[0..n], positions[0..n]) |info, pos| {
+                const g = try r.font.glyph(info.codepoint);
+                var adv_x: i32 = @as(i32, g.info.x_off) * 64;
+                var off_x: i32 = 0;
+                var off_y: i32 = 0;
+                if (free) {
+                    adv_x += pos.x_advance - c.hb_font_get_glyph_h_advance(hf, info.codepoint);
+                    off_x = pos.x_offset;
+                    off_y = -pos.y_offset;
+                }
+                sh.glyphs.appendAssumeCapacity(.{
+                    .font = r.font,
+                    .index = info.codepoint,
+                    .x = pixels26(pen_x + off_x),
+                    .y = pixels26(pen_y + off_y),
+                    .cluster = sh.offsets.items[info.cluster],
+                });
+                pen_x += adv_x;
+                pen_y += @as(i32, g.info.y_off) * 64;
+            }
+        }
+        if (font.shaped.count() >= shaped_max) font.forgetShaped();
+        const key = try gpa.dupe(u8, text);
+        errdefer gpa.free(key);
+        const glyphs = try gpa.dupe(Placed, sh.glyphs.items);
+        errdefer gpa.free(glyphs);
+        const result: Shaped = .{ .glyphs = glyphs, .x_off = pixels26(pen_x), .y_off = pixels26(pen_y) };
+        try font.shaped.put(gpa, key, result);
+        return result;
+    }
+
+    fn forgetShaped(font: *Font) void {
+        const gpa = font.lib.gpa;
+        var it = font.shaped.iterator();
+        while (it.next()) |e| {
+            gpa.free(e.key_ptr.*);
+            gpa.free(e.value_ptr.glyphs);
+        }
+        font.shaped.clearRetainingCapacity();
+    }
+
+    fn hbFont(font: *Font) *c.hb_font_t {
+        if (font.hb_font) |h| return h;
+        // HarfBuzz reads the face, and its hinted advances, through
+        // FreeType with the flags the glyphs are loaded with.
+        const h = c.hb_ft_font_create_referenced(font.face).?;
+        c.hb_ft_font_set_load_flags(h, font.load_flags);
+        font.hb_font = h;
+        return h;
+    }
+
+    /// Splits the text into runs that each have one font, one script and
+    /// one direction, in `lib.shaping`, and puts them in the order they
+    /// are shown.
+    fn itemize(font: *Font, text: []const u8) Error!void {
+        const gpa = font.lib.gpa;
+        const sh = &font.lib.shaping;
+        sh.clear();
         var rest = text;
+        var at: u32 = 0;
+        var rtl_possible = false;
         while (rest.len > 0) {
             var ucs4: c.FcChar32 = undefined;
             const l = c.FcUtf8ToUcs4(rest.ptr, &ucs4, @intCast(@min(rest.len, std.math.maxInt(c_int))));
             if (l <= 0) break;
-            const f = try font.fontFor(ucs4);
-            try font.scratch.append(gpa, try f.charIndex(ucs4));
-            const runs = font.runs.items;
-            if (runs.len > 0 and runs[runs.len - 1].font == f)
-                runs[runs.len - 1].end = font.scratch.items.len
-            else
-                try font.runs.append(gpa, .{ .font = f, .end = font.scratch.items.len });
+            try sh.cps.append(gpa, ucs4);
+            try sh.offsets.append(gpa, at);
+            if (ucs4 >= 0x0590) rtl_possible = true;
+            at += @intCast(l);
             rest = rest[@intCast(l)..];
         }
-        return font.runs.items;
+        try sh.offsets.append(gpa, at);
+        const cps = sh.cps.items;
+        const n = cps.len;
+        if (n == 0) return;
+
+        // Fonts: a mark, joiner or selector stays with the character it
+        // belongs to, so a sequence is shaped in one font.
+        try sh.fonts.resize(gpa, n);
+        for (cps, 0..) |cp, i| {
+            sh.fonts.items[i] = if (i > 0 and extendsCluster(cps[i - 1], cp) and
+                (sh.fonts.items[i - 1].hasChar(cp) or isFormat(cp) or cps[i - 1] == 0x200d))
+                sh.fonts.items[i - 1]
+            else
+                try font.fontFor(cp);
+        }
+
+        // Scripts: a common or inherited character, such as a space or a
+        // mark, takes the script of the text around it.
+        const uf = c.hb_unicode_funcs_get_default();
+        try sh.scripts.resize(gpa, n);
+        var last: c.hb_script_t = c.HB_SCRIPT_COMMON;
+        for (cps, 0..) |cp, i| {
+            const sc = c.hb_unicode_script(uf, cp);
+            if (sc != c.HB_SCRIPT_COMMON and sc != c.HB_SCRIPT_INHERITED and sc != c.HB_SCRIPT_UNKNOWN) last = sc;
+            sh.scripts.items[i] = if (sc == c.HB_SCRIPT_COMMON or sc == c.HB_SCRIPT_INHERITED or sc == c.HB_SCRIPT_UNKNOWN) last else sc;
+        }
+        const first = for (sh.scripts.items) |sc| {
+            if (sc != c.HB_SCRIPT_COMMON) break sc;
+        } else c.HB_SCRIPT_COMMON;
+        for (sh.scripts.items) |*sc| {
+            if (sc.* != c.HB_SCRIPT_COMMON) break;
+            sc.* = first;
+        }
+
+        // Levels: the Unicode bidirectional algorithm, with the paragraph's
+        // direction from its first strong character. Text with nothing
+        // right to left in it skips it.
+        try sh.levels.resize(gpa, n);
+        @memset(sh.levels.items, 0);
+        if (rtl_possible) {
+            try sh.types.resize(gpa, n);
+            try sh.brackets.resize(gpa, n);
+            c.fribidi_get_bidi_types(cps.ptr, @intCast(n), sh.types.items.ptr);
+            c.fribidi_get_bracket_types(cps.ptr, @intCast(n), sh.types.items.ptr, sh.brackets.items.ptr);
+            var dir: c.FriBidiParType = c.FRIBIDI_PAR_ON;
+            if (c.fribidi_get_par_embedding_levels_ex(sh.types.items.ptr, sh.brackets.items.ptr, @intCast(n), &dir, sh.levels.items.ptr) == 0)
+                @memset(sh.levels.items, 0);
+        }
+
+        var start: usize = 0;
+        for (1..n + 1) |i| {
+            if (i < n and sh.fonts.items[i] == sh.fonts.items[start] and sh.scripts.items[i] == sh.scripts.items[start] and
+                sh.levels.items[i] == sh.levels.items[start]) continue;
+            try sh.runs.append(gpa, .{ .start = start, .end = i, .font = sh.fonts.items[start], .script = sh.scripts.items[start], .level = sh.levels.items[start] });
+            start = i;
+        }
+
+        // Rule L2: from the highest level down to the lowest odd one,
+        // reverse each sequence of runs at that level or higher.
+        try sh.order.resize(gpa, sh.runs.items.len);
+        for (sh.order.items, 0..) |*o, i| o.* = i;
+        var high: i8 = 0;
+        var low_odd: i8 = std.math.maxInt(i8);
+        for (sh.runs.items) |r| {
+            high = @max(high, r.level);
+            if (r.level & 1 != 0) low_odd = @min(low_odd, r.level);
+        }
+        var level = high;
+        while (level >= low_odd) : (level -= 1) {
+            const order = sh.order.items;
+            var i: usize = 0;
+            while (i < order.len) {
+                if (sh.runs.items[order[i]].level < level) {
+                    i += 1;
+                    continue;
+                }
+                var j = i;
+                while (j < order.len and sh.runs.items[order[j]].level >= level) j += 1;
+                std.mem.reverse(usize, order[i..j]);
+                i = j;
+            }
+        }
     }
 
-    /// XftTextExtentsUtf8, with each run measured in its own font and the
-    /// runs laid end to end.
+    /// XftTextExtentsUtf8 of the shaped text: the box its glyphs' pictures
+    /// cover, from the pen's start, and the pen's advance.
     pub fn textExtentsUtf8(font: *Font, text: []const u8) Error!GlyphInfo {
-        const runs = try font.glyphsUtf8(text);
-        if (runs.len == 0) return .{};
-        if (runs.len == 1) return runs[0].font.glyphExtents(font.scratch.items);
-        var x: i32 = 0;
-        var y: i32 = 0;
+        const s = try font.shape(text);
+        if (s.glyphs.len == 0) return .{};
         var left: i32 = std.math.maxInt(i32);
         var top: i32 = std.math.maxInt(i32);
         var right: i32 = std.math.minInt(i32);
         var bottom: i32 = std.math.minInt(i32);
-        var start: usize = 0;
-        for (runs) |r| {
-            const e = try r.font.glyphExtents(font.scratch.items[start..r.end]);
-            start = r.end;
-            left = @min(left, x - e.x);
-            top = @min(top, y - e.y);
-            right = @max(right, x - e.x + e.width);
-            bottom = @max(bottom, y - e.y + e.height);
-            x += e.x_off;
-            y += e.y_off;
-        }
-        return .{
-            .x = @truncate(-left),
-            .y = @truncate(-top),
-            .width = @truncate(@as(u32, @bitCast(right - left))),
-            .height = @truncate(@as(u32, @bitCast(bottom - top))),
-            .x_off = @truncate(x),
-            .y_off = @truncate(y),
-        };
-    }
-
-    /// XftGlyphExtents.
-    pub fn glyphExtents(font: *Font, glyphs: []const u32) Error!GlyphInfo {
-        var first: ?*const Glyph = null;
-        var n: usize = 0;
-        while (n < glyphs.len) {
-            const g = glyphs[n];
-            n += 1;
-            if (g < font.glyph_count) {
-                first = try font.glyph(g);
-                break;
-            }
-        }
-        const g0 = first orelse return .{};
-        if (n == glyphs.len) return g0.info;
-        var x: i32 = 0;
-        var y: i32 = 0;
-        var left: i32 = x - g0.info.x;
-        var top: i32 = y - g0.info.y;
-        var right: i32 = left + g0.info.width;
-        var bottom: i32 = top + g0.info.height;
-        x += g0.info.x_off;
-        y += g0.info.y_off;
-        for (glyphs[n..]) |g| {
-            if (g >= font.glyph_count) continue;
-            const info = (try font.glyph(g)).info;
-            const l = x - info.x;
-            const t = y - info.y;
+        for (s.glyphs) |p| {
+            const info = (try p.font.glyph(p.index)).info;
+            const l = p.x - info.x;
+            const t = p.y - info.y;
             left = @min(left, l);
             top = @min(top, t);
             right = @max(right, l + info.width);
             bottom = @max(bottom, t + info.height);
-            x += info.x_off;
-            y += info.y_off;
         }
         return .{
             .x = @truncate(-left),
             .y = @truncate(-top),
             .width = @truncate(@as(u32, @bitCast(right - left))),
             .height = @truncate(@as(u32, @bitCast(bottom - top))),
-            .x_off = @truncate(x),
-            .y_off = @truncate(y),
+            .x_off = @truncate(s.x_off),
+            .y_off = @truncate(s.y_off),
         };
     }
 
-    /// XftDrawStringUtf8: draws with the baseline origin at (x, y), each run
-    /// in its own font.
+    /// XftDrawStringUtf8: draws the shaped text with the pen starting at
+    /// the baseline point (x, y).
     pub fn drawStringUtf8(font: *Font, canvas: Canvas, color: Color, x: i32, y: i32, text: []const u8) Error!void {
         if (text.len == 0) return;
-        const runs = try font.glyphsUtf8(text);
-        var pen_x = x;
-        var pen_y = y;
-        var start: usize = 0;
-        for (runs, 0..) |r, i| {
-            const glyphs = font.scratch.items[start..r.end];
-            start = r.end;
-            try r.font.drawGlyphs(canvas, color, pen_x, pen_y, glyphs, null);
-            if (i + 1 == runs.len) break;
-            const e = try r.font.glyphExtents(glyphs);
-            pen_x += e.x_off;
-            pen_y += e.y_off;
-        }
-    }
-
-    /// XftDrawGlyphs onto a canvas, as XftGlyphRender sends it and the X
-    /// server's fbGlyphs composites it: each run of glyphs is added into a
-    /// mask of the glyph set's format, then the solid colour goes OVER the
-    /// canvas through that mask. Colour glyphs go OVER on their own.
-    /// `adv`, when given, is each glyph's advance instead of its own.
-    pub fn drawGlyphs(font: *Font, canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const u32, adv: ?[]const i32) Error!void {
-        // The 1x1 a8r8g8b8 source picture Xft fills with the colour.
-        const src = [4]u8{
-            @truncate(color.red >> 8),
-            @truncate(color.green >> 8),
-            @truncate(color.blue >> 8),
-            @truncate(color.alpha >> 8),
-        };
-        var run_start: usize = 0;
-        var run_x = x;
-        var run_y = y;
-        var pen_x = x;
-        var pen_y = y;
-        for (glyphs, 0..) |index, i| {
-            const g = try font.wireGlyph(index) orelse continue;
-            if (g.kind == .picture) {
-                try font.compositeRun(canvas, src, run_x, run_y, glyphs[run_start..i], if (adv) |a| a[run_start..i] else null);
-                compositeImage(canvas, g, pen_x - g.info.x, pen_y - g.info.y);
-                run_start = i + 1;
-                pen_x += if (adv) |a| a[i] else g.info.x_off;
-                pen_y += g.info.y_off;
-                run_x = pen_x;
-                run_y = pen_y;
-            } else {
-                pen_x += if (adv) |a| a[i] else g.info.x_off;
-                pen_y += g.info.y_off;
-            }
-        }
-        try font.compositeRun(canvas, src, run_x, run_y, glyphs[run_start..], if (adv) |a| a[run_start..] else null);
-    }
-
-    /// The glyph XftGlyphRender sends for an index: out-of-range indices
-    /// become glyph 0 if it is loaded, else nothing.
-    fn wireGlyph(font: *Font, index: u32) Error!?*const Glyph {
-        if (index < font.glyph_count) return try font.glyph(index);
-        const page = font.pages[0] orelse return null;
-        if (page[0]) |*g| return g;
-        return null;
-    }
-
-    /// pixman_composite_glyphs: ADD every glyph into a mask covering the
-    /// glyphs' extents, then composite the source OVER the canvas through
-    /// it. The mask is only kept where it meets the canvas; ADD works per
-    /// pixel, so that changes nothing.
-    fn compositeRun(font: *Font, canvas: Canvas, src: [4]u8, x: i32, y: i32, glyphs: []const u32, adv: ?[]const i32) Error!void {
-        var x1: i32 = std.math.maxInt(i32);
-        var y1: i32 = std.math.maxInt(i32);
-        var x2: i32 = std.math.minInt(i32);
-        var y2: i32 = std.math.minInt(i32);
-        var pen_x = x;
-        var pen_y = y;
-        // Every glyph of a run has one coverage per pixel, or none.
-        var single = true;
-        for (glyphs, 0..) |index, j| {
-            const g = try font.wireGlyph(index) orelse continue;
-            if (g.kind != .empty and g.kind != .alpha) single = false;
-            // The server keeps no picture for empty glyphs.
-            if (g.kind != .empty and g.info.width != 0 and g.info.height != 0) {
-                const gx = pen_x - g.info.x;
-                const gy = pen_y - g.info.y;
-                x1 = @min(x1, gx);
-                y1 = @min(y1, gy);
-                x2 = @max(x2, gx + g.info.width);
-                y2 = @max(y2, gy + g.info.height);
-            }
-            pen_x += if (adv) |a| a[j] else g.info.x_off;
-            pen_y += g.info.y_off;
-        }
-        const b = canvas.bounds();
-        x1 = @max(x1, b.x0);
-        y1 = @max(y1, b.y0);
-        x2 = @min(x2, b.x1);
-        y2 = @min(y2, b.y1);
-        if (x1 >= x2 or y1 >= y2) return;
-
-        const mw: usize = @intCast(x2 - x1);
-        const mh: usize = @intCast(y2 - y1);
-        if (single) return font.compositeA8(canvas, src, x, y, glyphs, adv, x1, y1, mw, mh);
-        const gpa = font.lib.gpa;
-        // Coverage as R, G, B, A; an A8 mask has the same value in all four.
-        try font.mask_argb.resize(gpa, mw * mh);
-        const mask = font.mask_argb.items;
-        @memset(mask, @splat(0));
-
-        pen_x = x;
-        pen_y = y;
-        for (glyphs, 0..) |index, j| {
-            const g = try font.wireGlyph(index) orelse continue;
-            defer {
-                pen_x += if (adv) |a| a[j] else g.info.x_off;
-                pen_y += g.info.y_off;
-            }
-            if (g.kind == .empty) continue;
-            const gx = pen_x - g.info.x;
-            const gy = pen_y - g.info.y;
-            const w: i32 = g.info.width;
-            const h: i32 = g.info.height;
-            var row = @max(0, y1 - gy);
-            while (row < @min(h, y2 - gy)) : (row += 1) {
-                var col = @max(0, x1 - gx);
-                while (col < @min(w, x2 - gx)) : (col += 1) {
-                    const gi: usize = @intCast(row * w + col);
-                    const m = &mask[@as(usize, @intCast(gy + row - y1)) * mw + @as(usize, @intCast(gx + col - x1))];
-                    m.* +|= coverage(g, gi);
-                }
-            }
-        }
-
-        for (0..mh) |my| for (0..mw) |mx| {
-            const m: [4]u8 = mask[my * mw + mx];
-            if (@as(u32, @bitCast(m)) == 0) continue;
-            const off = ((@as(usize, @intCast(y1)) + my) * canvas.width + @as(usize, @intCast(x1)) + mx) * 4;
-            over(canvas.pixels[off..][0..4], src, m);
-        };
-    }
-
-    /// compositeRun for glyphs with one coverage per pixel: the mask holds
-    /// a byte a pixel, each glyph row is added at once, and the source
-    /// goes OVER the canvas through it as through the four-channel mask
-    /// with that byte in every channel.
-    fn compositeA8(font: *Font, canvas: Canvas, src: [4]u8, x: i32, y: i32, glyphs: []const u32, adv: ?[]const i32, x1: i32, y1: i32, mw: usize, mh: usize) Error!void {
-        try font.mask_a8.resize(font.lib.gpa, mw * mh);
-        const mask = font.mask_a8.items;
-        @memset(mask, 0);
-        const x2 = x1 + @as(i32, @intCast(mw));
-        const y2 = y1 + @as(i32, @intCast(mh));
-        var pen_x = x;
-        var pen_y = y;
-        for (glyphs, 0..) |index, j| {
-            const g = try font.wireGlyph(index) orelse continue;
-            defer {
-                pen_x += if (adv) |a| a[j] else g.info.x_off;
-                pen_y += g.info.y_off;
-            }
-            if (g.kind == .empty) continue;
-            const gx = pen_x - g.info.x;
-            const gy = pen_y - g.info.y;
-            const w: i32 = g.info.width;
-            const c0 = @max(0, x1 - gx);
-            const c1 = @min(w, x2 - gx);
-            if (c0 >= c1) continue;
-            const n: usize = @intCast(c1 - c0);
-            var row = @max(0, y1 - gy);
-            while (row < @min(@as(i32, g.info.height), y2 - gy)) : (row += 1) {
-                const from = g.alpha[@intCast(row * w + c0)..][0..n];
-                const to = mask[@as(usize, @intCast(gy + row - y1)) * mw + @as(usize, @intCast(gx + c0 - x1)) ..][0..n];
-                for (to, from) |*d, a| d.* +|= a;
-            }
-        }
-        for (0..mh) |my| {
-            const line = mask[my * mw ..][0..mw];
-            const base = ((@as(usize, @intCast(y1)) + my) * canvas.width + @as(usize, @intCast(x1))) * 4;
-            for (line, 0..) |m, mx| {
-                if (m != 0) overA8(canvas.pixels[base + mx * 4 ..][0..4], src, m);
-            }
-        }
+        const s = try font.shape(text);
+        try drawPlaced(canvas, color, x, y, s.glyphs, null);
     }
 
     fn glyph(font: *Font, index: u32) Error!*const Glyph {
@@ -2200,6 +2168,165 @@ fn setFaceSize(face: c.FT_Face, scalable: bool, xsize: c.FT_F26Dot6, ysize: c.FT
     }
     return c.FT_Set_Char_Size(face, sizes[best].x_ppem, sizes[best].y_ppem, 0, 0) == 0 or
         c.FT_Set_Char_Size(face, @as(c.FT_F26Dot6, sizes[best].width) << 6, @as(c.FT_F26Dot6, sizes[best].height) << 6, 0, 0) == 0;
+}
+
+/// A glyph placed by shaping: the font it is drawn with, its index in
+/// that font, its origin from the pen's start in pixels (y down), and
+/// the byte offset in the text of the first character it draws.
+pub const Placed = struct {
+    font: *Font,
+    index: u32,
+    x: i32,
+    y: i32,
+    cluster: u32,
+};
+
+/// A string shaped with a font: its glyphs from left to right, and the
+/// pen's advance.
+pub const Shaped = struct {
+    glyphs: []const Placed,
+    x_off: i32,
+    y_off: i32,
+};
+
+/// The scratch space shaping reuses from one string to the next.
+const Shaping = struct {
+    cps: std.ArrayList(u32) = .empty,
+    /// Each code point's byte offset in the text, and the text's length.
+    offsets: std.ArrayList(u32) = .empty,
+    fonts: std.ArrayList(*Font) = .empty,
+    scripts: std.ArrayList(c.hb_script_t) = .empty,
+    levels: std.ArrayList(c.FriBidiLevel) = .empty,
+    types: std.ArrayList(c.FriBidiCharType) = .empty,
+    brackets: std.ArrayList(c.FriBidiBracketType) = .empty,
+    runs: std.ArrayList(ShapeRun) = .empty,
+    /// The runs' indices in the order they are shown, left to right.
+    order: std.ArrayList(usize) = .empty,
+    glyphs: std.ArrayList(Placed) = .empty,
+    /// Glyph positions for a scaled canvas.
+    xs: std.ArrayList(i32) = .empty,
+
+    const ShapeRun = struct { start: usize, end: usize, font: *Font, script: c.hb_script_t, level: c.FriBidiLevel };
+
+    fn clear(sh: *Shaping) void {
+        inline for (.{ "cps", "offsets", "fonts", "scripts", "levels", "types", "brackets", "runs", "order" }) |f|
+            @field(sh, f).clearRetainingCapacity();
+    }
+
+    fn deinit(sh: *Shaping, gpa: Allocator) void {
+        inline for (.{ "cps", "offsets", "fonts", "scripts", "levels", "types", "brackets", "runs", "order", "glyphs", "xs" }) |f|
+            @field(sh, f).deinit(gpa);
+    }
+};
+
+/// 26.6 fixed point to the nearest pixel.
+fn pixels26(v: i32) i32 {
+    return @divFloor(v + 32, 64);
+}
+
+/// Whether `cp` is drawn with the character before it, `prev`: a mark, a
+/// joiner or what one joins, a variation selector, an emoji modifier or
+/// tag.
+fn extendsCluster(prev: u32, cp: u32) bool {
+    if (prev == 0x200d or isFormat(cp)) return true;
+    if (cp >= 0x1f3fb and cp <= 0x1f3ff) return true;
+    return switch (c.hb_unicode_general_category(c.hb_unicode_funcs_get_default(), cp)) {
+        c.HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK, c.HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK, c.HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK => true,
+        else => false,
+    };
+}
+
+/// A joiner, variation selector or tag, which no font need have.
+fn isFormat(cp: u32) bool {
+    return cp == 0x200d or cp == 0x200c or (cp >= 0xfe00 and cp <= 0xfe0f) or
+        (cp >= 0xe0100 and cp <= 0xe01ef) or (cp >= 0xe0020 and cp <= 0xe007f);
+}
+
+fn decodeAt(s: []const u8, i: usize) struct { cp: u32, len: usize } {
+    const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return .{ .cp = 0xfffd, .len = 1 };
+    if (i + n > s.len) return .{ .cp = 0xfffd, .len = 1 };
+    const cp = std.unicode.utf8Decode(s[i..][0..n]) catch return .{ .cp = 0xfffd, .len = 1 };
+    return .{ .cp = cp, .len = n };
+}
+
+/// The byte offset of the next place after `pos` where the cursor may
+/// stop: after a character and the marks, joined characters and
+/// selectors that belong with it, so it never splits an accent from its
+/// letter or an emoji sequence.
+pub fn clusterAfter(s: []const u8, pos: usize) usize {
+    if (pos >= s.len) return s.len;
+    var d = decodeAt(s, pos);
+    var p = pos + d.len;
+    var prev = d.cp;
+    while (p < s.len) {
+        d = decodeAt(s, p);
+        if (!extendsCluster(prev, d.cp)) break;
+        prev = d.cp;
+        p += d.len;
+    }
+    return p;
+}
+
+/// The byte offset of the last place before `pos` where the cursor may
+/// stop (see clusterAfter).
+pub fn clusterBefore(s: []const u8, pos: usize) usize {
+    var p: usize = 0;
+    var last: usize = 0;
+    while (p < pos and p < s.len) {
+        last = p;
+        p = clusterAfter(s, p);
+    }
+    return last;
+}
+
+/// Draws shaped glyphs with the pen starting at (x, y); `xs`, when given,
+/// is each glyph's origin x instead.
+fn drawPlaced(canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const Placed, xs: ?[]const i32) Error!void {
+    const src = [4]u8{
+        @truncate(color.red >> 8),
+        @truncate(color.green >> 8),
+        @truncate(color.blue >> 8),
+        @truncate(color.alpha >> 8),
+    };
+    for (glyphs, 0..) |p, i| {
+        const g = try p.font.glyph(p.index);
+        const gx = (if (xs) |a| a[i] else x + p.x) - g.info.x;
+        const gy = y + p.y - g.info.y;
+        switch (g.kind) {
+            .empty => {},
+            .picture => compositeImage(canvas, g, gx, gy),
+            .alpha, .argb => blendGlyph(canvas, g, gx, gy, src),
+        }
+    }
+}
+
+/// The source colour OVER the canvas through a glyph's coverage, with its
+/// top left corner at (x, y).
+fn blendGlyph(canvas: Canvas, g: *const Glyph, x: i32, y: i32, src: [4]u8) void {
+    const w: i32 = g.info.width;
+    const h: i32 = g.info.height;
+    const b = canvas.bounds();
+    const c0 = @max(0, b.x0 - x);
+    const c1 = @min(w, b.x1 - x);
+    if (c0 >= c1) return;
+    var row = @max(0, b.y0 - y);
+    while (row < @min(h, b.y1 - y)) : (row += 1) {
+        // The canvas pixels from the glyph's column c0 on: x may be left
+        // of the canvas.
+        const out = canvas.pixels[(@as(usize, @intCast(y + row)) * canvas.width + @as(usize, @intCast(x + c0))) * 4 ..];
+        const gi: usize = @intCast(row * w + c0);
+        const n: usize = @intCast(c1 - c0);
+        if (g.kind == .alpha) {
+            for (g.alpha[gi..][0..n], 0..) |m, i| {
+                if (m != 0) overA8(out[i * 4 ..][0..4], src, m);
+            }
+        } else {
+            for (0..n) |i| {
+                const m = coverage(g, gi + i);
+                if (@as(u32, @bitCast(m)) != 0) over(out[i * 4 ..][0..4], src, m);
+            }
+        }
+    }
 }
 
 /// A glyph pixel's coverage as R, G, B, A.

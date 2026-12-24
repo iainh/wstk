@@ -71,6 +71,6 @@ Parts of wrlib carry their own origins, which the port keeps:
 
 ## Libraries wstk links
 
-wstk links against libwayland (MIT), xkbcommon (MIT), FreeType (FreeType License or GPL-2.0; wstk uses it under the GPL-2.0), fontconfig (MIT-style), libpng (libpng License), libjpeg-turbo (IJG and BSD-style licences), libtiff (libtiff License), libwebp (BSD-3-Clause), librsvg with cairo and GLib (LGPL-2.1-or-later), and the C library, and uses libpulse's headers (LGPL-2.1-or-later). The Zig standard library is under the MIT licence.
+wstk links against libwayland (MIT), xkbcommon (MIT), FreeType (FreeType License or GPL-2.0; wstk uses it under the GPL-2.0), fontconfig (MIT-style), HarfBuzz (the "Old MIT" licence), fribidi (LGPL-2.1-or-later), libpng (libpng License), libjpeg-turbo (IJG and BSD-style licences), libtiff (libtiff License), libwebp (BSD-3-Clause), librsvg with cairo and GLib (LGPL-2.1-or-later), and the C library, and uses libpulse's headers (LGPL-2.1-or-later). The Zig standard library is under the MIT licence.
 
 The golden generators in `tools/` also link libX11, libXft and the reference Window Maker's libwraster (LGPL-2.0-or-later), none of which are part of wstk.

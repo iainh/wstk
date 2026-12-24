@@ -9,6 +9,9 @@ const core_libs = [_][]const u8{
     "xkbcommon",
     "freetype2",
     "fontconfig",
+    // Text shaping, and the order of right-to-left text.
+    "harfbuzz",
+    "fribidi",
 };
 
 /// The image formats src/render/raster/codec.c decodes, each through a
