@@ -1272,6 +1272,10 @@ pub const Font = struct {
     chars: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     scratch: std.ArrayList(u32) = .empty,
     runs: std.ArrayList(Run) = .empty,
+    /// compositeRun's masks, kept from one run to the next: one byte a
+    /// pixel for glyphs with one coverage, four for subpixel glyphs.
+    mask_a8: std.ArrayList(u8) = .empty,
+    mask_argb: std.ArrayList(@Vector(4, u8)) = .empty,
     /// The fonts for characters this font lacks, found on first need.
     fallback: ?Fallback = null,
 
@@ -1477,6 +1481,8 @@ pub const Font = struct {
         gpa.free(font.pages);
         font.chars.deinit(gpa);
         font.scratch.deinit(gpa);
+        font.mask_a8.deinit(gpa);
+        font.mask_argb.deinit(gpa);
         font.runs.deinit(gpa);
         if (font.fallback) |*fb| {
             for (fb.fonts) |f| if (f) |o| o.deinit();
@@ -1748,8 +1754,11 @@ pub const Font = struct {
         var y2: i32 = std.math.minInt(i32);
         var pen_x = x;
         var pen_y = y;
+        // Every glyph of a run has one coverage per pixel, or none.
+        var single = true;
         for (glyphs, 0..) |index, j| {
             const g = try font.wireGlyph(index) orelse continue;
+            if (g.kind != .empty and g.kind != .alpha) single = false;
             // The server keeps no picture for empty glyphs.
             if (g.kind != .empty and g.info.width != 0 and g.info.height != 0) {
                 const gx = pen_x - g.info.x;
@@ -1771,10 +1780,11 @@ pub const Font = struct {
 
         const mw: usize = @intCast(x2 - x1);
         const mh: usize = @intCast(y2 - y1);
+        if (single) return font.compositeA8(canvas, src, x, y, glyphs, adv, x1, y1, mw, mh);
         const gpa = font.lib.gpa;
         // Coverage as R, G, B, A; an A8 mask has the same value in all four.
-        const mask = try gpa.alloc(@Vector(4, u8), mw * mh);
-        defer gpa.free(mask);
+        try font.mask_argb.resize(gpa, mw * mh);
+        const mask = font.mask_argb.items;
         @memset(mask, @splat(0));
 
         pen_x = x;
@@ -1807,6 +1817,48 @@ pub const Font = struct {
             const off = ((@as(usize, @intCast(y1)) + my) * canvas.width + @as(usize, @intCast(x1)) + mx) * 4;
             over(canvas.pixels[off..][0..4], src, m);
         };
+    }
+
+    /// compositeRun for glyphs with one coverage per pixel: the mask holds
+    /// a byte a pixel, each glyph row is added at once, and the source
+    /// goes OVER the canvas through it as through the four-channel mask
+    /// with that byte in every channel.
+    fn compositeA8(font: *Font, canvas: Canvas, src: [4]u8, x: i32, y: i32, glyphs: []const u32, adv: ?[]const i32, x1: i32, y1: i32, mw: usize, mh: usize) Error!void {
+        try font.mask_a8.resize(font.lib.gpa, mw * mh);
+        const mask = font.mask_a8.items;
+        @memset(mask, 0);
+        const x2 = x1 + @as(i32, @intCast(mw));
+        const y2 = y1 + @as(i32, @intCast(mh));
+        var pen_x = x;
+        var pen_y = y;
+        for (glyphs, 0..) |index, j| {
+            const g = try font.wireGlyph(index) orelse continue;
+            defer {
+                pen_x += if (adv) |a| a[j] else g.info.x_off;
+                pen_y += g.info.y_off;
+            }
+            if (g.kind == .empty) continue;
+            const gx = pen_x - g.info.x;
+            const gy = pen_y - g.info.y;
+            const w: i32 = g.info.width;
+            const c0 = @max(0, x1 - gx);
+            const c1 = @min(w, x2 - gx);
+            if (c0 >= c1) continue;
+            const n: usize = @intCast(c1 - c0);
+            var row = @max(0, y1 - gy);
+            while (row < @min(@as(i32, g.info.height), y2 - gy)) : (row += 1) {
+                const from = g.alpha[@intCast(row * w + c0)..][0..n];
+                const to = mask[@as(usize, @intCast(gy + row - y1)) * mw + @as(usize, @intCast(gx + c0 - x1)) ..][0..n];
+                for (to, from) |*d, a| d.* +|= a;
+            }
+        }
+        for (0..mh) |my| {
+            const line = mask[my * mw ..][0..mw];
+            const base = ((@as(usize, @intCast(y1)) + my) * canvas.width + @as(usize, @intCast(x1))) * 4;
+            for (line, 0..) |m, mx| {
+                if (m != 0) overA8(canvas.pixels[base + mx * 4 ..][0..4], src, m);
+            }
+        }
     }
 
     fn glyph(font: *Font, index: u32) Error!*const Glyph {
@@ -2309,6 +2361,12 @@ fn over(d: *[4]u8, src: [4]u8, m: [4]u8) void {
         const a = mul(src[3], m[i]);
         d[i] = mul(d[i], 255 - a) +| s;
     }
+}
+
+/// over with `m` in every channel of the mask.
+fn overA8(d: *[4]u8, src: [4]u8, m: u8) void {
+    const a = 255 - mul(src[3], m);
+    for (0..4) |i| d[i] = mul(d[i], a) +| mul(src[i], m);
 }
 
 /// Composites a colour glyph (premultiplied ARGB) OVER the canvas, as Xft's
