@@ -729,22 +729,48 @@ pub const Canvas = struct {
             break :blk own.?;
         };
         const ch = scaled.channels();
-        const src = scaled.pixels();
+        const n: usize = @intCast(x1 - x0);
         var py = y0;
         while (py < y1) : (py += 1) {
-            const sy: usize = @intCast(py - y);
-            var o = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(x0))) * 4;
-            var px = x0;
-            while (px < x1) : (px += 1) {
-                const so = (sy * scaled.width + @as(usize, @intCast(px - x))) * ch;
-                const al: u32 = if (ch == 4) src[so + 3] else 255;
-                if (al == 255) {
-                    cv.pixels[o..][0..3].* = src[so..][0..3].*;
-                    cv.pixels[o + 3] = 0xff;
-                } else if (al != 0) {
-                    over(cv.pixels[o..][0..4], .{ src[so], src[so + 1], src[so + 2], 0xff }, @splat(@intCast(al)));
+            const so = (@as(usize, @intCast(py - y)) * scaled.width + @as(usize, @intCast(x0 - x))) * ch;
+            const o = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(x0))) * 4;
+            imageRow(cv.pixels[o..][0 .. n * 4], scaled.pixels()[so..][0 .. n * ch], ch);
+        }
+    }
+
+    /// Draws a row of an image with `ch` channels over `dst`: 16 pixels
+    /// at a time where they are all opaque.
+    fn imageRow(dst: []u8, src: []const u8, ch: usize) void {
+        const V = @Vector(64, u8);
+        const from_rgb, const alpha: V = comptime blk: {
+            var m: [64]i32 = undefined;
+            var a: [64]u8 = @splat(0);
+            for (0..16) |k| {
+                m[k * 4 ..][0..4].* = .{ k * 3, k * 3 + 1, k * 3 + 2, 0 };
+                a[k * 4 + 3] = 0xff;
+            }
+            break :blk .{ m, a };
+        };
+        const n = dst.len / 4;
+        var i: usize = 0;
+        while (i < n) {
+            const end = @min(i + 16, n);
+            if (end - i == 16) {
+                const v: V = if (ch == 4)
+                    src[i * 4 ..][0..64].*
+                else
+                    @shuffle(u8, @as(@Vector(48, u8), src[i * 3 ..][0..48].*), undefined, from_rgb) | alpha;
+                if (@reduce(.And, v | ~alpha) == 0xff) {
+                    dst[i * 4 ..][0..64].* = v;
+                    i = end;
+                    continue;
                 }
-                o += 4;
+            }
+            while (i < end) : (i += 1) {
+                const s = src[i * ch ..];
+                const d = dst[i * 4 ..][0..4];
+                const al = if (ch == 4) s[3] else 0xff;
+                if (al == 0xff) d.* = .{ s[0], s[1], s[2], 0xff } else if (al != 0) over(d, .{ s[0], s[1], s[2], 0xff }, @splat(al));
             }
         }
     }
@@ -790,6 +816,31 @@ pub const Canvas = struct {
         }
     }
 };
+
+test "an image drawn in runs is what it is drawn one column at a time" {
+    const gpa = std.testing.allocator;
+    const w = 75;
+    const h = 6;
+    for ([_]bool{ false, true }) |has_alpha| {
+        const img = try Image.create(gpa, w, h, has_alpha);
+        defer img.release();
+        for (img.pixels(), 0..) |*v, i| v.* = @truncate(i * 37 + i / 256);
+        // Opaque but for every 20th pixel, so some runs of 16 are.
+        if (has_alpha) for (0..w * h) |i| {
+            img.data[i * 4 + 3] = if (i % 20 == 7) @truncate(i * 5) else 0xff;
+        };
+        var runs: [w * h * 4]u8 = @splat(90);
+        var columns = runs;
+        var cv: Canvas = .{ .width = w, .height = h, .pixels = &runs };
+        const at: Rect = .{ .x = -3, .y = 0, .w = w, .h = h };
+        cv.image(img, at);
+        cv.pixels = &columns;
+        for (0..w) |x| cv.view(.{ .x = @intCast(x), .y = 0, .w = 1, .h = h }).image(img, .{ .x = -3 - @as(i32, @intCast(x)), .y = 0, .w = w, .h = h });
+        try std.testing.expectEqualSlices(u8, &columns, &runs);
+        // Its fourth pixel is the canvas's first.
+        try std.testing.expectEqualSlices(u8, img.pixels()[3 * img.channels() ..][0..3], runs[0..3]);
+    }
+}
 
 test "a box fills see-through inside an edge, and its round corners leave the corner pixels" {
     var px: [20 * 12 * 4]u8 = @splat(0xff);
