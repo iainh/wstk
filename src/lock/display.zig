@@ -60,6 +60,8 @@ const Buffer = struct {
     data: []u8 = &.{},
     width: i32 = 0,
     height: i32 = 0,
+    /// A wl_shm format.
+    format: u32 = 0,
     busy: bool = false,
 
     fn destroy(b: *Buffer) void {
@@ -78,12 +80,12 @@ const Buffer = struct {
     }
 };
 
-/// A free buffer of the size from `bufs`, made when needed; null while
+/// A free buffer of the size and format from `bufs`, made when needed; null while
 /// the compositor holds all of them.
-fn pick(shm: *c.struct_wl_shm, bufs: []Buffer, width: i32, height: i32) ?*Buffer {
+fn pick(shm: *c.struct_wl_shm, bufs: []Buffer, width: i32, height: i32, format: u32) ?*Buffer {
     for (bufs) |*b| {
         if (b.busy) continue;
-        if (b.wl != null and (b.width != width or b.height != height)) b.destroy();
+        if (b.wl != null and (b.width != width or b.height != height or b.format != format)) b.destroy();
         if (b.wl == null) {
             const size: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height)) * 4;
             const fd = c.memfd_create("wstk-lock", c.MFD_CLOEXEC);
@@ -94,11 +96,12 @@ fn pick(shm: *c.struct_wl_shm, bufs: []Buffer, width: i32, height: i32) ?*Buffer
             if (p == c.MAP_FAILED) return null;
             const pool = c.wl_shm_create_pool(shm, fd, @intCast(size));
             defer c.wl_shm_pool_destroy(pool);
-            b.wl = c.wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, c.WL_SHM_FORMAT_XRGB8888);
+            b.wl = c.wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, format);
             _ = c.wl_buffer_add_listener(b.wl, &Buffer.listener, b);
             b.data = @as([*]u8, @ptrCast(p))[0..size];
             b.width = width;
             b.height = height;
+            b.format = format;
         }
         return b;
     }
@@ -217,6 +220,8 @@ pub const Display = struct {
     compositor: ?*c.struct_wl_compositor = null,
     subcompositor: ?*c.struct_wl_subcompositor = null,
     shm: ?*c.struct_wl_shm = null,
+    /// The compositor takes XBGR8888 buffers, the canvas's own format.
+    shm_xbgr: bool = false,
     seat: ?*c.struct_wl_seat = null,
     lock_manager: ?*c.struct_ext_session_lock_manager_v1 = null,
     viewporter: ?*c.struct_wp_viewporter = null,
@@ -530,7 +535,7 @@ pub const Display = struct {
         const s = o.back.surface orelse return;
         const bw: i32 = if (o.blurred) |b| @intCast(b.width) else 1;
         const bh: i32 = if (o.blurred) |b| @intCast(b.height) else 1;
-        const buf = pick(d.shm.?, &o.back_bufs, bw, bh) orelse return;
+        const buf = pick(d.shm.?, &o.back_bufs, bw, bh, c.WL_SHM_FORMAT_XRGB8888) orelse return;
         o.back_dirty = false;
         if (o.blurred) |b| {
             @memcpy(buf.data, std.mem.sliceAsBytes(b.pixels));
@@ -550,14 +555,20 @@ pub const Display = struct {
         const size = d.handler.size(d.handler.ctx);
         const lw: u32 = @intCast(@max(1, size[0]));
         const lh: u32 = @intCast(@max(1, size[1]));
-        var p = ui.Paint.init(gpa, lw, lh, o.scale(), &d.images) catch return;
+        const dw: i32 = @intCast(ui.Paint.devSize(lw, o.scale()));
+        const dh: i32 = @intCast(ui.Paint.devSize(lh, o.scale()));
+        // Painted straight into the buffer when the compositor takes the
+        // canvas's pixels as they are.
+        const direct = d.shm_xbgr;
+        const buf = pick(d.shm.?, &o.panel_bufs, dw, dh, if (direct) c.WL_SHM_FORMAT_XBGR8888 else c.WL_SHM_FORMAT_XRGB8888) orelse return;
+        var p = if (direct)
+            ui.Paint.initPixels(gpa, buf.data, lw, lh, o.scale(), &d.images)
+        else
+            ui.Paint.init(gpa, lw, lh, o.scale(), &d.images) catch return;
         defer p.deinit();
-        const dw: i32 = @intCast(p.deviceWidth());
-        const dh: i32 = @intCast(p.deviceHeight());
-        const buf = pick(d.shm.?, &o.panel_bufs, dw, dh) orelse return;
         o.dirty = false;
         d.handler.paint(d.handler.ctx, &p);
-        p.output(buf.data);
+        if (!direct) p.output(buf.data);
         c.wl_surface_attach(panel, buf.wl, 0, 0);
         if (o.panel.viewport) |v| c.wp_viewport_set_destination(v, @intCast(lw), @intCast(lh));
         c.wl_surface_damage_buffer(panel, 0, 0, dw, dh);
@@ -594,6 +605,13 @@ pub const Display = struct {
 
     // ---- listeners ----
 
+    const shm_listener: c.struct_wl_shm_listener = .{ .format = onShmFormat };
+
+    fn onShmFormat(data: ?*anyopaque, _: ?*c.struct_wl_shm, format: u32) callconv(.c) void {
+        const d: *Display = @ptrCast(@alignCast(data));
+        if (format == c.WL_SHM_FORMAT_XBGR8888) d.shm_xbgr = true;
+    }
+
     const registry_listener: c.struct_wl_registry_listener = .{ .global = onGlobal, .global_remove = onGlobalRemove };
 
     fn bind(reg: ?*c.struct_wl_registry, name: u32, iface: *const c.struct_wl_interface, version: u32) ?*anyopaque {
@@ -610,6 +628,7 @@ pub const Display = struct {
             d.subcompositor = @ptrCast(bind(reg, name, &c.wl_subcompositor_interface, 1));
         } else if (eql(u8, iface, "wl_shm")) {
             d.shm = @ptrCast(bind(reg, name, &c.wl_shm_interface, 1));
+            _ = c.wl_shm_add_listener(d.shm.?, &shm_listener, d);
         } else if (eql(u8, iface, "wl_seat") and d.seat == null) {
             d.seat = @ptrCast(bind(reg, name, &c.wl_seat_interface, @min(version, 5)));
             _ = c.wl_seat_add_listener(d.seat.?, &seat_listener, d);

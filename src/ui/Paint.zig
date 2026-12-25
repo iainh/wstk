@@ -12,6 +12,10 @@
 //!     _ = ui.overlay(p.surface()); // a pop-up menu
 //!     p.output(buffer);
 //!     cache.sweep();
+//!
+//! The canvas's pixels are XBGR8888, so a window whose compositor takes
+//! that format paints straight into its buffer with `initPixels`, without
+//! `output`.
 
 const std = @import("std");
 const font = @import("../render/font.zig");
@@ -54,8 +58,18 @@ pub fn initIn(gpa: Allocator, store: *std.ArrayList(u8), width: u32, height: u32
     const h = @max(height, 1);
     const n = @as(usize, devSize(w, scale)) * devSize(h, scale) * 4;
     try store.resize(gpa, n);
-    @memset(store.items, 0xff);
-    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .pixels = store.items, .cache = cache, .owned = false };
+    return initPixels(gpa, store.items, w, h, scale, cache);
+}
+
+/// Like `init`, painting into `pixels`, the caller's, which are
+/// `devSize` of the width by `devSize` of the height: XBGR8888 pixels
+/// (R, G, B, X in memory).
+pub fn initPixels(gpa: Allocator, pixels: []u8, width: u32, height: u32, scale: f32, cache: *ImageCache) Paint {
+    const w = @max(width, 1);
+    const h = @max(height, 1);
+    std.debug.assert(pixels.len == @as(usize, devSize(w, scale)) * devSize(h, scale) * 4);
+    @memset(pixels, 0xff);
+    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .pixels = pixels, .cache = cache, .owned = false };
 }
 
 pub fn deinit(p: *Paint) void {
@@ -63,7 +77,8 @@ pub fn deinit(p: *Paint) void {
     p.* = undefined;
 }
 
-fn devSize(v: u32, scale: f32) u32 {
+/// `v` logical pixels, a window's width or height, in device pixels.
+pub fn devSize(v: u32, scale: f32) u32 {
     return @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(v)) * scale))));
 }
 
@@ -187,6 +202,22 @@ test "a picture in a view lands at the view's place, inside its clip, at any sca
         };
         cache.sweep();
     }
+}
+
+test "pixels painted straight into a buffer are XBGR8888, and output's XRGB8888" {
+    const gpa = std.testing.allocator;
+    var cache: ImageCache = .{ .gpa = gpa };
+    defer cache.deinit();
+    // 3 x 1 logical at 1.5 is 5 x 2 device pixels.
+    var px: [5 * 2 * 4]u8 = undefined;
+    var p = initPixels(gpa, &px, 3, 1, 1.5, &cache);
+    defer p.deinit();
+    p.canvas().fill(.{ .w = 2, .h = 1 }, .{ .r = 1, .g = 2, .b = 3 });
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, px[0..3]);
+    try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 0xff }, px[4 * 4 ..][0..3]);
+    var dst: [px.len]u8 = undefined;
+    p.output(&dst);
+    try std.testing.expectEqualSlices(u8, &.{ 3, 2, 1 }, dst[0..3]);
 }
 
 test "a hole is transparent except under what was painted over it" {

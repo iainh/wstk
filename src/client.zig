@@ -552,7 +552,8 @@ pub const Surface = struct {
     scale120: u32 = 120,
     configured: bool = false,
     dirty: bool = true,
-    /// The pixels each frame is painted into, kept for the next.
+    /// The pixels each frame is painted into, kept for the next, when it
+    /// cannot be painted straight into a buffer (see `present`).
     paint_pixels: std.ArrayList(u8) = .empty,
     /// A frame has been committed, so pop-ups on it can be placed.
     shown: bool = false,
@@ -578,6 +579,8 @@ pub const Surface = struct {
         data: []u8 = &.{},
         width: i32 = 0,
         height: i32 = 0,
+        /// A wl_shm format.
+        format: u32 = 0,
         busy: bool = false,
     };
 
@@ -846,20 +849,29 @@ pub const Surface = struct {
         s.dirty = false;
         defer image_cache.sweep();
         const sc = s.scale();
-        var paint = ui.Paint.initIn(gpa, &s.paint_pixels, @intCast(@max(s.width, 1)), @intCast(@max(s.height, 1)), sc, &image_cache) catch return;
-        defer paint.deinit();
-        const lw = paint.width;
-        const lh = paint.height;
-        const dw: i32 = @intCast(paint.deviceWidth());
-        const dh: i32 = @intCast(paint.deviceHeight());
+        const lw: u32 = @intCast(@max(s.width, 1));
+        const lh: u32 = @intCast(@max(s.height, 1));
+        const dw: i32 = @intCast(ui.Paint.devSize(lw, sc));
+        const dh: i32 = @intCast(ui.Paint.devSize(lh, sc));
+        // Painted straight into the buffer when the compositor takes the
+        // canvas's pixels as they are. Embedded surfaces' holes need
+        // alpha, and WayStep's source says wlroots' Vulkan renderer draws
+        // nothing for ABGR8888 on the Asahi driver, so a window with them
+        // is converted to ARGB8888.
+        const direct = s.disp.shm_xbgr and s.embeds.items.len == 0;
         // While the compositor holds both buffers the frame waits, still
         // dirty, for the release that frees one: painted now, it would be
         // lost, and the window would show an older frame until something
         // else changed.
-        const buf = s.buffer(dw, dh) orelse {
+        const buf = s.buffer(dw, dh, if (direct) c.WL_SHM_FORMAT_XBGR8888 else c.WL_SHM_FORMAT_ARGB8888) orelse {
             s.dirty = true;
             return;
         };
+        var paint = if (direct)
+            ui.Paint.initPixels(gpa, buf.data, lw, lh, sc, &image_cache)
+        else
+            ui.Paint.initIn(gpa, &s.paint_pixels, lw, lh, sc, &image_cache) catch return;
+        defer paint.deinit();
         // What is painted over the rest lies over embedded surfaces'
         // holes.
         var over: [2]ui.Rect = undefined;
@@ -874,8 +886,10 @@ pub const Surface = struct {
             n_over += 1;
         };
         s.showCursor();
-        paint.output(buf.data);
-        if (s.embeds.items.len > 0) {
+        if (!direct) paint.output(buf.data);
+        // A surface first embedded by this paint gets its hole in the
+        // next frame, which `Embedded.place` asked for.
+        if (!direct and s.embeds.items.len > 0) {
             // The holes are transparent, and the rest of the window
             // opaque, so the compositor need not blend it.
             const opaque_region = c.wl_compositor_create_region(s.disp.compositor.?);
@@ -939,17 +953,17 @@ pub const Surface = struct {
         c.wl_surface_commit(s.wl);
     }
 
-    /// A free buffer of the size, made when needed.
-    fn buffer(s: *Surface, width: i32, height: i32) ?*Buffer {
+    /// A free buffer of the size and format, made when needed.
+    fn buffer(s: *Surface, width: i32, height: i32, format: u32) ?*Buffer {
         for (&s.buffers) |*b| {
             if (b.busy) continue;
-            if (b.wl != null and (b.width != width or b.height != height)) {
+            if (b.wl != null and (b.width != width or b.height != height or b.format != format)) {
                 c.wl_buffer_destroy(b.wl);
                 _ = c.munmap(b.data.ptr, b.data.len);
                 b.* = .{};
             }
             if (b.wl == null) {
-                b.* = makeBuffer(s.disp, width, height) orelse return null;
+                b.* = makeBuffer(s.disp, width, height, format) orelse return null;
             }
             return b;
         }
@@ -1085,7 +1099,7 @@ pub const Surface = struct {
     }
 };
 
-fn makeBuffer(d: *Display, width: i32, height: i32) ?Surface.Buffer {
+fn makeBuffer(d: *Display, width: i32, height: i32, format: u32) ?Surface.Buffer {
     const size: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height)) * 4;
     const fd = c.memfd_create("waystep-client", c.MFD_CLOEXEC);
     if (fd < 0) return null;
@@ -1096,10 +1110,11 @@ fn makeBuffer(d: *Display, width: i32, height: i32) ?Surface.Buffer {
     const pool = c.wl_shm_create_pool(d.shm.?, fd, @intCast(size));
     defer c.wl_shm_pool_destroy(pool);
     var b: Surface.Buffer = .{
-        .wl = c.wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, c.WL_SHM_FORMAT_ARGB8888),
+        .wl = c.wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, format),
         .data = @as([*]u8, @ptrCast(p))[0..size],
         .width = width,
         .height = height,
+        .format = format,
     };
     _ = c.wl_buffer_add_listener(b.wl, &buffer_listener, null);
     _ = &b;
@@ -1128,6 +1143,8 @@ pub const Display = struct {
     registry: *c.struct_wl_registry,
     compositor: ?*c.struct_wl_compositor = null,
     shm: ?*c.struct_wl_shm = null,
+    /// The compositor takes XBGR8888 buffers, the canvas's own format.
+    shm_xbgr: bool = false,
     seat: ?*c.struct_wl_seat = null,
     wm_base: ?*c.struct_xdg_wm_base = null,
     deco_manager: ?*c.struct_zxdg_decoration_manager_v1 = null,
@@ -1764,7 +1781,7 @@ pub const Display = struct {
         const img = if (icon.width == w and icon.height == h) icon.retain() else raster.smoothScaleImage(icon, @intCast(w), @intCast(h), .mitchell) catch return;
         defer img.release();
         const surf = c.wl_compositor_create_surface(d.compositor.?) orelse return;
-        var b = makeBuffer(d, w, h) orelse {
+        var b = makeBuffer(d, w, h, c.WL_SHM_FORMAT_ARGB8888) orelse {
             c.wl_surface_destroy(surf);
             return;
         };
@@ -1970,6 +1987,7 @@ pub const Display = struct {
             d.subcompositor = @ptrCast(bind(reg, name, &c.wl_subcompositor_interface, 1));
         } else if (eql(u8, iface, "wl_shm")) {
             d.shm = @ptrCast(bind(reg, name, &c.wl_shm_interface, 1));
+            _ = c.wl_shm_add_listener(d.shm.?, &shm_listener, d);
         } else if (eql(u8, iface, "wl_seat") and d.seat == null) {
             d.seat = @ptrCast(bind(reg, name, &c.wl_seat_interface, @min(version, 5)));
             _ = c.wl_seat_add_listener(d.seat.?, &seat_listener, d);
@@ -1994,6 +2012,13 @@ pub const Display = struct {
     }
 
     fn onGlobalRemove(_: ?*anyopaque, _: ?*c.struct_wl_registry, _: u32) callconv(.c) void {}
+
+    const shm_listener: c.struct_wl_shm_listener = .{ .format = onShmFormat };
+
+    fn onShmFormat(data: ?*anyopaque, _: ?*c.struct_wl_shm, format: u32) callconv(.c) void {
+        const d: *Display = @ptrCast(@alignCast(data));
+        if (format == c.WL_SHM_FORMAT_XBGR8888) d.shm_xbgr = true;
+    }
 
     const wm_base_listener: c.struct_xdg_wm_base_listener = .{ .ping = onPing };
 
