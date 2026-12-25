@@ -16,6 +16,7 @@ pub const Point = @import("Point.zig");
 const Image = @import("raster/image.zig").Image;
 const ImageCache = @import("raster/cache.zig");
 const raster_scale = @import("raster/scale.zig");
+const Tiles = @import("Tiles.zig");
 
 /// A plain RGBA image that text is drawn onto: 4 bytes per pixel (R, G, B,
 /// A), rows packed. Colour values are premultiplied, as in an a8r8g8b8 X
@@ -52,6 +53,11 @@ pub const Canvas = struct {
     /// scale (see `devX`).
     base_x: i32 = 0,
     base_y: i32 = 0,
+    /// When set, what is drawn is noted there, and drawn only in its
+    /// parts, or nowhere while it is recording.
+    tiles: ?*Tiles = null,
+    /// The part being drawn, in device pixels.
+    part: ?Clip = null,
 
     pub const Clip = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
 
@@ -163,7 +169,37 @@ pub const Canvas = struct {
             b.x1 = @min(b.x1, cv.devX(k.x1));
             b.y1 = @min(b.y1, cv.devY(k.y1));
         }
-        return b;
+        return cv.inPart(b);
+    }
+
+    fn inPart(cv: Canvas, b: Clip) Clip {
+        const p = cv.part orelse return b;
+        return .{ .x0 = @max(b.x0, p.x0), .y0 = @max(b.y0, p.y0), .x1 = @min(b.x1, p.x1), .y1 = @min(b.y1, p.y1) };
+    }
+
+    /// Whether what is drawn now is only recorded, so the pixels, which
+    /// are not there, are neither read nor set.
+    pub fn recording(cv: Canvas) bool {
+        return if (cv.tiles) |t| t.recording else false;
+    }
+
+    /// For a drawing on the device pixels of `area`, called before it sets
+    /// any: false when the canvas has no tiles, and the caller draws. Else
+    /// it is noted, as `key` beside its `name`, and drawn by calling `draw`
+    /// again for each part it touches.
+    fn tiled(cv: Canvas, comptime name: []const u8, area: Clip, key: anytype, comptime draw: anytype, args: anytype) bool {
+        const t = cv.tiles orelse return false;
+        if (area.x0 >= area.x1 or area.y0 >= area.y1) return true;
+        t.note(area, .{ comptime std.hash.Wyhash.hash(0, name), key });
+        if (t.recording) return true;
+        var one = cv;
+        one.tiles = null;
+        for (t.parts.items) |p| {
+            if (p.x0 >= area.x1 or p.y0 >= area.y1 or p.x1 <= area.x0 or p.y1 <= area.y0) continue;
+            one.part = p;
+            @call(.auto, draw, .{one} ++ args);
+        }
+        return true;
     }
 
     /// How a line ends: a half circle, or a square reaching half the
@@ -192,6 +228,7 @@ pub const Canvas = struct {
         const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(ax, ax + dx) + r + 1))));
         const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(ay, ay + dy) + r + 1))));
         const src = [4]u8{ rgb.r, rgb.g, rgb.b, 0xff };
+        if (cv.tiled("line", .{ .x0 = px0, .y0 = py0, .x1 = px1, .y1 = py1 }, .{ x0, y0, x1, y1, width, cap, rgb }, line, .{ x0, y0, x1, y1, width, cap, rgb })) return;
         var py = py0;
         while (py < py1) : (py += 1) {
             var px = px0;
@@ -246,6 +283,7 @@ pub const Canvas = struct {
         const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(d[0][0], @max(d[1][0], d[2][0]))))) + 1);
         const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(d[0][1], @max(d[1][1], d[2][1]))))) + 1);
         const src = [4]u8{ rgb.r, rgb.g, rgb.b, 0xff };
+        if (cv.tiled("triangle", .{ .x0 = px0, .y0 = py0, .x1 = px1, .y1 = py1 }, .{ p, rgb }, triangle, .{ p, rgb })) return;
         var py = py0;
         while (py < py1) : (py += 1) {
             var px = px0;
@@ -320,6 +358,7 @@ pub const Canvas = struct {
         const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(dy0))));
         const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(dx1))));
         const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(dy1))));
+        if (cv.tiled("rect", .{ .x0 = px0, .y0 = py0, .x1 = px1, .y1 = py1 }, .{ x0, y0, x1, y1, ramp }, rect, .{ x0, y0, x1, y1, ramp })) return;
         var py = py0;
         while (py < py1) : (py += 1) {
             const fy: f32 = @floatFromInt(py);
@@ -375,6 +414,7 @@ pub const Canvas = struct {
         var fill_px = [4]u8{ o.fill.r, o.fill.g, o.fill.b, 0xff };
         const edge_px = [4]u8{ o.edge.r, o.edge.g, o.edge.b, 0xff };
         const ramp: Ramp = .{ .rgb0 = o.fill, .rgb1 = o.fill_bottom orelse o.fill, .s0 = cy - hy, .s1 = cy + hy };
+        if (cv.tiled("box", .{ .x0 = px0, .y0 = py0, .x1 = px1, .y1 = py1 }, .{ x0, y0, x1, y1, o }, box, .{ x0, y0, x1, y1, o })) return;
         var py = py0;
         while (py < py1) : (py += 1) {
             if (o.fill_bottom != null) {
@@ -450,6 +490,7 @@ pub const Canvas = struct {
             const p = cv.originF();
             return cv.absolute().keepCorner(x + p[0], y + p[1], sx, sy, radius);
         }
+        if (cv.recording()) return .{};
         const b = cv.cornerBounds(x, y, sx, sy, radius);
         var k: Kept = .{ .x = b.x0, .y = b.y0 };
         var py = b.y0;
@@ -481,6 +522,7 @@ pub const Canvas = struct {
         const cx = cv.fdevX(x + sx * o.radius);
         const cy = cv.fdevY(y + sy * o.radius);
         const b = cv.cornerBounds(x, y, sx, sy, o.radius);
+        if (cv.tiled("corner", b, .{ x, y, sx, sy, o }, corner, .{ x, y, sx, sy, o })) return;
         var py = b.y0;
         while (py < b.y1) : (py += 1) {
             const dy = @as(f32, @floatFromInt(py)) + 0.5 - cy;
@@ -531,7 +573,7 @@ pub const Canvas = struct {
     fn drawable(cv: Canvas) Clip {
         var b: Clip = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(cv.width), .y1 = @intCast(cv.height) };
         if (cv.area) |a| b = .{ .x0 = @max(b.x0, cv.devX(a.x0)), .y0 = @max(b.y0, cv.devY(a.y0)), .x1 = @min(b.x1, cv.devX(a.x1)), .y1 = @min(b.y1, cv.devY(a.y1)) };
-        return b;
+        return cv.inPart(b);
     }
 
     /// How many device pixels thick a one-pixel line is: as many as fit
@@ -551,6 +593,7 @@ pub const Canvas = struct {
         const y0 = @max(y0_, b.y0);
         const y1 = @min(y1_, b.y1);
         if (x0 >= x1 or y0 >= y1) return;
+        if (cv.tiled("fill", .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 }, col, fillDevice, .{ x0, y0, x1, y1, col })) return;
         const n: usize = @intCast(x1 - x0);
         const stride: usize = cv.width * 4;
         const first = (@as(usize, @intCast(y0)) * cv.width + @as(usize, @intCast(x0))) * 4;
@@ -596,7 +639,7 @@ pub const Canvas = struct {
     /// Sets logical pixel `p`: every device pixel it covers. Dropped
     /// outside the canvas or a view's area.
     pub fn put(cv: Canvas, p: Point, col: Rgb) void {
-        if (cv.scale == 1) {
+        if (cv.scale == 1 and cv.tiles == null) {
             const o = cv.offset(p) orelse return;
             cv.pixels[o..][0..4].* = .{ col.r, col.g, col.b, 0xff };
             return;
@@ -607,9 +650,16 @@ pub const Canvas = struct {
     }
 
     /// Logical pixel `p` (its first device pixel); black outside the
-    /// canvas or a view's area.
+    /// canvas or a view's area, and while the canvas is `recording`, so
+    /// what is read may decide only the new colour of `p` itself.
     pub fn get(cv: Canvas, p: Point) Rgb {
         const o = cv.offset(p) orelse return .gray(0);
+        if (cv.tiles) |t| if (t.recording) {
+            const x = p.x + cv.origin_x;
+            const y = p.y + cv.origin_y;
+            t.noteRead(.{ .x0 = cv.devX(x), .y0 = cv.devY(y), .x1 = cv.devX(x + 1), .y1 = cv.devY(y + 1) });
+            return .gray(0);
+        };
         return .{ .r = cv.pixels[o], .g = cv.pixels[o + 1], .b = cv.pixels[o + 2] };
     }
 
@@ -670,6 +720,8 @@ pub const Canvas = struct {
         if (x0 >= x1 or y0 >= y1) return;
         const w: u32 = @intCast(sw);
         const h: u32 = @intCast(sh);
+        if (cv.recording()) if (cv.images) |ic| ic.touch(img, w, h);
+        if (cv.tiled("image", .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 }, .{ x, y, w, h, img }, image, .{ img, r })) return;
         var own: ?*Image = null;
         defer if (own) |o| o.release();
         const scaled = if (img.width == w and img.height == h) img else if (cv.images) |ic| ic.get(img, w, h) orelse return else blk: {
@@ -706,20 +758,34 @@ pub const Canvas = struct {
     /// Fills the logical rectangle with one colour (alpha ignored),
     /// inside a view's area, at device pixels.
     pub fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, rgb: Rgb) void {
-        if (cv.moved()) return cv.absolute().fillRect(x + cv.origin_x, y + cv.origin_y, w, h, rgb);
-        const a = cv.area orelse Clip{ .x0 = x, .y0 = y, .x1 = x + w, .y1 = y + h };
-        const x0 = @max(cv.devX(@max(x, a.x0)), 0);
-        const y0 = @max(cv.devY(@max(y, a.y0)), 0);
-        const x1 = @min(cv.devX(@min(x + w, a.x1)), @as(i32, @intCast(cv.width)));
-        const y1 = @min(cv.devY(@min(y + h, a.y1)), @as(i32, @intCast(cv.height)));
-        if (x0 >= x1 or y0 >= y1) return;
-        var yy = y0;
-        while (yy < y1) : (yy += 1) {
-            var o = (@as(usize, @intCast(yy)) * cv.width + @as(usize, @intCast(x0))) * 4;
-            var xx = x0;
-            while (xx < x1) : (xx += 1) {
-                cv.pixels[o..][0..4].* = .{ rgb.r, rgb.g, rgb.b, 0xff };
-                o += 4;
+        const x0 = x + cv.origin_x;
+        const y0 = y + cv.origin_y;
+        cv.fillDevice(cv.devX(x0), cv.devY(y0), cv.devX(x0 + w), cv.devY(y0 + h), rgb);
+    }
+
+    /// Copies the device pixels of `d`, which are on the canvas, into
+    /// `kept`, its rows packed, for `fade`.
+    pub fn keep(cv: Canvas, d: Clip, kept: []u8) void {
+        if (cv.recording()) return;
+        const n: usize = @intCast((d.x1 - d.x0) * 4);
+        for (0..@intCast(d.y1 - d.y0)) |k| {
+            const off = ((@as(usize, @intCast(d.y0)) + k) * cv.width + @as(usize, @intCast(d.x0))) * 4;
+            @memcpy(kept[k * n ..][0..n], cv.pixels[off..][0..n]);
+        }
+    }
+
+    /// Mixes what was drawn on `d` since `keep` with what was kept of it,
+    /// `percent` of it what was drawn.
+    pub fn fade(cv: Canvas, d: Clip, kept: []const u8, percent: u16) void {
+        const b = cv.inPart(d);
+        if (cv.tiled("fade", b, .{ d, percent }, fade, .{ d, kept, percent })) return;
+        var py = b.y0;
+        while (py < b.y1) : (py += 1) {
+            var px = b.x0;
+            while (px < b.x1) : (px += 1) {
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+                const was = kept[@intCast(((py - d.y0) * (d.x1 - d.x0) + px - d.x0) * 4)..][0..3];
+                for (cv.pixels[off..][0..3], was) |*v, k| v.* = @intCast((v.* * percent + @as(u16, k) * (100 - percent) + 50) / 100);
             }
         }
     }
@@ -1320,9 +1386,15 @@ const Glyph = struct {
     };
 };
 
+/// How many fonts were opened.
+var serials: std.atomic.Value(u64) = .init(0);
+
 /// An open font: XftFont plus the glyph cache Xft keeps for it.
 pub const Font = struct {
     lib: *Library,
+    /// Tells it from every other font, also from one opened later at the
+    /// same address.
+    serial: u64,
     pattern: *c.FcPattern,
     charset: ?*c.FcCharSet,
     face: c.FT_Face,
@@ -1524,6 +1596,7 @@ pub const Font = struct {
         @memset(pages, null);
         const font = try gpa.create(Font);
         font.* = .{
+            .serial = serials.fetchAdd(1, .monotonic),
             .lib = lib,
             .pattern = pattern,
             .charset = charset,
@@ -2336,15 +2409,22 @@ fn drawPlaced(canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const Plac
         @truncate(color.blue >> 8),
         @truncate(color.alpha >> 8),
     };
+    const b = canvas.bounds();
     for (glyphs, 0..) |p, i| {
         const g = try p.font.glyph(p.index);
         const gx = (if (xs) |a| a[i] else x + p.x) - g.info.x;
         const gy = y + p.y - g.info.y;
-        switch (g.kind) {
-            .empty => {},
-            .picture => compositeImage(canvas, g, gx, gy),
-            .alpha, .argb => blendGlyph(canvas, g, gx, gy, src),
-        }
+        const on: Canvas.Clip = .{ .x0 = @max(b.x0, gx), .y0 = @max(b.y0, gy), .x1 = @min(b.x1, gx + g.info.width), .y1 = @min(b.y1, gy + g.info.height) };
+        if (g.kind != .empty and canvas.tiled("glyph", on, .{ p.font.serial, p.index, gx, gy, src }, drawGlyph, .{ g, gx, gy, src })) continue;
+        drawGlyph(canvas, g, gx, gy, src);
+    }
+}
+
+fn drawGlyph(canvas: Canvas, g: *const Glyph, x: i32, y: i32, src: [4]u8) void {
+    switch (g.kind) {
+        .empty => {},
+        .picture => compositeImage(canvas, g, x, y),
+        .alpha, .argb => blendGlyph(canvas, g, x, y, src),
     }
 }
 

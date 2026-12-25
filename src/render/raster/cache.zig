@@ -51,6 +51,14 @@ pub fn get(c: *ImageCache, img: *Image, w: u32, h: u32) ?*Image {
     return scaled;
 }
 
+/// Keeps `img` at w x h, when it is there, as if it was drawn: it still
+/// shows, in a part of the window that is not painted again.
+pub fn touch(c: *ImageCache, img: *Image, w: u32, h: u32) void {
+    for (c.entries.items) |*e| if (e.src == img and e.w == w and e.h == h) {
+        e.used = c.sweeps;
+    };
+}
+
 /// Drops the scaled images not drawn in the last `max_idle` sweeps. Call
 /// it after painting.
 pub fn sweep(c: *ImageCache) void {

@@ -24,6 +24,7 @@ const Context = @import("Context.zig");
 const Allocator = std.mem.Allocator;
 const Canvas = font.Canvas;
 const Rect = @import("../render/Rect.zig");
+pub const Tiles = @import("../render/Tiles.zig");
 
 const Paint = @This();
 
@@ -32,11 +33,14 @@ gpa: Allocator,
 width: u32,
 height: u32,
 scale: f32,
-/// `deviceWidth()` x `deviceHeight()` pixels.
-pixels: []u8,
+/// `deviceWidth()` x `deviceHeight()` pixels, or none while `tiles` is
+/// recording. A program that sets them itself takes them from `raw`.
+px: []u8,
 cache: *ImageCache,
-/// Whether `deinit` frees `pixels`: not when they are the caller's.
+/// Whether `deinit` frees `px`: not when they are the caller's.
 owned: bool = true,
+/// Where what is drawn is noted, to paint only what changed.
+tiles: ?*Tiles = null,
 
 pub const ImageCache = raster.ImageCache;
 
@@ -47,7 +51,7 @@ pub fn init(gpa: Allocator, width: u32, height: u32, scale: f32, cache: *ImageCa
     const h = @max(height, 1);
     const pixels = try gpa.alloc(u8, @as(usize, devSize(w, scale)) * devSize(h, scale) * 4);
     @memset(pixels, 0xff);
-    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .pixels = pixels, .cache = cache };
+    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .px = pixels, .cache = cache };
 }
 
 /// Like `init`, painting into `store`, which it grows when it is too
@@ -69,11 +73,28 @@ pub fn initPixels(gpa: Allocator, pixels: []u8, width: u32, height: u32, scale: 
     const h = @max(height, 1);
     std.debug.assert(pixels.len == @as(usize, devSize(w, scale)) * devSize(h, scale) * 4);
     @memset(pixels, 0xff);
-    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .pixels = pixels, .cache = cache, .owned = false };
+    return .{ .gpa = gpa, .width = w, .height = h, .scale = scale, .px = pixels, .cache = cache, .owned = false };
+}
+
+/// Like `initPixels`, for either pass of `tiles`: `pixels`, which hold an
+/// earlier frame, are cleared and painted only in its parts, and are empty
+/// while it records.
+pub fn initTiles(gpa: Allocator, pixels: []u8, tiles: *Tiles, width: u32, height: u32, scale: f32, cache: *ImageCache) Paint {
+    const p: Paint = .{ .gpa = gpa, .width = @max(width, 1), .height = @max(height, 1), .scale = scale, .px = pixels, .cache = cache, .owned = false, .tiles = tiles };
+    p.canvas().fillDevice(0, 0, @intCast(p.deviceWidth()), @intCast(p.deviceHeight()), .gray(0xff));
+    return p;
+}
+
+/// The pixels, for a program to read and set itself, after what it has
+/// drawn so far. The whole window is then painted for this frame and the
+/// next, and there are none while `tiles` is recording.
+pub fn raw(p: *const Paint) []u8 {
+    if (p.tiles) |t| t.raw = true;
+    return p.px;
 }
 
 pub fn deinit(p: *Paint) void {
-    if (p.owned) p.gpa.free(p.pixels);
+    if (p.owned) p.gpa.free(p.px);
     p.* = undefined;
 }
 
@@ -93,8 +114,8 @@ pub fn deviceHeight(p: *const Paint) u32 {
 
 /// The canvas to paint on: laid out in logical pixels, set at device
 /// pixels.
-pub fn canvas(p: *Paint) Canvas {
-    return .{ .width = p.deviceWidth(), .height = p.deviceHeight(), .pixels = p.pixels, .scale = p.scale, .images = p.cache };
+pub fn canvas(p: *const Paint) Canvas {
+    return .{ .width = p.deviceWidth(), .height = p.deviceHeight(), .pixels = p.px, .scale = p.scale, .images = p.cache, .tiles = p.tiles };
 }
 
 /// The canvas and its pictures, for `Context.begin`.
@@ -113,7 +134,7 @@ pub fn drawImage(p: *Paint, cv: Canvas, img: *raster.Image, r: Rect) void {
 /// The finished window in `dst`, `deviceWidth()` x `deviceHeight()`
 /// XRGB8888 pixels (B, G, R, X in memory), opaque.
 pub fn output(p: *const Paint, dst: []u8) void {
-    const src = p.pixels;
+    const src = p.px;
     const n = @min(src.len, dst.len) / 4;
     // 16 pixels at a time: red and blue swapped, alpha set.
     const V = 64;
@@ -259,5 +280,89 @@ test "a hole is transparent except under what was painted over it" {
             std.debug.print("pixel ({d}, {d})\n", .{ k.x, k.y });
             return err;
         };
+    }
+}
+
+test "two buffers painted only where they changed hold what a full paint draws" {
+    const gpa = std.testing.allocator;
+    var cache: ImageCache = .{ .gpa = gpa };
+    defer cache.deinit();
+    const w = 150;
+    const h = 100;
+    const Frame = struct {
+        n: usize,
+        fn paint(f: @This(), p: *Paint) !void {
+            const cv = p.canvas();
+            cv.fill(.{ .w = w, .h = h }, .gray(170));
+            // Moves across the tiles' edges.
+            const x: f32 = @floatFromInt(f.n * 9);
+            cv.box(x, 10, x + 40, 55, .{ .radius = 8, .fill = .{ .r = 20, .g = 90, .b = 200 }, .fill_alpha = 90, .edge = .gray(0) });
+            // Black, so only the pixels under it show its strength, in
+            // tiles where nothing else changes.
+            const strength: u16 = if (f.n % 3 == 0) 255 else 128;
+            for (0..10) |dy| for (0..60) |dx| {
+                const at: font.Point = .{ .x = @intCast(20 + dx), .y = @intCast(88 + dy) };
+                cv.put(at, .mix(cv.get(at), .gray(0), strength, 255));
+            };
+            // Pictures made for this paint, the second maybe where the
+            // first was.
+            for (0..2) |i| {
+                const img = try raster.Image.create(p.gpa, 8, 8, false);
+                defer img.release();
+                @memset(img.pixels(), @intCast(f.n / 2 % 2 * 50 + i * 100));
+                p.drawImage(cv, img, .{ .x = @intCast(100 + i * 20), .y = 5, .w = 8, .h = 8 });
+            }
+            if (f.n % 7 == 5) for (p.raw()) |*v| {
+                v.* = 255 - v.*;
+            };
+        }
+    };
+    for ([_]f32{ 1, 1.5 }) |s| {
+        const len = @as(usize, devSize(w, s)) * devSize(h, s) * 4;
+        const px = try gpa.alloc(u8, 4 * len);
+        defer gpa.free(px);
+        const want = px[0..len];
+        const screen = px[len..][0..len];
+        const buffers = [2][]u8{ px[2 * len ..][0..len], px[3 * len ..][0..len] };
+        var held: [2]std.ArrayList(u64) = @splat(.empty);
+        defer for (&held) |*x| x.deinit(gpa);
+        var shown: std.ArrayList(u64) = .empty;
+        defer shown.deinit(gpa);
+        var t: Tiles = .{ .gpa = gpa };
+        defer t.deinit();
+        for (0..24) |i| {
+            // Each frame shows twice, so nothing changes in some.
+            const f: Frame = .{ .n = i / 2 };
+            const buf = buffers[i % 2];
+            const hashes = &held[i % 2];
+            // As client.zig's Surface does.
+            try t.record(@intCast(devSize(w, s)), @intCast(devSize(h, s)), s);
+            var first = initTiles(gpa, &.{}, &t, w, h, s, &cache);
+            try f.paint(&first);
+            try t.compare(hashes.items);
+            try hashes.resize(gpa, t.drawn.items.len);
+            var second = initTiles(gpa, buf, &t, w, h, s, &cache);
+            try f.paint(&second);
+            t.finish(hashes.items);
+            t.releaseImages();
+            try t.changes(shown.items, hashes.items, &t.parts);
+            if (i % 2 == 1 and f.n % 7 != 5) try std.testing.expectEqual(0, t.parts.items.len);
+            for (t.parts.items) |q| {
+                for (@intCast(q.y0)..@intCast(q.y1)) |y| {
+                    const row = y * devSize(w, s);
+                    const a = (row + @as(usize, @intCast(q.x0))) * 4;
+                    const b = (row + @as(usize, @intCast(q.x1))) * 4;
+                    @memcpy(screen[a..b], buf[a..b]);
+                }
+            }
+            shown.clearRetainingCapacity();
+            try shown.appendSlice(gpa, hashes.items);
+
+            var full = initPixels(gpa, want, w, h, s, &cache);
+            try f.paint(&full);
+            try std.testing.expectEqualSlices(u8, want, buf);
+            try std.testing.expectEqualSlices(u8, want, screen);
+            cache.sweep();
+        }
     }
 }

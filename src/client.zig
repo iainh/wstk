@@ -125,7 +125,8 @@ pub const DndReply = Action;
 
 pub const Handler = struct {
     ctx: *anyopaque,
-    /// Paint the whole surface into `paint`, `paint.width` x
+    /// Called twice for most frames: to find what changed, then to paint
+    /// that. Paint the whole surface into `paint`, `paint.width` x
     /// `paint.height` logical pixels. Returns null, or the rectangle of
     /// something painted over the rest, such as a dialog over the window,
     /// which stays over embedded surfaces.
@@ -555,6 +556,10 @@ pub const Surface = struct {
     /// The pixels each frame is painted into, kept for the next, when it
     /// cannot be painted straight into a buffer (see `present`).
     paint_pixels: std.ArrayList(u8) = .empty,
+    /// Finds what each frame changes, for windows painted straight into
+    /// their buffers, and the hashes of the frame last shown.
+    tiles: ui.Paint.Tiles = .{ .gpa = gpa },
+    shown_tiles: std.ArrayList(u64) = .empty,
     /// A frame has been committed, so pop-ups on it can be placed.
     shown: bool = false,
     /// A pop-up opened before its parent showed a frame: where it goes,
@@ -582,6 +587,9 @@ pub const Surface = struct {
         /// A wl_shm format.
         format: u32 = 0,
         busy: bool = false,
+        /// The hashes of the tiles it holds; empty when they are not
+        /// known.
+        tiles: std.ArrayList(u64) = .empty,
     };
 
     /// The scale the layout is drawn at: the output's, times the zoom.
@@ -809,6 +817,8 @@ pub const Surface = struct {
         while (s.embeds.items.len > 0) s.embeds.items[0].destroy();
         s.embeds.deinit(gpa);
         s.paint_pixels.deinit(gpa);
+        s.tiles.deinit();
+        s.shown_tiles.deinit(gpa);
         if (d.pointer_focus == s) d.pointer_focus = null;
         if (d.keyboard_focus == s) d.keyboard_focus = null;
         if (d.dnd_focus == s) d.dnd_focus = null;
@@ -828,6 +838,7 @@ pub const Surface = struct {
         for (&s.buffers) |*b| if (b.wl) |w| {
             c.wl_buffer_destroy(w);
             _ = c.munmap(b.data.ptr, b.data.len);
+            b.tiles.deinit(gpa);
         };
         // A callback still pending would be told of a frame after `s` is gone.
         if (s.frame_cb) |cb| c.wl_callback_destroy(cb);
@@ -867,10 +878,16 @@ pub const Surface = struct {
             s.dirty = true;
             return;
         };
-        var paint = if (direct)
-            ui.Paint.initPixels(gpa, buf.data, lw, lh, sc, &image_cache)
-        else
-            ui.Paint.initIn(gpa, &s.paint_pixels, lw, lh, sc, &image_cache) catch return;
+        if (direct) {
+            const changed = s.paintChanges(buf, lw, lh, sc) catch return;
+            s.showCursor();
+            // Nothing to show, but a configure may wait for a commit, and
+            // a redraw the program asked for while painting for a frame.
+            if (!changed) return s.commit();
+            return s.show(buf, lw, lh);
+        }
+        s.shown_tiles.clearRetainingCapacity();
+        var paint = ui.Paint.initIn(gpa, &s.paint_pixels, lw, lh, sc, &image_cache) catch return;
         defer paint.deinit();
         // What is painted over the rest lies over embedded surfaces'
         // holes.
@@ -886,10 +903,8 @@ pub const Surface = struct {
             n_over += 1;
         };
         s.showCursor();
-        if (!direct) paint.output(buf.data);
-        // A surface first embedded by this paint gets its hole in the
-        // next frame, which `Embedded.place` asked for.
-        if (!direct and s.embeds.items.len > 0) {
+        paint.output(buf.data);
+        if (s.embeds.items.len > 0) {
             // The holes are transparent, and the rest of the window
             // opaque, so the compositor need not blend it.
             const opaque_region = c.wl_compositor_create_region(s.disp.compositor.?);
@@ -904,17 +919,52 @@ pub const Surface = struct {
             }
             c.wl_surface_set_opaque_region(s.wl, opaque_region);
         }
+        c.wl_surface_damage_buffer(s.wl, 0, 0, dw, dh);
+        s.show(buf, lw, lh);
+    }
+
+    /// Paints into `buf` what differs in it from the window as it is now,
+    /// and damages what differs from the frame shown; false when nothing
+    /// does. The program paints twice: see Tiles.zig. A surface it first
+    /// embeds here gets its hole in the next frame, which `Embedded.place`
+    /// asked for.
+    fn paintChanges(s: *Surface, buf: *Buffer, lw: u32, lh: u32, sc: f32) !bool {
+        const t = &s.tiles;
+        defer t.releaseImages();
+        try t.record(buf.width, buf.height, .{ lw, lh, sc, s.zoom() });
+        s.paintTiles(&.{}, lw, lh, sc);
+        try t.compare(buf.tiles.items);
+        try buf.tiles.resize(gpa, t.drawn.items.len);
+        if (t.parts.items.len > 0) {
+            s.paintTiles(buf.data, lw, lh, sc);
+            t.finish(buf.tiles.items);
+        }
+        try t.changes(s.shown_tiles.items, buf.tiles.items, &t.parts);
+        if (t.parts.items.len == 0) return false;
+        for (t.parts.items) |p| c.wl_surface_damage_buffer(s.wl, p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0);
+        s.shown_tiles.clearRetainingCapacity();
+        try s.shown_tiles.appendSlice(gpa, buf.tiles.items);
+        return true;
+    }
+
+    fn paintTiles(s: *Surface, pixels: []u8, lw: u32, lh: u32, sc: f32) void {
+        var paint = ui.Paint.initTiles(gpa, pixels, &s.tiles, lw, lh, sc, &image_cache);
+        defer paint.deinit();
+        _ = s.handler.paint(s.handler.ctx, &paint);
+        if (s.handler.overlay) |f| _ = f(s.handler.ctx, &paint);
+    }
+
+    /// Shows `buf`, which holds the window at `lw` x `lh`, where it is
+    /// damaged.
+    fn show(s: *Surface, buf: *Buffer, lw: u32, lh: u32) void {
         c.wl_surface_attach(s.wl, buf.wl, 0, 0);
         if (s.viewport) |v| {
             c.wp_viewport_set_destination(v, s.onScreen(@intCast(lw)), s.onScreen(@intCast(lh)));
         } else {
-            c.wl_surface_set_buffer_scale(s.wl, @intFromFloat(sc));
+            c.wl_surface_set_buffer_scale(s.wl, @intFromFloat(s.scale()));
         }
-        c.wl_surface_damage_buffer(s.wl, 0, 0, dw, dh);
-        s.frame_cb = c.wl_surface_frame(s.wl);
-        _ = c.wl_callback_add_listener(s.frame_cb, &frame_listener, s);
         buf.busy = true;
-        c.wl_surface_commit(s.wl);
+        s.commit();
         if (!s.shown) {
             s.shown = true;
             for (s.disp.surfaces.items) |x| if (x.parent == s) if (x.waiting) |w| {
@@ -922,6 +972,14 @@ pub const Surface = struct {
                 x.placePopup(w.place, w.grab) catch {};
             };
         }
+    }
+
+    /// Commits, and paints again no sooner than the compositor's next
+    /// frame.
+    fn commit(s: *Surface) void {
+        s.frame_cb = c.wl_surface_frame(s.wl);
+        _ = c.wl_callback_add_listener(s.frame_cb, &frame_listener, s);
+        c.wl_surface_commit(s.wl);
     }
 
     /// Makes `s` a pop-up over its parent, at `place`.
@@ -960,6 +1018,7 @@ pub const Surface = struct {
             if (b.wl != null and (b.width != width or b.height != height or b.format != format)) {
                 c.wl_buffer_destroy(b.wl);
                 _ = c.munmap(b.data.ptr, b.data.len);
+                b.tiles.deinit(gpa);
                 b.* = .{};
             }
             if (b.wl == null) {

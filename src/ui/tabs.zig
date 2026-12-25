@@ -413,29 +413,14 @@ const Under = struct {
         d.y1 = @min(d.y1, @as(i32, @intCast(cv.height)));
         if (d.x0 >= d.x1 or d.y0 >= d.y1) return null;
         const u: Under = .{ .d = d, .px = ui.arena.allocator().alloc(u8, @intCast((d.x1 - d.x0) * (d.y1 - d.y0) * 4)) catch return null };
-        for (0..@intCast(d.y1 - d.y0)) |k| @memcpy(u.kept(k), u.row(cv, k));
+        cv.keep(d, u.px);
         return u;
     }
 
     /// Mixes what was painted since `of` with what was under it, keeping
     /// `percent` of what was painted.
     fn fade(u: Under, cv: wings.Canvas, percent: u16) void {
-        for (0..@intCast(u.d.y1 - u.d.y0)) |k| for (u.row(cv, k), u.kept(k), 0..) |*p, was, i| {
-            if (i % 4 != 3) p.* = @intCast((p.* * percent + @as(u16, was) * (100 - percent) + 50) / 100);
-        };
-    }
-
-    /// Row `k` of the canvas under the rectangle, from its top.
-    fn row(u: Under, cv: wings.Canvas, k: usize) []u8 {
-        const n: usize = @intCast((u.d.x1 - u.d.x0) * 4);
-        const y = @as(usize, @intCast(u.d.y0)) + k;
-        return cv.pixels[(y * cv.width + @as(usize, @intCast(u.d.x0))) * 4 ..][0..n];
-    }
-
-    /// Row `k` of what was under it.
-    fn kept(u: Under, k: usize) []u8 {
-        const n: usize = @intCast((u.d.x1 - u.d.x0) * 4);
-        return u.px[k * n ..][0..n];
+        cv.fade(u.d, u.px, percent);
     }
 };
 

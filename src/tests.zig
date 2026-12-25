@@ -15,6 +15,7 @@ test {
     _ = @import("config/defaults.zig");
     _ = @import("config/defaults/window_attributes.zig");
     _ = @import("render/raster.zig");
+    _ = @import("render/Tiles.zig");
     _ = @import("render/raster/blur.zig");
     _ = @import("render/raster/thumbnails.zig");
     // Only the menus' Wayland-free helpers are analysed here.
