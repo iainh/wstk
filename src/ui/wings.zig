@@ -111,13 +111,15 @@ pub const Corners = struct {
     y: i32,
     w: i32,
     h: i32,
-    under: [4]Rgb,
+    under: [4]Canvas.Kept,
 
+    /// Keeps the pixels under the corners, each for itself, so a box cut
+    /// by a view or a clip shows what was under the part that is drawn.
     pub fn save(cv: Canvas, x: i32, y: i32, w: i32, h: i32) Corners {
         var k: Corners = .{ .x = x, .y = y, .w = w, .h = h, .under = undefined };
         for (&k.under, 0..) |*u, i| {
             const p = k.corner(i);
-            u.* = if (cv.sets(.{ .x = p[0], .y = p[1] })) get(cv, p[0], p[1]) else gray;
+            u.* = cv.keepCorner(p[0], p[1], p[2], p[3], radius);
         }
         return k;
     }
@@ -125,13 +127,14 @@ pub const Corners = struct {
     /// The corners' radius, in logical pixels.
     pub const radius = 3;
 
-    /// Corner `i`'s pixel and the direction into the box from it.
-    fn corner(k: Corners, i: usize) [4]i32 {
+    /// The box's outer corner `i`, past the corner pixel on the right and
+    /// bottom, and the direction into the box from it.
+    fn corner(k: *const Corners, i: usize) [4]f32 {
         const right = i & 1 != 0;
         const bottom = i & 2 != 0;
         return .{
-            if (right) k.x + k.w - 1 else k.x,
-            if (bottom) k.y + k.h - 1 else k.y,
+            @floatFromInt(if (right) k.x + k.w else k.x),
+            @floatFromInt(if (bottom) k.y + k.h else k.y),
             if (right) -1 else 1,
             if (bottom) -1 else 1,
         };
@@ -144,18 +147,14 @@ pub const Corners = struct {
         k.roundTo(cv, edge, radius);
     }
 
-    /// `round` with a radius of `to` logical pixels, such as a smaller
-    /// one for a small box.
+    /// `round` with a radius of `to` logical pixels, no larger than
+    /// `radius`, such as a smaller one for a small box.
     pub fn roundTo(k: Corners, cv: Canvas, edge: Rgb, to: i32) void {
         const r: f32 = @floatFromInt(@min(to, @divTrunc(@min(k.w, k.h), 2)));
         if (r < 2) return;
-        for (k.under, 0..) |u, i| {
+        for (&k.under, 0..) |*u, i| {
             const p = k.corner(i);
-            // The box's outer corner: past the corner pixel on the
-            // right and bottom.
-            const x: f32 = @floatFromInt(if (p[2] < 0) p[0] + 1 else p[0]);
-            const y: f32 = @floatFromInt(if (p[3] < 0) p[1] + 1 else p[1]);
-            cv.corner(x, y, @floatFromInt(p[2]), @floatFromInt(p[3]), .{ .radius = r, .edge = edge, .under = u });
+            cv.corner(p[0], p[1], p[2], p[3], .{ .radius = r, .edge = edge, .under = u });
         }
     }
 };
@@ -186,6 +185,32 @@ test "a rounded corner shows what was under it at the corner, the outline along 
     try std.testing.expectEqual(red, get(cv, 5, 1));
     try std.testing.expectEqual(blue, get(cv, 5, 5));
     try std.testing.expectEqual(blue, get(cv, 3, 3));
+}
+
+test "a box drawn through a clip that cuts its rounded corners is the box drawn whole" {
+    const n = 16;
+    for ([_]f32{ 1, 1.5, 2 }) |scale| {
+        const d: u32 = @intFromFloat(n * scale);
+        var whole: [32 * 32 * 4]u8 = undefined;
+        var cut: [32 * 32 * 4]u8 = undefined;
+        const Draw = struct {
+            fn box(cv: Canvas) void {
+                fill(cv, 0, 0, n, n, .hex(0x20c040));
+                const k = Corners.save(cv, 1, 1, 14, 14);
+                fill(cv, 1, 1, 14, 14, .hex(0xffffff));
+                k.round(cv, .hex(0x000000));
+            }
+        };
+        const len = d * d * 4;
+        Draw.box(.{ .width = d, .height = d, .pixels = whole[0..len], .scale = scale });
+        // In strips two pixels wide, each cutting a corner's curve apart
+        // from its corner pixel.
+        @memset(&cut, 0xff);
+        const cv: Canvas = .{ .width = d, .height = d, .pixels = cut[0..len], .scale = scale };
+        var x: i32 = 0;
+        while (x < n) : (x += 2) Draw.box(cv.within(.{ .x = x, .y = 0, .w = 2, .h = n }));
+        try std.testing.expectEqualSlices(u8, whole[0..len], cut[0..len]);
+    }
 }
 
 /// A white well (a text field, a list) in a square outline, with a

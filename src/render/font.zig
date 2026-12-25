@@ -407,9 +407,61 @@ pub const Canvas = struct {
         radius: f32,
         /// The box's outline, one logical pixel wide.
         edge: Rgb,
-        /// What shows outside the curve.
-        under: Rgb,
+        /// What shows outside the curve, from `keepCorner` before the box
+        /// was drawn, with a radius no smaller than this one.
+        under: *const Kept,
     };
+
+    /// The pixels under a box's corner, before the box is drawn.
+    pub const Kept = struct {
+        /// The device pixels kept, as many as a radius of 3 takes at a
+        /// scale of 5; past them the nearest one stands in.
+        const max = 16;
+
+        x: i32 = 0,
+        y: i32 = 0,
+        px: [max * max][3]u8 = @splat(@splat(0)),
+
+        fn at(k: *const Kept, x: i32, y: i32) *const [3]u8 {
+            const i: usize = @intCast(std.math.clamp(x - k.x, 0, max - 1));
+            const j: usize = @intCast(std.math.clamp(y - k.y, 0, max - 1));
+            return &k.px[j * max + i];
+        }
+    };
+
+    /// The device pixels in the square `radius` across at a box's corner,
+    /// placed as `corner` places it.
+    fn cornerBounds(cv: Canvas, x: f32, y: f32, sx: f32, sy: f32, radius: f32) Clip {
+        const cx = cv.fdevX(x + sx * radius);
+        const cy = cv.fdevY(y + sy * radius);
+        const b = cv.bounds();
+        return .{
+            .x0 = @max(b.x0, @as(i32, @intFromFloat(@floor(@min(cv.fdevX(x), cx))))),
+            .y0 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(cv.fdevY(y), cy))))),
+            .x1 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(cv.fdevX(x), cx))))),
+            .y1 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(cv.fdevY(y), cy))))),
+        };
+    }
+
+    /// Keeps what is under the corner of a box about to be drawn, for
+    /// `corner` to show again outside the curve.
+    pub fn keepCorner(cv: Canvas, x: f32, y: f32, sx: f32, sy: f32, radius: f32) Kept {
+        if (cv.moved()) {
+            const p = cv.originF();
+            return cv.absolute().keepCorner(x + p[0], y + p[1], sx, sy, radius);
+        }
+        const b = cv.cornerBounds(x, y, sx, sy, radius);
+        var k: Kept = .{ .x = b.x0, .y = b.y0 };
+        var py = b.y0;
+        while (py < @min(b.y1, b.y0 + Kept.max)) : (py += 1) {
+            var px = b.x0;
+            while (px < @min(b.x1, b.x0 + Kept.max)) : (px += 1) {
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
+                k.px[@intCast((py - b.y0) * Kept.max + px - b.x0)] = cv.pixels[off..][0..3].*;
+            }
+        }
+        return k;
+    }
 
     /// Rounds the corner of a box drawn with square corners: (x, y) is
     /// the box's outer corner in logical pixels and (sx, sy), each 1 or
@@ -428,16 +480,12 @@ pub const Canvas = struct {
         // The curve's centre, in device pixels.
         const cx = cv.fdevX(x + sx * o.radius);
         const cy = cv.fdevY(y + sy * o.radius);
-        const b = cv.bounds();
-        const px0: i32 = @max(b.x0, @as(i32, @intFromFloat(@floor(@min(cv.fdevX(x), cx)))));
-        const py0: i32 = @max(b.y0, @as(i32, @intFromFloat(@floor(@min(cv.fdevY(y), cy)))));
-        const px1: i32 = @min(b.x1, @as(i32, @intFromFloat(@ceil(@max(cv.fdevX(x), cx)))));
-        const py1: i32 = @min(b.y1, @as(i32, @intFromFloat(@ceil(@max(cv.fdevY(y), cy)))));
-        var py = py0;
-        while (py < py1) : (py += 1) {
+        const b = cv.cornerBounds(x, y, sx, sy, o.radius);
+        var py = b.y0;
+        while (py < b.y1) : (py += 1) {
             const dy = @as(f32, @floatFromInt(py)) + 0.5 - cy;
-            var px = px0;
-            while (px < px1) : (px += 1) {
+            var px = b.x0;
+            while (px < b.x1) : (px += 1) {
                 const dx = @as(f32, @floatFromInt(px)) + 0.5 - cx;
                 const d = @sqrt(dx * dx + dy * dy);
                 // How much of the pixel is inside the curve, and inside
@@ -448,7 +496,7 @@ pub const Canvas = struct {
                 const dst = cv.pixels[off..][0..4];
                 const old: [3]u8 = .{ dst[0], dst[1], dst[2] };
                 const edge: [3]u8 = .{ o.edge.r, o.edge.g, o.edge.b };
-                const under: [3]u8 = .{ o.under.r, o.under.g, o.under.b };
+                const under = o.under.at(px, py);
                 for (0..3) |i| {
                     const v = @as(f32, @floatFromInt(old[i])) * inner +
                         @as(f32, @floatFromInt(edge[i])) * (outer - inner) +
