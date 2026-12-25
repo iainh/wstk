@@ -72,6 +72,8 @@ pub const Theme = struct {
     frame_border_width: u32 = 1,
     /// WindowShadows: framed windows cast a drop shadow.
     window_shadows: bool = true,
+    /// FrameCornerRadius: how round frames' outer corners are; 0 is square.
+    frame_corner_radius: u32 = 6,
     frame_border_color: Color,
     frame_focused_border_color: Color,
     frame_selected_border_color: Color,
@@ -216,6 +218,7 @@ pub const Theme = struct {
         t.icon_size = @intCast(@max(d.int("IconSize"), 16));
         t.frame_border_width = @intCast(@max(d.int("FrameBorderWidth"), 0));
         t.window_shadows = d.boolean("WindowShadows");
+        t.frame_corner_radius = @intCast(@max(d.int("FrameCornerRadius"), 0));
         return t;
     }
 

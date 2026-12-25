@@ -638,6 +638,9 @@ pub const options = [_]Option{
     .{ .key = "CursorSize", .default = "0", .kind = .int },
     // WayStep's own: framed windows cast a drop shadow.
     .{ .key = "WindowShadows", .default = "YES", .kind = .boolean },
+    // WayStep's own: how round frames' outer corners are, in pixels; 0
+    // keeps them square.
+    .{ .key = "FrameCornerRadius", .default = "6", .kind = .int },
     // WayStep's own: keyboards, mice and touchpads (input.zig). An empty
     // layout list, model or option list leaves it to XKB_DEFAULT_* and
     // xkbcommon's defaults.
@@ -1916,24 +1919,24 @@ test "the option table matches the stock Settings domain" {
     // Options newer than the stock file, which Window Maker fills in
     // from their built-in defaults, and WayStep's own.
     const not_in_stock = [_][]const u8{
-        "SwitchPanelIconSize",     "EnforceIconMargin",                    "HotCorners",                 "HotCornerDelay",
-        "HotCornerEdge",           "HotCornerActions",                     "CenterKey",                  "MoveTo12to6Head",
-        "MoveTo6to12Head",         "OverviewKey",                          "TileWindowsKey",             "CaptureCursor",
-        "DbClickFullScreen",       "CloseRootMenuByLeftOrRightMouseClick", "BellMode",                   "OutputScales",
-        "OutputLayout",            "CursorTheme",                          "CursorSize",                 "WindowShadows",
-        "KeyboardLayouts",         "KeyboardModel",                        "KeyboardOptions",            "KeyRepeat",
-        "KeyRepeatDelay",          "KeyRepeatRate",                        "LeftHanded",                 "MouseSpeed",
-        "MouseAcceleration",       "MouseNaturalScroll",                   "MouseMiddleEmulation",       "Touchpad",
-        "TouchpadSpeed",           "TouchpadTapToClick",                   "TouchpadTapAndDrag",         "TouchpadDragLock",
-        "TouchpadNaturalScroll",   "TouchpadScrollMethod",                 "TouchpadClickMethod",        "TouchpadDisableWhileTyping",
-        "NumLock",                 "MouseScrollSpeed",                     "TouchpadScrollSpeed",        "TouchpadAcceleration",
-        "TouchpadMiddleEmulation", "TouchpadTapButtons",                   "SwipeUpAction",              "SwipeDownAction",
-        "SwipeLeftAction",         "SwipeRightAction",                     "Notifications",              "NotificationPosition",
-        "NotificationTimeout",     "NotificationDoNotDisturb",             "ScreenBlankDelay",           "ScreenDim",
-        "ScreenLock",              "ScreenLockDelay",                      "LockOnSuspend",              "LockCommand",
-        "SuspendOnBatteryDelay",   "SuspendOnACDelay",                     "PowerButtonAction",          "LidCloseAction",
-        "LowBatteryLevel",         "CriticalBatteryLevel",                 "CriticalBatteryAction",      "PowerSaverOnLowBattery",
-        "KeyboardBacklight",       "KeyboardBacklightAuto",                "KeyboardBacklightIdleDelay",
+        "SwitchPanelIconSize",        "EnforceIconMargin",                    "HotCorners",               "HotCornerDelay",
+        "HotCornerEdge",              "HotCornerActions",                     "CenterKey",                "MoveTo12to6Head",
+        "MoveTo6to12Head",            "OverviewKey",                          "TileWindowsKey",           "CaptureCursor",
+        "DbClickFullScreen",          "CloseRootMenuByLeftOrRightMouseClick", "BellMode",                 "OutputScales",
+        "OutputLayout",               "CursorTheme",                          "CursorSize",               "WindowShadows",
+        "FrameCornerRadius",          "KeyboardLayouts",                      "KeyboardModel",            "KeyboardOptions",
+        "KeyRepeat",                  "KeyRepeatDelay",                       "KeyRepeatRate",            "LeftHanded",
+        "MouseSpeed",                 "MouseAcceleration",                    "MouseNaturalScroll",       "MouseMiddleEmulation",
+        "Touchpad",                   "TouchpadSpeed",                        "TouchpadTapToClick",       "TouchpadTapAndDrag",
+        "TouchpadDragLock",           "TouchpadNaturalScroll",                "TouchpadScrollMethod",     "TouchpadClickMethod",
+        "TouchpadDisableWhileTyping", "NumLock",                              "MouseScrollSpeed",         "TouchpadScrollSpeed",
+        "TouchpadAcceleration",       "TouchpadMiddleEmulation",              "TouchpadTapButtons",       "SwipeUpAction",
+        "SwipeDownAction",            "SwipeLeftAction",                      "SwipeRightAction",         "Notifications",
+        "NotificationPosition",       "NotificationTimeout",                  "NotificationDoNotDisturb", "ScreenBlankDelay",
+        "ScreenDim",                  "ScreenLock",                           "ScreenLockDelay",          "LockOnSuspend",
+        "LockCommand",                "SuspendOnBatteryDelay",                "SuspendOnACDelay",         "PowerButtonAction",
+        "LidCloseAction",             "LowBatteryLevel",                      "CriticalBatteryLevel",     "CriticalBatteryAction",
+        "PowerSaverOnLowBattery",     "KeyboardBacklight",                    "KeyboardBacklightAuto",    "KeyboardBacklightIdleDelay",
     };
     // The stock file sets every other option to its built-in default, except
     // that Window Maker 0.96.0 ships ScreenCaptureKey = Print over a

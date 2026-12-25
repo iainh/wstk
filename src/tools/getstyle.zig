@@ -12,15 +12,15 @@ const str = common.str;
 
 /// The style options; setstyle clears the ones a style leaves out.
 pub const options = [_][]const u8{
-    "TitleJustify",            "ClipTitleFont",            "WindowTitleFont",  "MenuTitleFont",
-    "MenuTextFont",            "IconTitleFont",            "LargeDisplayFont", "HighlightColor",
-    "HighlightTextColor",      "ClipTitleColor",           "CClipTitleColor",  "FTitleColor",
-    "PTitleColor",             "UTitleColor",              "FTitleBack",       "PTitleBack",
-    "UTitleBack",              "ResizebarBack",            "MenuTitleColor",   "MenuTextColor",
-    "MenuDisabledColor",       "MenuTitleBack",            "MenuTextBack",     "IconBack",
-    "IconTitleColor",          "IconTitleBack",            "FrameBorderWidth", "FrameBorderColor",
-    "FrameFocusedBorderColor", "FrameSelectedBorderColor", "MenuStyle",        "WindowTitleExtendSpace",
-    "MenuTitleExtendSpace",    "MenuTextExtendSpace",
+    "TitleJustify",            "ClipTitleFont",            "WindowTitleFont",   "MenuTitleFont",
+    "MenuTextFont",            "IconTitleFont",            "LargeDisplayFont",  "HighlightColor",
+    "HighlightTextColor",      "ClipTitleColor",           "CClipTitleColor",   "FTitleColor",
+    "PTitleColor",             "UTitleColor",              "FTitleBack",        "PTitleBack",
+    "UTitleBack",              "ResizebarBack",            "MenuTitleColor",    "MenuTextColor",
+    "MenuDisabledColor",       "MenuTitleBack",            "MenuTextBack",      "IconBack",
+    "IconTitleColor",          "IconTitleBack",            "FrameBorderWidth",  "FrameBorderColor",
+    "FrameFocusedBorderColor", "FrameSelectedBorderColor", "MenuStyle",         "WindowTitleExtendSpace",
+    "MenuTitleExtendSpace",    "MenuTextExtendSpace",      "FrameCornerRadius",
 };
 
 /// The theme options, added with -t and -p.
