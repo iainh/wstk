@@ -758,40 +758,42 @@ pub const Canvas = struct {
         }
     }
 
-    /// Draws a row of an image with `ch` channels over `dst`: 16 pixels
-    /// at a time where they are all opaque.
+    /// Draws a row of an image with `ch` channels over `dst`, 16 pixels at a time.
     fn imageRow(dst: []u8, src: []const u8, ch: usize) void {
         const V = @Vector(64, u8);
-        const from_rgb, const alpha: V = comptime blk: {
+        const from_rgb, const alpha: V, const spread = comptime blk: {
             var m: [64]i32 = undefined;
             var a: [64]u8 = @splat(0);
+            var s: [64]i32 = undefined;
             for (0..16) |k| {
                 m[k * 4 ..][0..4].* = .{ k * 3, k * 3 + 1, k * 3 + 2, 0 };
                 a[k * 4 + 3] = 0xff;
+                s[k * 4 ..][0..4].* = @splat(k * 4 + 3);
             }
-            break :blk .{ m, a };
+            break :blk .{ m, a, s };
         };
         const n = dst.len / 4;
         var i: usize = 0;
-        while (i < n) {
-            const end = @min(i + 16, n);
-            if (end - i == 16) {
-                const v: V = if (ch == 4)
-                    src[i * 4 ..][0..64].*
-                else
-                    @shuffle(u8, @as(@Vector(48, u8), src[i * 3 ..][0..48].*), undefined, from_rgb) | alpha;
-                if (@reduce(.And, v | ~alpha) == 0xff) {
-                    dst[i * 4 ..][0..64].* = v;
-                    i = end;
-                    continue;
-                }
+        while (i + 16 <= n) : (i += 16) {
+            const d = dst[i * 4 ..][0..64];
+            if (ch == 3) {
+                d.* = @shuffle(u8, @as(@Vector(48, u8), src[i * 3 ..][0..48].*), undefined, from_rgb) | alpha;
+                continue;
             }
-            while (i < end) : (i += 1) {
-                const s = src[i * ch ..];
-                const d = dst[i * 4 ..][0..4];
-                const al = if (ch == 4) s[3] else 0xff;
-                if (al == 0xff) d.* = .{ s[0], s[1], s[2], 0xff } else if (al != 0) over(d, .{ s[0], s[1], s[2], 0xff }, @splat(al));
+            const v: V = src[i * 4 ..][0..64].*;
+            const opacity = v & alpha;
+            if (@reduce(.And, opacity == alpha)) {
+                d.* = v;
+            } else if (@reduce(.Or, opacity != @as(V, @splat(0)))) {
+                // Straight RGBA: use alpha as coverage of an opaque colour.
+                overMasked(64, d, v | alpha, 255, @shuffle(u8, v, undefined, spread));
             }
+        }
+        while (i < n) : (i += 1) {
+            const s = src[i * ch ..];
+            const d = dst[i * 4 ..][0..4];
+            const al = if (ch == 4) s[3] else 0xff;
+            if (al == 0xff) d.* = .{ s[0], s[1], s[2], 0xff } else if (al != 0) over(d, .{ s[0], s[1], s[2], 0xff }, @splat(al));
         }
     }
 
@@ -863,11 +865,17 @@ test "an image drawn in runs is what it is drawn one column at a time" {
         const img = try Image.create(gpa, w, h, has_alpha);
         defer img.release();
         for (img.pixels(), 0..) |*v, i| v.* = @truncate(i * 37 + i / 256);
-        // Opaque but for every 20th pixel, so some runs of 16 are.
+        // Exercise opaque, transparent and mixed runs, and a short tail.
         if (has_alpha) for (0..w * h) |i| {
-            img.data[i * 4 + 3] = if (i % 20 == 7) @truncate(i * 5) else 0xff;
+            img.data[i * 4 + 3] = switch (i / w) {
+                0 => 0xff,
+                1 => 0,
+                2 => if (i % 20 == 7) 123 else 0xff,
+                else => @truncate(i * 37),
+            };
         };
-        var runs: [w * h * 4]u8 = @splat(90);
+        var runs: [w * h * 4]u8 = undefined;
+        for (&runs, 0..) |*v, i| v.* = backdrop(i);
         var columns = runs;
         var cv: Canvas = .{ .width = w, .height = h, .pixels = &runs };
         const at: Rect = .{ .x = -3, .y = 0, .w = w, .h = h };
@@ -2501,56 +2509,61 @@ fn drawPlaced(canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const Plac
     const b = canvas.bounds();
     for (glyphs, 0..) |p, i| {
         const g = try p.font.glyph(p.index);
+        if (g.kind == .empty) continue;
         const gx = (if (xs) |a| a[i] else x + p.x) - g.info.x;
         const gy = y + p.y - g.info.y;
         const on: Canvas.Clip = .{ .x0 = @max(b.x0, gx), .y0 = @max(b.y0, gy), .x1 = @min(b.x1, gx + g.info.width), .y1 = @min(b.y1, gy + g.info.height) };
-        if (g.kind != .empty and canvas.tiled("glyph", on, .{ p.font.serial, p.index, gx, gy, src }, drawGlyph, .{ g, gx, gy, src })) continue;
-        drawGlyph(canvas, g, gx, gy, src);
+        if (on.x0 >= on.x1 or on.y0 >= on.y1) continue;
+        if (canvas.tiled("glyph", on, .{ p.font.serial, p.index, gx, gy, src }, drawGlyph, .{ g, gx, gy, src, on })) continue;
+        drawGlyph(canvas, g, gx, gy, src, on);
     }
 }
 
-fn drawGlyph(canvas: Canvas, g: *const Glyph, x: i32, y: i32, src: [4]u8) void {
+/// `on` is already clipped to the canvas. A tiled replay may narrow it further.
+fn drawGlyph(canvas: Canvas, g: *const Glyph, x: i32, y: i32, src: [4]u8, on: Canvas.Clip) void {
+    const b = canvas.inPart(on);
+    const n: usize = @intCast(b.x1 - b.x0);
+    const colours: @Vector(16, u8) = @bitCast(@as([4][4]u8, @splat(src)));
     switch (g.kind) {
-        .empty => {},
-        .picture => compositeImage(canvas, g, x, y),
-        .alpha, .argb => blendGlyph(canvas, g, x, y, src),
+        .empty => unreachable,
+        inline else => |kind| {
+            var row = b.y0;
+            while (row < b.y1) : (row += 1) {
+                const out = canvas.pixels[(@as(usize, @intCast(row)) * canvas.width + @as(usize, @intCast(b.x0))) * 4 ..];
+                const gi = @as(usize, @intCast(row - y)) * g.info.width + @as(usize, @intCast(b.x0 - x));
+                if (kind == .picture) {
+                    // Colour glyphs supply premultiplied pixels rather than coverage.
+                    for (0..n) |i| {
+                        const s = glyphPixels(1, kind, g, gi + i);
+                        if (@as(u32, @bitCast(s)) != 0) over(out[i * 4 ..][0..4], s, @splat(255));
+                    }
+                    continue;
+                }
+                var i: usize = 0;
+                while (i + 4 <= n) : (i += 4) {
+                    overMasked(16, out[i * 4 ..][0..16], colours, src[3], glyphPixels(4, kind, g, gi + i));
+                }
+                while (i < n) : (i += 1) {
+                    const m = glyphPixels(1, kind, g, gi + i);
+                    if (@as(u32, @bitCast(m)) != 0) over(out[i * 4 ..][0..4], src, m);
+                }
+            }
+        },
     }
 }
 
-/// The source colour OVER the canvas through a glyph's coverage, with its
-/// top left corner at (x, y).
-fn blendGlyph(canvas: Canvas, g: *const Glyph, x: i32, y: i32, src: [4]u8) void {
-    const w: i32 = g.info.width;
-    const h: i32 = g.info.height;
-    const b = canvas.bounds();
-    const c0 = @max(0, b.x0 - x);
-    const c1 = @min(w, b.x1 - x);
-    if (c0 >= c1) return;
-    var row = @max(0, b.y0 - y);
-    while (row < @min(h, b.y1 - y)) : (row += 1) {
-        // The canvas pixels from the glyph's column c0 on: x may be left
-        // of the canvas.
-        const out = canvas.pixels[(@as(usize, @intCast(y + row)) * canvas.width + @as(usize, @intCast(x + c0))) * 4 ..];
-        const gi: usize = @intCast(row * w + c0);
-        const n: usize = @intCast(c1 - c0);
-        if (g.kind == .alpha) {
-            for (g.alpha[gi..][0..n], 0..) |m, i| {
-                if (m != 0) overA8(out[i * 4 ..][0..4], src, m);
-            }
-        } else {
-            for (0..n) |i| {
-                const m = coverage(g, gi + i);
-                if (@as(u32, @bitCast(m)) != 0) over(out[i * 4 ..][0..4], src, m);
-            }
+/// Glyph masks or colours in canvas channel order.
+fn glyphPixels(comptime n: usize, comptime kind: Glyph.Kind, g: *const Glyph, i: usize) @Vector(n * 4, u8) {
+    var mask: [n][4]u8 = undefined;
+    if (kind == .alpha) {
+        inline for (0..n) |k| mask[k] = @splat(g.alpha[i + k]);
+    } else {
+        inline for (0..n) |k| {
+            const p = g.argb[i + k];
+            mask[k] = .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), @truncate(p >> 24) };
         }
     }
-}
-
-/// A glyph pixel's coverage as R, G, B, A.
-fn coverage(g: *const Glyph, i: usize) @Vector(4, u8) {
-    if (g.kind == .alpha) return @splat(g.alpha[i]);
-    const p = g.argb[i];
-    return .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), @truncate(p >> 24) };
+    return @bitCast(mask);
 }
 
 const golden = @import("font/golden.zig");
@@ -2957,43 +2970,20 @@ test "the cursor and cut text stop only between clusters" {
     try std.testing.expectEqual(marks.len, prev);
 }
 
-/// pixman's MUL_UN8: x * a / 255, rounded.
-fn mul(x: u8, a: u8) u8 {
-    const t = @as(u32, x) * a + 0x80;
-    return @intCast((t + (t >> 8)) >> 8);
+/// pixman's MUL_UN8: x * a / 255, rounded independently in each channel.
+fn mul(comptime n: usize, x: @Vector(n, u8), a: @Vector(n, u8)) @Vector(n, u8) {
+    const Wide = @Vector(n, u16);
+    const t = @as(Wide, x) * @as(Wide, a) + @as(Wide, @splat(0x80));
+    return @intCast((t + (t >> @splat(8))) >> @splat(8));
+}
+
+fn overMasked(comptime n: usize, d: *[n]u8, src: @Vector(n, u8), alpha: u8, mask: @Vector(n, u8)) void {
+    const a = if (alpha == 255) mask else mul(n, @splat(alpha), mask);
+    d.* = mul(n, d.*, ~a) +| mul(n, src, mask);
 }
 
 /// PictOpOver of src IN mask onto one RGBA pixel, with a per-channel
 /// (component alpha) mask as pixman computes it.
 fn over(d: *[4]u8, src: [4]u8, m: [4]u8) void {
-    for (0..4) |i| {
-        const s = mul(src[i], m[i]);
-        const a = mul(src[3], m[i]);
-        d[i] = mul(d[i], 255 - a) +| s;
-    }
-}
-
-/// over with `m` in every channel of the mask.
-fn overA8(d: *[4]u8, src: [4]u8, m: u8) void {
-    const a = 255 - mul(src[3], m);
-    for (0..4) |i| d[i] = mul(d[i], a) +| mul(src[i], m);
-}
-
-/// Composites a colour glyph (premultiplied ARGB) OVER the canvas, as Xft's
-/// XRenderComposite of the glyph picture does.
-fn compositeImage(canvas: Canvas, g: *const Glyph, x: i32, y: i32) void {
-    const w: i32 = g.info.width;
-    const h: i32 = g.info.height;
-    const b = canvas.bounds();
-    var row = @max(0, b.y0 - y);
-    while (row < @min(h, b.y1 - y)) : (row += 1) {
-        var col = @max(0, b.x0 - x);
-        while (col < @min(w, b.x1 - x)) : (col += 1) {
-            const p = g.argb[@intCast(row * w + col)];
-            if (p == 0) continue;
-            const s = [4]u8{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), @truncate(p >> 24) };
-            const off = (@as(usize, @intCast(y + row)) * canvas.width + @as(usize, @intCast(x + col))) * 4;
-            over(canvas.pixels[off..][0..4], s, .{ 0xff, 0xff, 0xff, 0xff });
-        }
-    }
+    overMasked(4, d, src, src[3], m);
 }
