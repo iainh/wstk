@@ -31,11 +31,10 @@ pub fn blur(gpa: Allocator, src: []const u8, stride: usize, ch: usize, w: u32, h
     const n = @as(usize, sw) * sh * 3;
     const a = try gpa.alloc(u8, n);
     defer gpa.free(a);
-    const tmp = try gpa.alloc(u8, n);
-    defer gpa.free(tmp);
-    shrink(src, stride, ch, w, h, factor, a);
-    blurRgb(a, tmp, sw, sh, sigma / @as(f32, @floatFromInt(factor)));
     const out = try gpa.alloc(u32, @as(usize, sw) * sh);
+    shrink(src, stride, ch, w, h, factor, a);
+    // The output can hold the horizontal pass until we pack the final RGB.
+    blurRgb(a, std.mem.sliceAsBytes(out)[0..n], sw, sh, sigma / @as(f32, @floatFromInt(factor)));
     for (out, 0..) |*p, i| {
         const px = a[i * 3 ..][0..3];
         p.* = 0xff000000 | @as(u32, px[0]) << 16 | @as(u32, px[1]) << 8 | px[2];
@@ -46,15 +45,37 @@ pub fn blur(gpa: Allocator, src: []const u8, stride: usize, ch: usize, w: u32, h
 /// Each `factor` x `factor` block of `src` (fewer at the right and
 /// bottom edges) averaged into one RGB pixel of `dst`.
 fn shrink(src: []const u8, stride: usize, px: usize, w: u32, h: u32, factor: u32, dst: []u8) void {
+    if (factor == 1) {
+        for (0..h) |y| {
+            const row = dst[y * w * 3 ..][0 .. w * 3];
+            const input = src[y * stride ..];
+            if (px == 3) {
+                @memcpy(row, input[0..row.len]);
+            } else for (0..w) |x| row[x * 3 ..][0..3].* = input[x * px ..][0..3].*;
+        }
+        return;
+    }
     const sw = (w + factor - 1) / factor;
     const sh = (h + factor - 1) / factor;
-    var sums = [3]u32{ 0, 0, 0 };
     for (0..sh) |by| for (0..sw) |bx| {
-        sums = .{ 0, 0, 0 };
+        var sums: [3]u32 = @splat(0);
         const y0 = by * factor;
         const x0 = bx * factor;
         const y1 = @min(y0 + factor, h);
         const x1 = @min(x0 + factor, w);
+        const d = dst[(by * sw + bx) * 3 ..][0..3];
+        // Lock screens use 4 x 4 blocks. Sum their rows together, leaving
+        // short blocks at either edge to the general case below.
+        if (x1 - x0 == 4 and y1 - y0 == 4) {
+            const Sum = @Vector(3, u16);
+            var rgb: Sum = @splat(8);
+            inline for (0..4) |y| {
+                const row = src[(y0 + y) * stride + x0 * px ..];
+                inline for (0..4) |x| rgb += @as(@Vector(3, u8), row[x * px ..][0..3].*);
+            }
+            d.* = @as(@Vector(3, u8), @intCast(rgb >> @splat(4)));
+            continue;
+        }
         for (y0..y1) |y| {
             const row = src[y * stride ..];
             for (x0..x1) |x| for (0..3) |ch| {
@@ -62,7 +83,6 @@ fn shrink(src: []const u8, stride: usize, px: usize, w: u32, h: u32, factor: u32
             };
         }
         const count: u32 = @intCast((y1 - y0) * (x1 - x0));
-        const d = dst[(by * sw + bx) * 3 ..][0..3];
         for (0..3) |ch| d[ch] = @intCast((sums[ch] + count / 2) / count);
     };
 }
@@ -85,41 +105,39 @@ fn boxWidths(sigma: f32) [3]u32 {
 
 /// Blurs the RGB pixels in `a` in place; `tmp` is the same size.
 fn blurRgb(a: []u8, tmp: []u8, w: u32, h: u32, sigma: f32) void {
-    if (sigma < 0.5) return;
+    if (sigma < 0.5 or w == 0 or h == 0) return;
     for (boxWidths(sigma)) |bw| {
         const r = (bw - 1) / 2;
         if (r == 0) continue;
         const row = @as(usize, w) * 3;
-        // Along the rows, then down the columns.
-        boxPass(a, tmp, h, w, r, 3, row);
-        boxPass(tmp, a, w, h, r, row, 3);
+        for (0..h) |y| boxLine(3, a[y * row ..], tmp[y * row ..], w, r, 3);
+        // Down the columns, slide eight neighbouring pixels together.
+        var x: usize = 0;
+        while (x + 24 <= row) : (x += 24) boxLine(24, tmp[x..], a[x..], h, r, row);
+        while (x < row) : (x += 3) boxLine(3, tmp[x..], a[x..], h, r, row);
     }
 }
 
-/// One box blur of radius `r` along each of `lines` lines of `src` into
-/// `dst`: a line has `len` pixels `step` bytes apart, and lines start
-/// `line_stride` bytes apart.
-fn boxPass(src: []const u8, dst: []u8, lines: u32, len: u32, r: u32, step: usize, line_stride: usize) void {
+/// Slide `n` independent channel sums along a row or down a strip.
+fn boxLine(comptime n: usize, src: []const u8, dst: []u8, len: usize, r: u32, step: usize) void {
+    const Bytes = @Vector(n, u8);
+    const Sum = @Vector(n, u32);
     const d: u32 = 2 * r + 1;
-    const last: isize = @as(isize, len) - 1;
-    const ri: isize = @intCast(r);
-    for (0..lines) |l| for (0..3) |ch| {
-        const base = l * line_stride + ch;
-        const at = struct {
-            fn f(s: []const u8, b: usize, st: usize, i: isize, end: isize) u32 {
-                return s[b + @as(usize, @intCast(std.math.clamp(i, 0, end))) * st];
-            }
-        }.f;
-        var acc: u32 = 0;
-        var i: isize = -ri;
-        while (i <= ri) : (i += 1) acc += at(src, base, step, i, last);
-        for (0..len) |x| {
-            dst[base + x * step] = @intCast((acc + d / 2) / d);
-            const xi: isize = @intCast(x);
-            acc += at(src, base, step, xi + ri + 1, last);
-            acc -= at(src, base, step, xi - ri, last);
-        }
-    };
+    const last = len - 1;
+    // Repeat the edge pixels and include the rounding bias just once.
+    var acc = @as(Sum, @as(Bytes, src[0..n].*)) * @as(Sum, @splat(r + 1)) + @as(Sum, @splat(r));
+    for (1..@min(r, last) + 1) |i| acc += @as(Bytes, src[i * step ..][0..n].*);
+    if (r > last) acc += @as(Sum, @as(Bytes, src[last * step ..][0..n].*)) * @as(Sum, @splat(@intCast(r - last)));
+    // For d <= 255, acc < 2^16. Rounding the reciprocal up adds less
+    // than 1/256 to the quotient, too little to reach the next integer
+    // (at least 1/d away). The product fits in u32 since acc/d < 255.5.
+    const reciprocal = ((1 << 24) + d - 1) / d;
+    for (0..len) |x| {
+        const mean = if (d <= 255) (acc * @as(Sum, @splat(reciprocal))) >> @splat(24) else acc / @as(Sum, @splat(d));
+        dst[x * step ..][0..n].* = @as(Bytes, @intCast(mean));
+        acc -= @as(Bytes, src[(x -| r) * step ..][0..n].*);
+        acc += @as(Bytes, src[@min(x + r + 1, last) * step ..][0..n].*);
+    }
 }
 
 test "the box widths approximate the Gaussian's variance" {
@@ -131,6 +149,21 @@ test "the box widths approximate the Gaussian's variance" {
         }
         try std.testing.expectApproxEqAbs(sigma * sigma, variance, sigma * sigma * 0.15 + 0.5);
     }
+}
+
+test "blur repeats the edges of a cropped image and ignores row padding" {
+    const gpa = std.testing.allocator;
+    // At sigma 1 only one 3 x 3 box contributes. The corner appears
+    // twice on each axis, its two neighbours once on one axis each.
+    var src: [2 * 10 * 4]u8 = @splat(0);
+    src[8 * 4] = 255;
+    src[9 * 4] = 255; // outside the crop
+    const b = try blur(gpa, &src, 40, 4, 9, 2, 1, 1);
+    defer b.deinit(gpa);
+    try std.testing.expectEqual(@as(u32, 0xff710000), b.pixels[8]);
+    try std.testing.expectEqual(@as(u32, 0xff390000), b.pixels[7]);
+    try std.testing.expectEqual(@as(u32, 0xff390000), b.pixels[17]);
+    try std.testing.expectEqual(@as(u32, 0xff1c0000), b.pixels[16]);
 }
 
 test "a flat picture stays flat up to its edges" {

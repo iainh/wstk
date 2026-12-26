@@ -12,24 +12,26 @@ const madd = image_mod.madd;
 pub fn scaleImage(image: *const Image, new_width: u32, new_height: u32) Error!*Image {
     if (new_width == image.width and new_height == image.height) return image_mod.cloneImage(image);
     const img = try Image.create(image.allocator, new_width, new_height, image.hasAlpha());
-    const ch: usize = image.channels();
     const dx: u32 = (image.width << 16) / new_width;
     const dy: u32 = (image.height << 16) / new_height;
-    var py: u32 = 0;
-    var d: usize = 0;
-    for (0..new_height) |_| {
-        var s: usize = @as(usize, image.width) * (py >> 16) * ch;
-        var ox: u32 = 0;
-        var px: u32 = 0;
-        for (0..new_width) |_| {
-            px += dx;
-            @memcpy(img.data[d..][0..ch], image.data[s..][0..ch]);
-            d += ch;
-            const t = (px - ox) >> 16;
-            ox += t << 16;
-            s += t * ch;
-        }
-        py += dy;
+    switch (image.format) {
+        inline else => |format| {
+            const Pixel = if (format == .rgba) [4]u8 else [3]u8;
+            const src = std.mem.bytesAsSlice(Pixel, image.pixels());
+            const dst = std.mem.bytesAsSlice(Pixel, img.pixels());
+            for (0..new_height) |y| {
+                const row = dst[y * new_width ..][0..new_width];
+                const sy = (y * dy) >> 16;
+                if (y > 0 and sy == ((y - 1) * dy) >> 16) {
+                    @memcpy(row, dst[(y - 1) * new_width ..][0..new_width]);
+                    continue;
+                }
+                const input = src[sy * image.width ..][0..image.width];
+                if (new_width == image.width) {
+                    @memcpy(row, input);
+                } else for (row, 0..) |*pixel, x| pixel.* = input[(x * dx) >> 16];
+            }
+        },
     }
     return img;
 }
@@ -120,7 +122,7 @@ const Contribs = struct {
 };
 
 /// The weights of the source pixels under each of `new_size` pixels, as
-/// offsets of `stride` bytes. Pixels are sampled at their centres, the
+/// offsets of `stride` pixels. Pixels are sampled at their centres, the
 /// filter is widened to cover the source pixels each output pixel spans
 /// when shrinking, and the weights are clipped to the image and made to
 /// sum to 1, so a flat colour stays the same at the edges too.
@@ -167,55 +169,57 @@ fn contributions(gpa: std.mem.Allocator, f: ScalingFilter, new_size: u32, src_si
 /// sum to 1, in floats until the end. Colour is premultiplied by alpha,
 /// so a transparent pixel's colour does not bleed into its neighbours.
 pub fn smoothScaleImage(src: *const Image, new_width: u32, new_height: u32, filter: ScalingFilter) Error!*Image {
+    const dst = try Image.create(src.allocator, new_width, new_height, src.hasAlpha());
+    errdefer dst.release();
+    switch (src.format) {
+        .rgb => try resample(3, src, dst, filter),
+        .rgba => try resample(4, src, dst, filter),
+    }
+    return dst;
+}
+
+fn resample(comptime ch: usize, src: *const Image, dst: *Image, filter: ScalingFilter) Error!void {
+    const Pixel = @Vector(ch, f32);
     const gpa = src.allocator;
-    const alpha = src.hasAlpha();
-    const ch: usize = src.channels();
     const sw: usize = src.width;
     const sh: usize = src.height;
-    const nw: usize = new_width;
-    const dst = try Image.create(gpa, new_width, new_height, alpha);
-    errdefer dst.release();
-    const pre = try gpa.alloc(f32, sw * sh * ch);
-    defer gpa.free(pre);
-    const sp = src.pixels();
-    for (0..sw * sh) |i| {
-        const a: f32 = if (alpha) @floatFromInt(sp[i * 4 + 3]) else 255;
-        for (0..3) |c| pre[i * ch + c] = @as(f32, @floatFromInt(sp[i * ch + c])) * a / 255;
-        if (alpha) pre[i * 4 + 3] = a;
-    }
-    const tmp = try gpa.alloc(f32, nw * sh * ch);
+    const nw: usize = dst.width;
+    const tmp = try gpa.alloc([ch]f32, nw * sh);
     defer gpa.free(tmp);
     {
-        const cx = try contributions(gpa, filter, new_width, src.width, ch);
+        const cx = try contributions(gpa, filter, dst.width, src.width, 1);
         defer cx.deinit(gpa);
-        for (0..sh) |k| for (0..nw) |i| {
-            var acc = [4]f32{ 0, 0, 0, 0 };
-            const row = pre[k * sw * ch ..];
-            for (cx.list[cx.start[i]..cx.start[i + 1]]) |c| {
-                for (0..ch) |j| acc[j] += row[c.pixel + j] * c.weight;
+        // Only the current source row is needed in premultiplied form.
+        const row = try gpa.alloc(Pixel, sw);
+        defer gpa.free(row);
+        const sp = std.mem.bytesAsSlice([ch]u8, src.pixels());
+        for (0..sh) |y| {
+            for (row, sp[y * sw ..][0..sw]) |*p, bytes| {
+                const v: Pixel = @floatFromInt(@as(@Vector(ch, u8), bytes));
+                p.* = if (ch == 4) v * @as(Pixel, .{ v[3], v[3], v[3], 255 }) / @as(Pixel, @splat(255)) else v;
             }
-            @memcpy(tmp[(k * nw + i) * ch ..][0..ch], acc[0..ch]);
-        };
+            for (tmp[y * nw ..][0..nw], 0..) |*p, x| {
+                var acc: Pixel = @splat(0);
+                for (cx.list[cx.start[x]..cx.start[x + 1]]) |c| acc += row[c.pixel] * @as(Pixel, @splat(c.weight));
+                p.* = acc;
+            }
+        }
     }
-    const cy = try contributions(gpa, filter, new_height, src.height, nw * ch);
+    const cy = try contributions(gpa, filter, dst.height, src.height, nw);
     defer cy.deinit(gpa);
-    const dp = dst.pixels();
-    for (0..nw) |k| for (0..new_height) |i| {
-        var acc = [4]f32{ 0, 0, 0, 0 };
-        const col = tmp[k * ch ..];
-        for (cy.list[cy.start[i]..cy.start[i + 1]]) |c| {
-            for (0..ch) |j| acc[j] += col[c.pixel + j] * c.weight;
+    const dp = std.mem.bytesAsSlice([ch]u8, dst.pixels());
+    for (0..dst.height) |y| {
+        const weights = cy.list[cy.start[y]..cy.start[y + 1]];
+        for (dp[y * nw ..][0..nw], 0..) |*p, x| {
+            var acc: Pixel = @splat(0);
+            for (weights) |c| acc += @as(Pixel, tmp[c.pixel + x]) * @as(Pixel, @splat(c.weight));
+            if (ch == 4) {
+                // Back to straight colour; none where nothing shows.
+                inline for (0..3) |j| p[j] = if (acc[3] >= 0.5) toByte(acc[j] * 255 / acc[3]) else 0;
+                p[3] = toByte(acc[3]);
+            } else inline for (0..3) |j| p[j] = toByte(acc[j]);
         }
-        const d = (i * nw + k) * ch;
-        if (!alpha) {
-            for (0..3) |j| dp[d + j] = toByte(acc[j]);
-            continue;
-        }
-        // Back to straight colour; none where nothing shows.
-        for (0..3) |j| dp[d + j] = if (acc[3] >= 0.5) toByte(acc[j] * 255 / acc[3]) else 0;
-        dp[d + 3] = toByte(acc[3]);
-    };
-    return dst;
+    }
 }
 
 inline fn toByte(v: f32) u8 {
