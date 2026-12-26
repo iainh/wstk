@@ -215,6 +215,14 @@ fn genericLine(image: *Image, x0_in: i32, y0_in: i32, x1_in: i32, y1_in: i32, co
     var i: i32 = 0;
     if (color.alpha == 255 or op == .copy) {
         const ch: i32 = @intCast(image.channels());
+        // Horizontal lines include every row of ROperateRectangle. Like
+        // the loop below, even .copy writes opaque pixels here.
+        if (y0 == y1) {
+            if (last < 0) return;
+            const start: usize = @intCast(@min(ofs, ofs + last * uofs) * ch);
+            const len: usize = @intCast((last + 1) * ch);
+            return image_mod.fillPixels(image.data[start..][0..len], image.format, .rgb(color.red, color.green, color.blue));
+        }
         while (i <= last) : (i += 1) {
             const p = image.data[@intCast(ofs * ch)..];
             p[0] = color.red;
@@ -293,13 +301,13 @@ pub fn drawLines(image: *Image, points: []const Point, mode: CoordinatesMode, co
 
 /// ROperateRectangle: one horizontal line per row.
 pub fn operateRectangle(image: *Image, op: PixelOperation, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) void {
-    var y = y0;
-    while (y <= y1) : (y += 1) genericLine(image, x0, y, x1, y, color, op, false);
+    var y = @max(y0, 0);
+    while (y <= y1 and y < image.height) : (y += 1) genericLine(image, x0, y, x1, y, color, op, false);
 }
 
 /// RDrawSegments.
 pub fn drawSegments(image: *Image, segs: []const Segment, color: Color) void {
-    for (segs) |s| genericLine(image, s.x1, s.y1, s.x2, s.y2, color, .normal, false);
+    operateSegments(image, .normal, segs, color);
 }
 
 /// ROperateSegments.

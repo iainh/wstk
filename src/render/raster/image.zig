@@ -476,13 +476,13 @@ pub fn makeCenteredImage(image: *const Image, width: u32, height: u32, color: Co
 
 /// RFillImage.
 pub fn fillImage(image: *Image, color: Color) void {
-    const n: usize = @as(usize, image.width) * image.height;
-    if (image.hasAlpha()) {
-        const px = [4]u8{ color.red, color.green, color.blue, color.alpha };
-        for (0..n) |i| image.data[i * 4 ..][0..4].* = px;
-    } else {
-        const px = [3]u8{ color.red, color.green, color.blue };
-        for (0..n) |i| image.data[i * 3 ..][0..3].* = px;
+    fillPixels(image.pixels(), image.format, color);
+}
+
+pub fn fillPixels(bytes: []u8, format: Format, color: Color) void {
+    switch (format) {
+        .rgba => @memset(std.mem.bytesAsSlice(u32, bytes), @bitCast([4]u8{ color.red, color.green, color.blue, color.alpha })),
+        .rgb => @memset(std.mem.bytesAsSlice([3]u8, bytes), .{ color.red, color.green, color.blue }),
     }
 }
 

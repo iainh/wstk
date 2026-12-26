@@ -13,7 +13,8 @@ const Allocator = std.mem.Allocator;
 pub const Rgb = @import("Color.zig");
 pub const Rect = @import("Rect.zig");
 pub const Point = @import("Point.zig");
-const Image = @import("raster/image.zig").Image;
+const raster_image = @import("raster/image.zig");
+const Image = raster_image.Image;
 const ImageCache = @import("raster/cache.zig");
 const raster_scale = @import("raster/scale.zig");
 const Tiles = @import("Tiles.zig");
@@ -595,13 +596,17 @@ pub const Canvas = struct {
         if (x0 >= x1 or y0 >= y1) return;
         if (cv.tiled("fill", .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 }, col, fillDevice, .{ x0, y0, x1, y1, col })) return;
         const n: usize = @intCast(x1 - x0);
-        const stride: usize = cv.width * 4;
         const first = (@as(usize, @intCast(y0)) * cv.width + @as(usize, @intCast(x0))) * 4;
+        raster_image.fillPixels(cv.pixels[first..][0 .. n * 4], .rgba, .rgb(col.r, col.g, col.b));
+        cv.repeatRow(first, n, y1 - y0);
+    }
+
+    fn repeatRow(cv: Canvas, first: usize, n: usize, height: i32) void {
+        const stride: usize = cv.width * 4;
         const row = cv.pixels[first..][0 .. n * 4];
-        for (0..n) |i| row[i * 4 ..][0..4].* = .{ col.r, col.g, col.b, 0xff };
         var o = first + stride;
-        var y = y0 + 1;
-        while (y < y1) : (y += 1) {
+        var y: i32 = 1;
+        while (y < height) : (y += 1) {
             @memcpy(cv.pixels[o..][0 .. n * 4], row);
             o += stride;
         }
@@ -688,15 +693,30 @@ pub const Canvas = struct {
     pub fn gradient(cv: Canvas, r: Rect, top: Rgb, bottom: Rgb, along: Axis) void {
         if (r.w <= 0 or r.h <= 0) return;
         const d = cv.deviceRect(r);
-        const across = along == .horizontal;
-        const n = if (across) d.x1 - d.x0 else d.y1 - d.y0;
-        var i: i32 = 0;
-        while (i < n) : (i += 1) {
-            const col = Rgb.mix(top, bottom, i, @max(n - 1, 1));
-            if (across)
-                cv.fillDevice(d.x0 + i, d.y0, d.x0 + i + 1, d.y1, col)
-            else
-                cv.fillDevice(d.x0, d.y0 + i, d.x1, d.y0 + i + 1, col);
+        const b = cv.drawable();
+        const x0 = @max(d.x0, b.x0);
+        const x1 = @min(d.x1, b.x1);
+        const y0 = @max(d.y0, b.y0);
+        const y1 = @min(d.y1, b.y1);
+        if (x0 >= x1 or y0 >= y1) return;
+        // Clip the writes, but keep the full ramp for both colour and tile hashes.
+        if (cv.tiled("gradient", .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 }, .{ d, top, bottom, along }, gradient, .{ r, top, bottom, along })) return;
+        const n: usize = @intCast(x1 - x0);
+        var off = (@as(usize, @intCast(y0)) * cv.width + @as(usize, @intCast(x0))) * 4;
+        if (along == .horizontal) {
+            const row = std.mem.bytesAsSlice([4]u8, cv.pixels[off..][0 .. n * 4]);
+            for (row, 0..) |*pixel, i| {
+                const col = Rgb.mix(top, bottom, x0 - d.x0 + @as(i32, @intCast(i)), @max(d.x1 - d.x0 - 1, 1));
+                pixel.* = .{ col.r, col.g, col.b, 0xff };
+            }
+            cv.repeatRow(off, n, y1 - y0);
+        } else {
+            var y = y0;
+            while (y < y1) : (y += 1) {
+                const col = Rgb.mix(top, bottom, y - d.y0, @max(d.y1 - d.y0 - 1, 1));
+                raster_image.fillPixels(cv.pixels[off..][0 .. n * 4], .rgba, .rgb(col.r, col.g, col.b));
+                off += cv.width * 4;
+            }
         }
     }
 
@@ -816,6 +836,24 @@ pub const Canvas = struct {
         }
     }
 };
+
+test "clipping a gradient keeps its place in the full ramp" {
+    var px: [7 * 5 * 4]u8 = undefined;
+    const cv: Canvas = .{ .width = 7, .height = 5, .pixels = &px };
+    const v = cv.view(.{ .x = 2, .y = 1, .w = 4, .h = 3 });
+    for ([_]Canvas.Axis{ .horizontal, .vertical }) |axis| {
+        @memset(&px, 0);
+        v.gradient(.{ .x = -2, .y = -1, .w = 7, .h = 5 }, .hex(0xf00000), .hex(0x000078), axis);
+        for (0..5) |y| for (0..7) |x| {
+            const step: u8 = @intCast(if (axis == .horizontal) x * 20 else y * 30);
+            const expected: [4]u8 = if (x >= 2 and x < 6 and y >= 1 and y < 4)
+                .{ 240 - step * 2, 0, step, 255 }
+            else
+                @splat(0);
+            try std.testing.expectEqual(expected, px[(y * 7 + x) * 4 ..][0..4].*);
+        };
+    }
+}
 
 test "an image drawn in runs is what it is drawn one column at a time" {
     const gpa = std.testing.allocator;

@@ -30,10 +30,6 @@ fn isOneOf(option: []const u8, list: []const []const u8) bool {
     return false;
 }
 
-fn isAnyOf(t: ?[]const u8, list: []const []const u8) bool {
-    return isOneOf(t orelse return false, list);
-}
-
 /// "PREFIX/FILE" in place of item `index` of `texture`.
 fn prefixItem(ctx: *Ctx, texture: *PropList, index: usize, prefix: []const u8) !void {
     // sprintf("%s/%s") prints a missing string as "(null)".
