@@ -1202,7 +1202,7 @@ pub const Scroll = struct {
     /// The whole view, its scroller included.
     rect: Rect,
     /// Where to lay the contents out: as tall as they asked for, moved up
-    /// by the scroll position, in the view's part left of the scroller.
+    /// by the scroll position, in the view's part right of the scroller.
     /// The view's own rect when the contents fit.
     content: Rect,
     top: *usize,
@@ -1294,14 +1294,14 @@ fn wheelStep(page: i32) i32 {
     return @intFromFloat(@round(std.math.pow(f32, @floatFromInt(@max(1, page)), 2.0 / 3.0)));
 }
 
-/// Where a scrolling view's contents show: left of its scroller, a
-/// little apart from it.
+/// Where a scrolling view's contents show: right of its scroller, a
+/// little apart from it, as NeXTSTEP puts a scroller at a view's left.
 fn scrollView(r: Rect) Rect {
-    return .{ .x = r.x, .y = r.y, .w = r.w - scroller_width - 4, .h = r.h };
+    return .{ .x = r.x + scroller_width + 4, .y = r.y, .w = r.w - scroller_width - 4, .h = r.h };
 }
 
 /// Ends the view `s`: the wheel over it scrolls it when its contents did
-/// not take the turn, and its scroller is drawn at its right.
+/// not take the turn, and its scroller is drawn at its left.
 pub fn endScroll(ui: *Context, s: Scroll) void {
     ui.giveBack(s.held);
     if (s.scrolls()) {
@@ -1312,7 +1312,7 @@ pub fn endScroll(ui: *Context, s: Scroll) void {
             ui.event = .none;
             ui.changed = true;
         }
-        const sr: Rect = .{ .x = s.rect.x + s.rect.w - scroller_width, .y = s.rect.y, .w = scroller_width, .h = s.rect.h };
+        const sr: Rect = .{ .x = s.rect.x, .y = s.rect.y, .w = scroller_width, .h = s.rect.h };
         ui.scroller(s.id, sr, s.top, .{ .visible = s.visible, .total = s.total, .rounded = true });
     }
 }
@@ -1826,8 +1826,9 @@ test "a press on a scroll view's own scroller steps it" {
     var ui = try Context.init(gpa, &lib, .{});
     defer ui.deinit();
     const r: Rect = .{ .x = 10, .y = 20, .w = 200, .h = 100 };
-    // The scroller's lower arrow, outside the view its contents show in.
-    const arrow: Point = .{ .x = r.x + r.w - 9, .y = r.y + r.h - 5 };
+    // A scroll view's lower arrow, at its left, outside the part its
+    // contents show in.
+    const arrow: Point = .{ .x = r.x + 9, .y = r.y + r.h - 5 };
     const press: Event = .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } };
     var top: usize = 0;
     ui.pointer = arrow;
@@ -1836,9 +1837,10 @@ test "a press on a scroll view's own scroller steps it" {
     ui.endScroll(s);
     try std.testing.expectEqual(@as(usize, 1), top);
 
-    // A rows view's arrow steps a row.
+    // A rows view's arrow, at its right, steps a row.
     var view: RowView = .init(10);
     defer view.deinit(gpa);
+    ui.pointer = .{ .x = r.x + r.w - 9, .y = arrow.y };
     ui.begin(press, null);
     var rs = try ui.beginRows(Id.of("r", 0), r, 100, &view, fixedRows(37));
     while (rs.next()) |_| {}
