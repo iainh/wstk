@@ -416,6 +416,11 @@ pub const Canvas = struct {
         const edge_px = [4]u8{ o.edge.r, o.edge.g, o.edge.b, 0xff };
         const ramp: Ramp = .{ .rgb0 = o.fill, .rgb1 = o.fill_bottom orelse o.fill, .s0 = cy - hy, .s1 = cy + hy };
         if (cv.tiled("box", .{ .x0 = px0, .y0 = py0, .x1 = px1, .y1 = py1 }, .{ x0, y0, x1, y1, o }, box, .{ x0, y0, x1, y1, o })) return;
+        // Beyond both rounded ends and the side strokes, coverage depends
+        // only on y. Leave a pixel for antialiasing at each end.
+        const inset = @min(hx, @max(r, ew) + 1);
+        const left = @max(px0, @as(i32, @intFromFloat(@ceil(cx - hx + inset))));
+        const right = @min(px1, @as(i32, @intFromFloat(@floor(cx + hx - inset))));
         var py = py0;
         while (py < py1) : (py += 1) {
             if (o.fill_bottom != null) {
@@ -424,22 +429,34 @@ pub const Canvas = struct {
             }
             const qy = @abs(@as(f32, @floatFromInt(py)) + 0.5 - cy) - (hy - r);
             var px = px0;
-            while (px < px1) : (px += 1) {
+            while (px < px1) {
+                const start = px;
+                px = if (px == left and left < right) right else px + 1;
                 // The pixel centre's distance outside the rounded
                 // rectangle, negative inside it.
-                const qx = @abs(@as(f32, @floatFromInt(px)) + 0.5 - cx) - (hx - r);
+                const qx = @abs(@as(f32, @floatFromInt(start)) + 0.5 - cx) - (hx - r);
                 const ox = @max(qx, 0);
                 const oy = @max(qy, 0);
                 const d = @sqrt(ox * ox + oy * oy) + @min(@max(qx, qy), 0) - r;
                 const outer = std.math.clamp(0.5 - d, 0, 1);
                 if (outer == 0) continue;
                 const inner = std.math.clamp(0.5 - (d + ew), 0, 1);
-                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(px))) * 4;
-                const dst = cv.pixels[off..][0..4];
-                if (o.fill_alpha > 0 and inner > 0) over(dst, fill_px, @splat(@intFromFloat(@round(inner * @as(f32, @floatFromInt(o.fill_alpha))))));
-                if (outer > inner) over(dst, edge_px, @splat(@intFromFloat(@round((outer - inner) * 255))));
+                const off = (@as(usize, @intCast(py)) * cv.width + @as(usize, @intCast(start))) * 4;
+                const span = cv.pixels[off..][0..@intCast((px - start) * 4)];
+                if (o.fill_alpha > 0 and inner > 0) blendSpan(span, fill_px, @intFromFloat(@round(inner * @as(f32, @floatFromInt(o.fill_alpha)))));
+                if (outer > inner) blendSpan(span, edge_px, @intFromFloat(@round((outer - inner) * 255)));
             }
         }
+    }
+
+    fn blendSpan(dst: []u8, colour: [4]u8, alpha: u8) void {
+        if (alpha == 0) return;
+        if (dst.len == 4) return over(dst[0..4], colour, @splat(alpha));
+        if (alpha == 255) return @memset(std.mem.bytesAsSlice(u32, dst), @bitCast(colour));
+        const src: @Vector(64, u8) = @bitCast(@as([16][4]u8, @splat(colour)));
+        var i: usize = 0;
+        while (i + 64 <= dst.len) : (i += 64) overMasked(64, dst[i..][0..64], src, 255, @splat(alpha));
+        while (i < dst.len) : (i += 4) over(dst[i..][0..4], colour, @splat(alpha));
     }
 
     /// How `corner` rounds a box's corner.
@@ -760,26 +777,21 @@ pub const Canvas = struct {
 
     /// Draws a row of an image with `ch` channels over `dst`, 16 pixels at a time.
     fn imageRow(dst: []u8, src: []const u8, ch: usize) void {
+        if (ch == 3) return raster_image.opaqueRow(dst, src, 3);
         const V = @Vector(64, u8);
-        const from_rgb, const alpha: V, const spread = comptime blk: {
-            var m: [64]i32 = undefined;
+        const alpha: V, const spread = comptime blk: {
             var a: [64]u8 = @splat(0);
             var s: [64]i32 = undefined;
             for (0..16) |k| {
-                m[k * 4 ..][0..4].* = .{ k * 3, k * 3 + 1, k * 3 + 2, 0 };
                 a[k * 4 + 3] = 0xff;
                 s[k * 4 ..][0..4].* = @splat(k * 4 + 3);
             }
-            break :blk .{ m, a, s };
+            break :blk .{ a, s };
         };
         const n = dst.len / 4;
         var i: usize = 0;
         while (i + 16 <= n) : (i += 16) {
             const d = dst[i * 4 ..][0..64];
-            if (ch == 3) {
-                d.* = @shuffle(u8, @as(@Vector(48, u8), src[i * 3 ..][0..48].*), undefined, from_rgb) | alpha;
-                continue;
-            }
             const v: V = src[i * 4 ..][0..64].*;
             const opacity = v & alpha;
             if (@reduce(.And, opacity == alpha)) {
@@ -790,9 +802,9 @@ pub const Canvas = struct {
             }
         }
         while (i < n) : (i += 1) {
-            const s = src[i * ch ..];
+            const s = src[i * 4 ..];
             const d = dst[i * 4 ..][0..4];
-            const al = if (ch == 4) s[3] else 0xff;
+            const al = s[3];
             if (al == 0xff) d.* = .{ s[0], s[1], s[2], 0xff } else if (al != 0) over(d, .{ s[0], s[1], s[2], 0xff }, @splat(al));
         }
     }
@@ -885,7 +897,29 @@ test "an image drawn in runs is what it is drawn one column at a time" {
         try std.testing.expectEqualSlices(u8, &columns, &runs);
         // Its fourth pixel is the canvas's first.
         try std.testing.expectEqualSlices(u8, img.pixels()[3 * img.channels() ..][0..3], runs[0..3]);
+
+        // A texture copy ignores source alpha, including in the last short run.
+        raster_image.toCanvas(img, &runs, w, h, -3, 0);
+        for (0..h) |y| for (0..w - 3) |x| {
+            const s = img.pixels()[(y * w + x + 3) * img.channels() ..];
+            try std.testing.expectEqual([4]u8{ s[0], s[1], s[2], 255 }, runs[(y * w + x) * 4 ..][0..4].*);
+        };
     }
+}
+
+test "a translucent gradient box matches its clipped columns at fractional scale" {
+    var whole: [87 * 25 * 4]u8 = undefined;
+    for (&whole, 0..) |*v, i| v.* = backdrop(i);
+    var parts = whole;
+    var cv: Canvas = .{ .width = 87, .height = 25, .pixels = &whole, .scale = 1.5 };
+    const style: Canvas.Box = .{ .radius = 4, .fill = .hex(0x3748cb), .fill_bottom = .gray(37), .fill_alpha = 91, .edge = .gray(201), .edge_width = 1.25 };
+    cv.box(-2, 0.25, 56, 16, style);
+    cv.pixels = &parts;
+    for (0..87) |x| {
+        cv.part = .{ .x0 = @intCast(x), .x1 = @intCast(x + 1), .y0 = 0, .y1 = 25 };
+        cv.box(-2, 0.25, 56, 16, style);
+    }
+    try std.testing.expectEqualSlices(u8, &parts, &whole);
 }
 
 test "a box fills see-through inside an edge, and its round corners leave the corner pixels" {

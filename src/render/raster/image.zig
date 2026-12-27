@@ -535,16 +535,36 @@ pub fn toCanvas(image: *const Image, pixels: []u8, canvas_width: u32, canvas_hei
     const y0 = @max(y, 0);
     const y1 = @min(y + @as(i32, @intCast(image.height)), chh);
     if (x0 >= x1 or y0 >= y1) return;
+    const n: usize = @intCast(x1 - x0);
     var cy = y0;
     while (cy < y1) : (cy += 1) {
-        var cx = x0;
-        var s: usize = (@as(usize, @intCast(cy - y)) * image.width + @as(usize, @intCast(x0 - x))) * ch;
-        var d: usize = (@as(usize, @intCast(cy)) * canvas_width + @as(usize, @intCast(x0))) * 4;
-        while (cx < x1) : (cx += 1) {
-            pixels[d..][0..4].* = .{ image.data[s], image.data[s + 1], image.data[s + 2], 0xff };
-            s += ch;
-            d += 4;
+        const s = (@as(usize, @intCast(cy - y)) * image.width + @as(usize, @intCast(x0 - x))) * ch;
+        const d = (@as(usize, @intCast(cy)) * canvas_width + @as(usize, @intCast(x0))) * 4;
+        opaqueRow(pixels[d..][0 .. n * 4], image.data[s..][0 .. n * ch], ch);
+    }
+}
+
+/// Expand packed RGB or replace RGBA's alpha, 16 pixels at a time.
+pub fn opaqueRow(dst: []u8, src: []const u8, ch: usize) void {
+    const V = @Vector(64, u8);
+    const from_rgb, const alpha: V = comptime blk: {
+        var m: [64]i32 = undefined;
+        var a: [64]u8 = @splat(0);
+        for (0..16) |k| {
+            m[k * 4 ..][0..4].* = .{ k * 3, k * 3 + 1, k * 3 + 2, 0 };
+            a[k * 4 + 3] = 0xff;
         }
+        break :blk .{ m, a };
+    };
+    const n = dst.len / 4;
+    var i: usize = 0;
+    while (i + 16 <= n) : (i += 16) {
+        const v: V = if (ch == 4) src[i * 4 ..][0..64].* else @shuffle(u8, @as(@Vector(48, u8), src[i * 3 ..][0..48].*), undefined, from_rgb);
+        dst[i * 4 ..][0..64].* = v | alpha;
+    }
+    while (i < n) : (i += 1) {
+        const s = src[i * ch ..];
+        dst[i * 4 ..][0..4].* = .{ s[0], s[1], s[2], 255 };
     }
 }
 
