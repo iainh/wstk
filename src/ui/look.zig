@@ -142,10 +142,12 @@ pub const FieldState = struct {
 pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldState) void {
     const t = field;
     const scaled = cv.scale != 1;
-    const v = cv.view(t.rect);
+    const box = cv.view(t.rect);
     const w = t.rect.w;
     const h = t.rect.h;
-    const corners = wings.Corners.save(v, 0, 0, w, h);
+    const ring = st.enabled and st.focused;
+    const v = if (ring) box.within(.{ .x = 2, .y = 2, .w = w - 4, .h = h - 4 }) else box;
+    const corners = if (!ring) wings.Corners.save(v, 0, 0, w, h) else null;
     if (st.enabled) wings.fill(v, 0, 0, w, h, pal.white);
     var buf: [256]u8 = undefined;
     const visible = t.shown(t.view_position, t.text.items.len, &buf);
@@ -154,7 +156,7 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldSt
     if (!st.enabled) {
         if (visible.len > 0) wings.drawString(v, t.font, pal.disabled, tx, ty, visible);
         v.outline(.{ .w = w, .h = h }, pal.shade);
-        return corners.round(v, pal.shade);
+        return corners.?.round(v, pal.shade);
     }
     // The selection's background, from the view's start at most, under
     // the text, which is drawn once over it. Glyphs start where a fill
@@ -171,8 +173,8 @@ pub fn textField(cv: Canvas, pal: *const Palette, field: *TextField, st: FieldSt
         // Clear of the cursor.
         wings.drawString(f, t.font, pal.secondary, if (st.focused) tx + 5 else tx, ty, s);
     };
-    wings.well(v, pal, 0, 0, w, h, st.focused);
-    corners.round(v, if (st.focused) pal.focus else pal.outline);
+    wings.well(box, pal, 0, 0, w, h, st.focused);
+    if (corners) |k| k.round(v, pal.outline);
     if (st.focused and st.cursor_on) if (scaled) {
         // A line in black, where the glyphs before it end.
         const cx = t.widthFrom(t.view_position, t.cursor) + tx;

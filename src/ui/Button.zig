@@ -107,10 +107,11 @@ pub fn paint(b: *const Button, fonts: *const Fonts, pal: *const Palette, cv: Can
             const ringed = st.default and st.enabled;
             const inset: i32 = if (ringed) 2 else 0;
             if (ringed) {
-                const ring = Corners.save(v, 0, 0, w, h);
-                rectangle(v, 0, 0, w - 1, h - 1, pal.focus);
-                rectangle(v, 1, 1, w - 3, h - 3, pal.gray);
-                ring.round(v, pal.focus);
+                v.box(0, 0, @floatFromInt(w), @floatFromInt(h), .{
+                    .radius = 5,
+                    .edge = pal.focus,
+                    .fill = pal.gray,
+                });
             }
             buttonFace(v, pal, inset, inset, w - 2 * inset, h - 2 * inset, if (!st.enabled) .disabled else if (st.pressed) .pushed else .normal);
             // A label too long for a button one line high ends in an

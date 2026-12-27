@@ -164,7 +164,7 @@ window_height: ?i32 = null,
 /// and where the press was.
 active: ?Id = null,
 press: Point = .{},
-/// The text field with the keyboard.
+/// The widget with the keyboard.
 focus: ?Id = null,
 /// The button whose pop-up menu is open: it shows pushed until the menu
 /// closes, which clears it (see menu.zig).
@@ -349,7 +349,7 @@ pub fn canvas(ui: *const Context) font.Canvas {
     return ui.surface.?.canvas;
 }
 
-/// Whether the text field `id` has the keyboard.
+/// Whether the widget `id` has the keyboard.
 pub fn focused(ui: *const Context, id: Id) bool {
     return ui.focus == id;
 }
@@ -426,8 +426,8 @@ pub fn begin(ui: *Context, event: Event, surface: ?Surface) void {
         .none => {},
     };
     if (ui.event == .press) {
-        // A press outside the focused field takes its focus away; the
-        // field the press is on takes it back in the same pass.
+        // The widget under the press can take focus in the same pass.
+        if (ui.focus != null) ui.changed = true;
         ui.focus_at_press = ui.focus;
         ui.focus = null;
     }
@@ -752,7 +752,11 @@ pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) A
             changed = true;
         }
     };
-    if (enabled and items.len > 0 and ui.pressOn(id, r)) {
+    const available = enabled and items.len > 0;
+    if (!available and !ui.measuring and ui.focus == id) ui.focus = null;
+    const space = ui.focus == id and ui.event == .key and ui.event.key.key == .char and
+        ui.event.key.key.char == ' ' and !ui.event.key.mods.ctrl and !ui.event.key.mods.alt and !ui.event.key.mods.super;
+    if (available and (ui.pressOn(id, r) or space)) {
         // The menu opens with the selected item over the button.
         const sel = @min(selected.*, items.len - 1);
         var m: Menu = .{
@@ -771,10 +775,16 @@ pub fn popUp(ui: *Context, id: Id, r: Rect, selected: *usize, o: PopUpOptions) A
         for (items) |s| m.items.appendAssumeCapacity(try ui.gpa.dupe(u8, s));
         if (ui.menu) |*old| old.deinit(ui.gpa);
         ui.menu = m;
+        ui.focus = id;
+        ui.event = .none;
+        ui.changed = true;
     }
     if (ui.painting()) {
         const choice = if (items.len > 0) items[@min(selected.*, items.len - 1)] else null;
-        look.popUp(ui.canvas(), &ui.theme, r, .{ .enabled = enabled }, choice);
+        const cv = ui.canvas();
+        const ring = ui.focus == id;
+        look.popUp(if (ring) cv.within(r.inset(2)) else cv, &ui.theme, r, .{ .enabled = enabled }, choice);
+        if (ring) look.well(cv, &ui.theme.palette, r, true);
     }
     return changed;
 }
@@ -997,12 +1007,30 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
     const sw: i32 = if (scrolls) scroller_width - 1 else 0;
     const inner = r.inset(2).cutLeft(sw);
     const max_top = count -| visible;
-    // The box's corners, rounded once its rows and scroller are drawn.
-    const corners: ?wings.Corners = if (ui.painting() and !o.square) wings.Corners.save(ui.canvas(), r.x, r.y, r.w, r.h) else null;
-    defer if (corners) |k| k.round(ui.canvas(), ui.theme.palette.outline);
+    const pressed = ui.pressOn(id, inner);
+    // With no keyboard owner, the first arrow still targets the list
+    // under the pointer. Further arrows follow its focus.
+    const arrow = ui.event == .key and (ui.event.key.key == .up or ui.event.key.key == .down);
+    if (pressed or (arrow and count > 0 and ui.focus == null and r.contains(ui.pointer))) ui.focus = id;
+    // Keep the scroller and selection inside the stroke, then draw it
+    // over their corners. Tables under a header keep their square ends.
+    const outer = if (ui.painting() and ui.focus == id) ui.canvas() else null;
+    const corners = if (ui.painting() and outer == null and !o.square) wings.Corners.save(ui.canvas(), r.x, r.y, r.w, r.h) else null;
+    defer if (outer) |cv| {
+        ui.surface.?.canvas = cv;
+        if (o.square) {
+            cv.view(r).box(0, 0, @floatFromInt(r.w), @floatFromInt(r.h), .{
+                .edge = ui.theme.palette.focus,
+                .edge_width = 2,
+                .fill = ui.theme.palette.white,
+                .fill_alpha = 0,
+            });
+        } else look.well(cv, &ui.theme.palette, r, true);
+    } else if (corners) |k| k.round(ui.canvas(), ui.theme.palette.outline);
     if (ui.painting()) {
+        if (outer) |cv| ui.surface.?.canvas = cv.within(r.inset(2));
         ui.fill(r, ui.theme.palette.white);
-        wings.well(ui.canvas(), &ui.theme.palette, r.x, r.y, r.w, r.h, false);
+        if (outer == null) look.well(ui.canvas(), &ui.theme.palette, r, false);
     }
     if (scrolls) {
         // On the list's outline, sharing it.
@@ -1016,7 +1044,7 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
         ui.changed = true;
     }
     st.top = @min(st.top, max_top);
-    if (ui.pressOn(id, inner)) {
+    if (pressed) {
         const row = st.top + @as(usize, @intCast(@divTrunc(ui.pointer.y - inner.y, row_h)));
         if (row < count) {
             st.selected = row;
@@ -1025,17 +1053,15 @@ pub fn list(ui: *Context, id: Id, r: Rect, count: usize, st: *ListState, rows: a
         }
     }
     _ = ui.releaseOf(id);
-    if (ui.focus == null and ui.event == .key) {
-        // Arrow keys move the selection of the list under the pointer.
+    if (arrow and ui.focus == id and count > 0) {
         const k = ui.event.key;
-        if (r.contains(ui.pointer) and count > 0 and (k.key == .up or k.key == .down)) {
-            const cur = st.selected orelse 0;
-            st.selected = if (k.key == .down) @min(cur + 1, count - 1) else cur -| 1;
-            if (st.selected.? < st.top) st.top = st.selected.?;
-            if (st.selected.? >= st.top + visible) st.top = st.selected.? + 1 - visible;
-            res.clicked = true;
-            ui.event = .none;
-        }
+        const cur = st.selected orelse 0;
+        st.selected = if (k.key == .down) @min(cur + 1, count - 1) else cur -| 1;
+        if (st.selected.? < st.top) st.top = st.selected.?;
+        if (st.selected.? >= st.top + visible) st.top = st.selected.? + 1 - visible;
+        res.clicked = true;
+        ui.event = .none;
+        ui.changed = true;
     }
     if (ui.painting()) {
         var i = st.top;
@@ -1650,14 +1676,11 @@ pub fn colorWell(ui: *Context, id: Id, r: Rect, col: Rgb, o: ColorWellOptions) b
         const cvs = ui.canvas();
         const pal = ui.theme.palette;
         const down = ui.active == id and r.contains(ui.pointer);
-        // Rounded as a button is, its ring too.
-        const corners = wings.Corners.save(cvs, r.x, r.y, r.w, r.h);
-        wings.controlFace(cvs, &pal, r.x, r.y, r.w, r.h, if (down) .pushed else .normal, .vertical);
+        const face: wings.Face = if (down) .pushed else .normal;
         if (selected) {
-            wings.rectangle(cvs, r.x, r.y, r.w - 1, r.h - 1, pal.focus);
-            wings.rectangle(cvs, r.x + 1, r.y + 1, r.w - 3, r.h - 3, pal.focus);
-        }
-        corners.round(cvs, if (selected) pal.focus else if (down) pal.face_pushed.edge else pal.face.edge);
+            wings.controlFace(cvs.within(r.inset(2)), &pal, r.x, r.y, r.w, r.h, face, .vertical);
+            look.well(cvs, &pal, r, true);
+        } else wings.buttonFace(cvs, &pal, r.x, r.y, r.w, r.h, face);
         const swatch = r.inset(5);
         wings.fill(cvs, swatch.x, swatch.y, swatch.w, swatch.h, col);
         wings.rectangle(cvs, swatch.x, swatch.y, swatch.w - 1, swatch.h - 1, pal.outline);
@@ -1681,6 +1704,50 @@ pub fn dragging(ui: *const Context, id: Id) bool {
 /// Whether `id`'s capture ends in this pass; takes the release.
 pub fn released(ui: *Context, id: Id) bool {
     return ui.releaseOf(id);
+}
+
+test "keyboard focus follows a list click and returns to a pop-up after its menu closes" {
+    const gpa = std.testing.allocator;
+    var lib = font.Library.init(gpa, .{ .system_config_only = true }) catch return error.SkipZigTest;
+    defer lib.deinit();
+    var ui = try Context.init(gpa, &lib, .{});
+    defer ui.deinit();
+    const rows = struct {
+        pub fn drawRow(_: *Context, _: Row) void {}
+    };
+    const r: Rect = .{ .w = 80, .h = 70 };
+    const l: Id = .of("list", 0);
+    const p: Id = .of("popup", 0);
+    const press: Event = .{ .press = .{ .button = c.BTN_LEFT, .time = 0 } };
+    var st: ListState = .{};
+    ui.pointer = .{ .x = 40, .y = 8 };
+    ui.begin(press, null);
+    _ = ui.list(l, r, 3, &st, rows, .{ .row_height = 20 });
+    ui.pointer.y = 90;
+    ui.begin(.{ .release = c.BTN_LEFT }, null);
+    _ = ui.list(l, r, 3, &st, rows, .{});
+    ui.begin(.{ .key = .{ .key = .down } }, null);
+    _ = ui.list(l, r, 3, &st, rows, .{});
+    try std.testing.expect(ui.focused(l));
+    try std.testing.expectEqual(@as(?usize, 1), st.selected);
+
+    const popup_rect: Rect = .{ .y = 80, .w = 80, .h = 24 };
+    const opts: PopUpOptions = .{ .items = &.{ "Blue", "Green" } };
+    var choice: usize = 0;
+    ui.begin(press, null);
+    _ = try ui.popUp(p, popup_rect, &choice, opts);
+    ui.begin(.{ .release = c.BTN_LEFT }, null);
+    _ = try ui.popUp(p, popup_rect, &choice, opts);
+    try std.testing.expect(ui.focused(p) and ui.menu == null);
+    ui.begin(.{ .key = .{ .key = .{ .char = ' ' } } }, null);
+    _ = try ui.popUp(p, popup_rect, &choice, opts);
+    ui.begin(.{ .key = .{ .key = .down } }, null);
+    ui.begin(.{ .key = .{ .key = .enter } }, null);
+    try std.testing.expect(try ui.popUp(p, popup_rect, &choice, opts));
+    try std.testing.expectEqual(@as(usize, 1), choice);
+    ui.begin(.none, null);
+    _ = try ui.popUp(p, popup_rect, &choice, .{ .items = opts.items, .enabled = false });
+    try std.testing.expect(ui.focus == null);
 }
 
 test "a list row's picture reaches the window at the row, inside it" {

@@ -218,20 +218,33 @@ test "a box drawn through a clip that cuts its rounded corners is the box drawn 
 /// ring in place of both.
 pub fn well(cv: Canvas, pal: *const Palette, x: i32, y: i32, w: i32, h: i32, focused: bool) void {
     if (focused) {
-        // A ring two lines thick, as one band: two one-pixel rectangles
-        // leave a gap where a logical pixel covers two device pixels.
-        const d = cv.deviceRect(.{ .x = x, .y = y, .w = w, .h = h });
-        const t = 2 * cv.hairline();
-        const col = pal.focus;
-        cv.fillDevice(d.x0, d.y0, d.x1, d.y0 + t, col);
-        cv.fillDevice(d.x0, d.y1 - t, d.x1, d.y1, col);
-        cv.fillDevice(d.x0, d.y0, d.x0 + t, d.y1, col);
-        cv.fillDevice(d.x1 - t, d.y0, d.x1, d.y1, col);
-        return;
+        // One stroke keeps the inner and outer curves concentric, even
+        // when two logical pixels span three device pixels.
+        return cv.view(.{ .x = x, .y = y, .w = w, .h = h }).box(0, 0, @floatFromInt(w), @floatFromInt(h), .{
+            .radius = 5,
+            .edge = pal.focus,
+            .edge_width = 2,
+            .fill = pal.white,
+            .fill_alpha = 0,
+        });
     }
     rectangle(cv, x, y, w - 1, h - 1, pal.outline);
     line(cv, x + 1, y + 1, x + w - 2, y + 1, pal.well_shadow);
     line(cv, x + 1, y + 1, x + 1, y + h - 2, pal.well_shadow);
+}
+
+test "a focus ring at 1.5x covers three pixels and rounds both edges" {
+    var px: [30 * 24 * 4]u8 = @splat(0xff);
+    const cv: Canvas = .{ .width = 30, .height = 24, .pixels = &px };
+    var scaled = cv;
+    scaled.scale = 1.5;
+    well(scaled, &Palette.default, 0, 0, 20, 16, true);
+    for (0..3) |y| try std.testing.expectEqual(focus, get(cv, 15, @intCast(y)));
+    try std.testing.expectEqual(white, get(cv, 15, 3));
+    try std.testing.expectEqual(white, get(cv, 0, 0));
+    try std.testing.expectEqual(focus, get(cv, 3, 3));
+    const inner = get(cv, 4, 4);
+    try std.testing.expect(inner.r > focus.r and inner.r < white.r);
 }
 
 /// A solid triangle pointing `dir`, about `size` pixels across, centred
