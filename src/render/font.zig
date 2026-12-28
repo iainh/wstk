@@ -2,8 +2,8 @@
 //!
 //! A port of what Window Maker's text goes through: libXft 2.3.9 (font
 //! matching, glyph loading, extents) and the X server's XRender glyph
-//! compositing in pixman, plus WINGs' WMFont name handling. Text drawn here
-//! is byte-identical to XftDrawStringUtf8 on a software X server.
+//! compositing in pixman, plus WINGs' WMFont name handling. HarfBuzz
+//! positions proportional text before FreeType rasterizes its outlines.
 //!
 //! Not thread-safe: a Library and its fonts belong to one thread.
 
@@ -1342,12 +1342,7 @@ pub const WMFont = struct {
         // Other glyphs at this size (another fallback font matched): the
         // scaled font's own layout.
         if (big.glyphs.len != one.glyphs.len) return drawPlaced(canvas, color, dx, dy, big.glyphs, null);
-        // Each glyph from the device pixel its 1x origin falls on, as a
-        // fill from the same logical pixel starts on.
-        const xs = &f.lib.shaping.xs;
-        try xs.resize(f.lib.gpa, one.glyphs.len);
-        for (one.glyphs, xs.items) |p, *v| v.* = canvas.devX(x + p.x);
-        try drawPlaced(canvas, color, 0, dy, big.glyphs, xs.items);
+        try drawPlaced(canvas, color, x, dy, big.glyphs, one.glyphs);
     }
 
     /// The same font at `scale` times its pixel size, kept with the
@@ -1551,7 +1546,7 @@ pub const Font = struct {
     /// Glyph indices below this are valid: one more than the face has,
     /// as in Xft.
     glyph_count: u32,
-    /// The glyphs loaded, by glyph index in pages of `glyph_page`. A
+    /// The glyphs loaded, by glyph index and horizontal phase. A
     /// page is made when one of its glyphs first loads, so a font holds
     /// only the glyphs drawn, and a glyph never moves once loaded.
     pages: []?*[glyph_page]?Glyph,
@@ -1722,7 +1717,8 @@ pub const Font = struct {
         };
 
         const glyph_count: u32 = @as(u32, @intCast(face.*.num_glyphs)) + 1;
-        const pages = try gpa.alloc(?*[glyph_page]?Glyph, std.math.divCeil(u32, glyph_count, glyph_page) catch unreachable);
+        const page_count = std.math.divCeil(u32, glyph_count, glyph_page) catch unreachable;
+        const pages = try gpa.alloc(?*[glyph_page]?Glyph, page_count * 4);
         errdefer gpa.free(pages);
         @memset(pages, null);
         const font = try gpa.create(Font);
@@ -1884,31 +1880,30 @@ pub const Font = struct {
             var n: c_uint = 0;
             const infos = c.hb_buffer_get_glyph_infos(buf, &n);
             const positions = c.hb_buffer_get_glyph_positions(buf, &n);
-            // A fixed-pitch, transformed or emboldened font keeps the
-            // advances Xft gives it; others take HarfBuzz's kerning and
-            // mark positions on top of them.
+            // Only the special layouts need the rasterizer's metrics.
+            // For ordinary text keep the full shaped advance across runs.
             const free = r.font.spacing < c.FC_MONO and !r.font.transform and !r.font.embolden and
+                r.font.load_flags & load_vertical_layout == 0 and
                 r.font.matrix.xx == 0x10000 and r.font.matrix.xy == 0 and r.font.matrix.yx == 0 and r.font.matrix.yy == 0x10000;
             try sh.glyphs.ensureUnusedCapacity(gpa, n);
             for (infos[0..n], positions[0..n]) |info, pos| {
-                const g = try r.font.glyph(info.codepoint);
-                var adv_x: i32 = @as(i32, g.info.x_off) * 64;
-                var off_x: i32 = 0;
-                var off_y: i32 = 0;
-                if (free) {
-                    adv_x += pos.x_advance - c.hb_font_get_glyph_h_advance(hf, info.codepoint);
-                    off_x = pos.x_offset;
-                    off_y = -pos.y_offset;
-                }
+                const origin = pen_x + if (free) pos.x_offset else 0;
                 sh.glyphs.appendAssumeCapacity(.{
                     .font = r.font,
                     .index = info.codepoint,
-                    .x = pixels26(pen_x + off_x),
-                    .y = pixels26(pen_y + off_y),
+                    .x = pixels26(origin),
+                    .x26 = origin,
+                    .y = pixels26(pen_y - if (free) pos.y_offset else 0),
                     .cluster = sh.offsets.items[info.cluster],
                 });
-                pen_x += adv_x;
-                pen_y += @as(i32, g.info.y_off) * 64;
+                if (free) {
+                    pen_x += pos.x_advance;
+                    pen_y -= pos.y_advance;
+                } else {
+                    const g = try r.font.glyph(info.codepoint, 0);
+                    pen_x += @as(i32, g.info.x_off) * 64;
+                    pen_y += @as(i32, g.info.y_off) * 64;
+                }
             }
         }
         if (font.shaped.count() >= shaped_max) font.forgetShaped();
@@ -2055,8 +2050,9 @@ pub const Font = struct {
         var right: i32 = std.math.minInt(i32);
         var bottom: i32 = std.math.minInt(i32);
         for (s.glyphs) |p| {
-            const info = (try p.font.glyph(p.index)).info;
-            const l = p.x - info.x;
+            const origin = p.font.rasterOrigin(p.x26);
+            const info = (try p.font.glyph(p.index, origin.phase)).info;
+            const l = origin.x - info.x;
             const t = p.y - info.y;
             left = @min(left, l);
             top = @min(top, t);
@@ -2081,20 +2077,29 @@ pub const Font = struct {
         try drawPlaced(canvas, color, x, y, s.glyphs, null);
     }
 
-    fn glyph(font: *Font, index: u32) Error!*const Glyph {
-        const page = &font.pages[index / glyph_page];
+    // Round only at the device. Four horizontal phases bound the cache
+    // while keeping unhinted outlines within 1/8 pixel of their origin.
+    fn rasterOrigin(font: *Font, x26: i32) struct { x: i32, phase: u2 } {
+        if (!font.antialias or font.load_flags & load_no_hinting == 0 or font.spacing >= c.FC_MONO)
+            return .{ .x = pixels26(x26), .phase = 0 };
+        const quarter = @divFloor(x26 + 8, 16);
+        return .{ .x = @divFloor(quarter, 4), .phase = @intCast(@mod(quarter, 4)) };
+    }
+
+    fn glyph(font: *Font, index: u32, phase: u2) Error!*const Glyph {
+        const page = &font.pages[index / glyph_page * 4 + phase];
         if (page.* == null) {
             const p = try font.lib.gpa.create([glyph_page]?Glyph);
             @memset(p, null);
             page.* = p;
         }
         const slot = &page.*.?[index % glyph_page];
-        if (slot.* == null) slot.* = try font.loadGlyph(index);
+        if (slot.* == null) slot.* = try font.loadGlyph(index, phase);
         return &slot.*.?;
     }
 
     /// One glyph of XftFontLoadGlyphs: metrics and the image Xft uploads.
-    fn loadGlyph(font: *Font, index: u32) Error!Glyph {
+    fn loadGlyph(font: *Font, index: u32, phase: u2) Error!Glyph {
         const gpa = font.lib.gpa;
         const face = font.face;
         _ = c.FT_Library_SetLcdFilter(font.lib.ft, @intCast(font.lcd_filter));
@@ -2106,6 +2111,8 @@ pub const Font = struct {
 
         const slot = face.*.glyph;
         if (font.embolden) c.FT_GlyphSlot_Embolden(slot);
+        if (phase != 0 and slot.*.format == c.FT_GLYPH_FORMAT_OUTLINE)
+            c.FT_Outline_Translate(&slot.*.outline, @as(c.FT_Pos, phase) * 16, 0);
 
         var glyph_transform = font.transform;
         if (slot.*.format != c.FT_GLYPH_FORMAT_BITMAP) {
@@ -2429,6 +2436,8 @@ pub const Placed = struct {
     font: *Font,
     index: u32,
     x: i32,
+    /// Unrounded horizontal origin in 26.6 pixels.
+    x26: i32,
     y: i32,
     cluster: u32,
 };
@@ -2455,8 +2464,6 @@ const Shaping = struct {
     /// The runs' indices in the order they are shown, left to right.
     order: std.ArrayList(usize) = .empty,
     glyphs: std.ArrayList(Placed) = .empty,
-    /// Glyph positions for a scaled canvas.
-    xs: std.ArrayList(i32) = .empty,
 
     const ShapeRun = struct { start: usize, end: usize, font: *Font, script: c.hb_script_t, level: c.FriBidiLevel };
 
@@ -2466,7 +2473,7 @@ const Shaping = struct {
     }
 
     fn deinit(sh: *Shaping, gpa: Allocator) void {
-        inline for (.{ "cps", "offsets", "fonts", "scripts", "levels", "types", "brackets", "runs", "order", "glyphs", "xs" }) |f|
+        inline for (.{ "cps", "offsets", "fonts", "scripts", "levels", "types", "brackets", "runs", "order", "glyphs" }) |f|
             @field(sh, f).deinit(gpa);
     }
 };
@@ -2531,9 +2538,9 @@ pub fn clusterBefore(s: []const u8, pos: usize) usize {
     return last;
 }
 
-/// Draws shaped glyphs with the pen starting at (x, y); `xs`, when given,
-/// is each glyph's origin x instead.
-fn drawPlaced(canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const Placed, xs: ?[]const i32) Error!void {
+/// With a logical layout, scale x and each fractional origin together.
+/// Otherwise x and y are both device coordinates.
+fn drawPlaced(canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const Placed, logical: ?[]const Placed) Error!void {
     const src = [4]u8{
         @truncate(color.red >> 8),
         @truncate(color.green >> 8),
@@ -2542,13 +2549,18 @@ fn drawPlaced(canvas: Canvas, color: Color, x: i32, y: i32, glyphs: []const Plac
     };
     const b = canvas.bounds();
     for (glyphs, 0..) |p, i| {
-        const g = try p.font.glyph(p.index);
+        const origin = if (logical) |one| scaled: {
+            const offset = @as(f32, @floatFromInt(one[i].x26)) / 64;
+            const device = canvas.fdevX(@as(f32, @floatFromInt(x)) + offset);
+            break :scaled p.font.rasterOrigin(@intFromFloat(@round(device * 64)));
+        } else p.font.rasterOrigin(p.x26);
+        const g = try p.font.glyph(p.index, origin.phase);
         if (g.kind == .empty) continue;
-        const gx = (if (xs) |a| a[i] else x + p.x) - g.info.x;
+        const gx = (if (logical != null) origin.x else x + origin.x) - g.info.x;
         const gy = y + p.y - g.info.y;
         const on: Canvas.Clip = .{ .x0 = @max(b.x0, gx), .y0 = @max(b.y0, gy), .x1 = @min(b.x1, gx + g.info.width), .y1 = @min(b.y1, gy + g.info.height) };
         if (on.x0 >= on.x1 or on.y0 >= on.y1) continue;
-        if (canvas.tiled("glyph", on, .{ p.font.serial, p.index, gx, gy, src }, drawGlyph, .{ g, gx, gy, src, on })) continue;
+        if (canvas.tiled("glyph", on, .{ p.font.serial, p.index, origin.phase, gx, gy, src }, drawGlyph, .{ g, gx, gy, src, on })) continue;
         drawGlyph(canvas, g, gx, gy, src, on);
     }
 }
@@ -2658,9 +2670,11 @@ test "characters the font lacks are drawn with the font fontconfig ranks next" {
 
     // The Braille cell advances and draws as DejaVu Sans Bold's does, at
     // the same size and weight, between Liberation's letters.
-    const a = (try font.textExtentsUtf8("a")).x_off;
-    const braille = (try dejavu.textExtentsUtf8("\u{28F6}")).x_off;
-    try std.testing.expectEqual(a + braille + a, (try font.textExtentsUtf8("a\u{28F6}a")).x_off);
+    const letter = (try font.shape("a")).glyphs[0];
+    const cell = (try dejavu.shape("\u{28F6}")).glyphs[0];
+    const a = c.hb_font_get_glyph_h_advance(font.hbFont(), letter.index);
+    const braille = c.hb_font_get_glyph_h_advance(dejavu.hbFont(), cell.index);
+    try std.testing.expectEqual(pixels26(a + braille + a), (try font.shape("a\u{28F6}a")).x_off);
 
     const w = 60;
     const h = 20;
@@ -2673,9 +2687,10 @@ test "characters the font lacks are drawn with the font fontconfig ranks next" {
     const black: Color = .{ .red = 0, .green = 0, .blue = 0, .alpha = 0xffff };
     try font.drawStringUtf8(.{ .width = w, .height = h, .pixels = got }, black, 2, 14, "a\u{28F6}a");
     const want_canvas: Canvas = .{ .width = w, .height = h, .pixels = want };
-    try font.drawStringUtf8(want_canvas, black, 2, 14, "a");
-    try dejavu.drawStringUtf8(want_canvas, black, 2 + a, 14, "\u{28F6}");
-    try font.drawStringUtf8(want_canvas, black, 2 + a + braille, 14, "a");
+    var expected = [_]Placed{ letter, cell, letter };
+    expected[1].x26 = a;
+    expected[2].x26 = a + braille;
+    try drawPlaced(want_canvas, black, 2, 14, &expected, null);
     try std.testing.expectEqualSlices(u8, want, got);
 }
 
@@ -2833,6 +2848,7 @@ test "glyphs are blended onto the canvas as FreeType renders them, inside the cl
     defer t.deinit();
     const gpa = std.testing.allocator;
     const f = t.font;
+    f.load_flags |= load_no_hinting;
     // A second face of the file, for the reference.
     var face: c.FT_Face = null;
     try std.testing.expectEqual(0, c.FT_New_Face(t.lib.ft, t.path.ptr, 0, &face));
@@ -2866,11 +2882,14 @@ test "glyphs are blended onto the canvas as FreeType renders them, inside the cl
             const b: Canvas.Clip = if (clip) |k| .{ .x0 = @max(0, k.x0), .y0 = @max(0, k.y0), .x1 = @min(w, k.x1), .y1 = @min(h, k.y1) } else .{ .x0 = 0, .y0 = 0, .x1 = w, .y1 = h };
             const src = [4]f64{ @floatFromInt(col.red >> 8), @floatFromInt(col.green >> 8), @floatFromInt(col.blue >> 8), @floatFromInt(col.alpha >> 8) };
             for ((try f.shape(text)).glyphs) |p| {
+                const q = @divFloor(p.x26 + 8, 16);
+                var shift: c.FT_Vector = .{ .x = @mod(q, 4) * 16, .y = 0 };
+                c.FT_Set_Transform(face, null, &shift);
                 try std.testing.expectEqual(0, c.FT_Load_Glyph(face, p.index, f.load_flags));
                 const slot = face.*.glyph;
                 try std.testing.expectEqual(0, c.FT_Render_Glyph(slot, @backingInt(f.mode)));
                 const bm = slot.*.bitmap;
-                const ox = pen[0] + p.x + slot.*.bitmap_left;
+                const ox = pen[0] + @divFloor(q, 4) + slot.*.bitmap_left;
                 const oy = pen[1] + p.y - slot.*.bitmap_top;
                 for (0..bm.rows) |r| for (0..bm.width) |col_i| {
                     const px = ox + @as(i32, @intCast(col_i));
@@ -2903,6 +2922,7 @@ test "kerning pulls pairs together, and fixed-pitch fonts keep their cells" {
     try subsetTest(&t);
     defer t.deinit();
     const f = t.font;
+    f.load_flags |= load_no_hinting;
     var kerned: usize = 0;
     for ([_][2][]const u8{ .{ "A", "V" }, .{ "T", "o" }, .{ "Y", "o" }, .{ "W", "A" } }) |pair| {
         var both: [2]u8 = undefined;
@@ -2914,16 +2934,17 @@ test "kerning pulls pairs together, and fixed-pitch fonts keep their cells" {
     }
     try std.testing.expect(kerned >= 2);
 
-    // The ink box holds every glyph, and the pen ends where the last
-    // glyph's advance takes it.
+    // hb-shape --font-funcs=ft --font-size=768 on the 12 px subset.
+    // Rounding each advance loses the fractional parts even without kern.
     const e = try f.textExtentsUtf8("WAVE AV");
     const s = try f.shape("WAVE AV");
-    const last = s.glyphs[s.glyphs.len - 1];
-    try std.testing.expectEqual(last.x + (try f.glyph(last.index)).info.x_off, s.x_off);
-    for (s.glyphs) |p| {
-        const g = (try f.glyph(p.index)).info;
-        try std.testing.expect(p.x - g.x >= -@as(i32, e.x));
-        try std.testing.expect(p.x - g.x + g.width <= @as(i32, e.width) - e.x);
+    try std.testing.expectEqual(54, e.x_off);
+    for (s.glyphs, [_]i32{ 0, 717, 1193, 1718, 2203, 2447, 2923 }) |p, expected| {
+        try std.testing.expectEqual(expected, p.x26);
+        const origin = f.rasterOrigin(p.x26);
+        const g = (try f.glyph(p.index, origin.phase)).info;
+        try std.testing.expect(origin.x - g.x >= -@as(i32, e.x));
+        try std.testing.expect(origin.x - g.x + g.width <= @as(i32, e.width) - e.x);
     }
 
     const mono = t.lib.openName("monospace:pixelsize=12") catch return;
@@ -2955,8 +2976,13 @@ test "characters the font lacks split the text into runs of the fonts that have 
     }
     try std.testing.expectEqualSlices(u32, &.{ 0, 1, 4, 5, 9 }, clusters[0..n]);
     // The pen advances across the runs without a gap or overlap.
-    for (s.glyphs[1..], s.glyphs[0 .. s.glyphs.len - 1]) |p, prev|
-        try std.testing.expectEqual(prev.x + (try prev.font.glyph(prev.index)).info.x_off, p.x);
+    for (s.glyphs[1..], s.glyphs[0 .. s.glyphs.len - 1]) |p, prev| {
+        const advance = if (prev.font.spacing >= c.FC_MONO)
+            @as(i32, (try prev.font.glyph(prev.index, 0)).info.x_off) * 64
+        else
+            c.hb_font_get_glyph_h_advance(prev.font.hbFont(), prev.index);
+        try std.testing.expectEqual(prev.x26 + advance, p.x26);
+    }
 }
 
 test "the cursor and cut text stop only between clusters" {
